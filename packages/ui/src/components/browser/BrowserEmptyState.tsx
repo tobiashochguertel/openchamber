@@ -8,6 +8,7 @@ import { OpenChamberLogo } from '@/components/ui/OpenChamberLogo';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import {
+  devServerContextLabel,
   fetchDevServers,
   groupDevServersByFolder,
   mergeDevServerCandidates,
@@ -27,6 +28,10 @@ import { isSpaceDirectory } from '@/lib/spaces/space-route';
 import { useSpaceMarkLabel } from '@/lib/spaces/space-mark';
 import { useSpaceDirectoryStopped } from '@/lib/spaces/spaces-store';
 import { hideDevServerPort, showHiddenDevServerPorts, useHiddenDevServerPorts } from '@/lib/browser/hiddenDevServers';
+import { setDevServerLabel, useDevServerLabels } from '@/lib/browser/devServerLabels';
+import { isDevServerVisibleByRules, useDevServerFilterRules } from '@/lib/browser/devServerFilters';
+import { DevServerLabelDialog } from './DevServerLabelDialog';
+import { DevServerSettingsDialog } from './DevServerSettingsDialog';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 
 
@@ -103,16 +108,26 @@ export const BrowserEmptyState: React.FC<{
     directory,
   }), [actionUrls, announced, directory, discovery, folders]);
   const hiddenPorts = useHiddenDevServerPorts();
+  const labels = useDevServerLabels();
+  const filterRules = useDevServerFilterRules();
+  const [nameTarget, setNameTarget] = React.useState<number | null>(null);
+  const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [showOutsideWork, setShowOutsideWork] = React.useState(false);
   const visibleCandidates = React.useMemo(
-    () => candidates.filter((candidate) => candidate.announced || (
+    () => candidates.filter((candidate) => (candidate.announced || (
       !hiddenPorts.includes(candidate.port)
       && (showOutsideWork || (!candidate.outsideWork && !candidate.notWebPage && !candidate.browserProcess))
-    )),
-    [candidates, hiddenPorts, showOutsideWork],
+    )) && isDevServerVisibleByRules(candidate, filterRules)),
+    [candidates, hiddenPorts, showOutsideWork, filterRules],
   );
   const groups = React.useMemo(() => groupDevServersByFolder(visibleCandidates), [visibleCandidates]);
-  const hiddenCount = candidates.length - visibleCandidates.length;
+  // The "show hidden" button only undoes ports the user hid and noise the list
+  // filters out; a rule-hidden server stays hidden until the rule changes, so
+  // rule-hidden rows never enter the count.
+  const hiddenCount = candidates.filter(
+    (candidate) => !visibleCandidates.includes(candidate)
+      && isDevServerVisibleByRules(candidate, filterRules),
+  ).length;
   const unreachableHere = (url: string): boolean => remoteOnly && isLoopbackUrl(url);
 
   return (
@@ -125,11 +140,24 @@ export const BrowserEmptyState: React.FC<{
 
       {candidates.length > 0 ? (
         <div className="flex min-h-0 w-full max-w-lg flex-col gap-1 text-start">
-          <span className="shrink-0 px-2 pb-1 typography-micro text-muted-foreground">
-            {announced.length > 0
-              ? t('contextPanel.browser.devServers.justStarted')
-              : t('contextPanel.browser.devServers.title')}
-          </span>
+          <div className="flex shrink-0 items-center justify-between gap-2 pe-0.5 ps-2 pb-1">
+            <span className="typography-micro text-muted-foreground">
+              {announced.length > 0
+                ? t('contextPanel.browser.devServers.justStarted')
+                : t('contextPanel.browser.devServers.title')}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-6 shrink-0 text-muted-foreground"
+              onClick={() => setSettingsOpen(true)}
+              aria-label={t('contextPanel.browser.devServers.configure')}
+              title={t('contextPanel.browser.devServers.configure')}
+            >
+              <Icon name="settings-3" className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
           {!spaceUnreachable && visibleCandidates.some((candidate) => unreachableHere(candidate.url)) ? (
             <span className="shrink-0 px-2 pb-1 typography-micro text-muted-foreground">
               {t('contextPanel.browser.devServers.remoteOnly')}
@@ -151,7 +179,8 @@ export const BrowserEmptyState: React.FC<{
                   {group.servers.map((candidate) => {
                     const unreachable = unreachableHere(candidate.url);
                     const address = `${browserUrlLabel(candidate.url) || candidate.url}${pathLabel(candidate.url)}`;
-                    const title = candidate.page?.title || candidate.command || address;
+                    const customLabel = labels[String(candidate.port)];
+                    const title = customLabel ?? (candidate.page?.title || devServerContextLabel(candidate) || address);
                     return (
                       <div key={candidate.port} className="group/server relative flex items-center">
                         <button
@@ -162,7 +191,7 @@ export const BrowserEmptyState: React.FC<{
                             unreachable ? 'cursor-default opacity-60 oc-title-rest' : 'oc-title-rest hover:text-foreground focus-visible:text-foreground',
                           )}
                           aria-disabled={unreachable || undefined}
-                          title={[candidate.page?.title, candidate.command].filter(Boolean).join(' · ') || undefined}
+                          title={customLabel ? candidate.url : ([candidate.page?.title, candidate.command].filter(Boolean).join(' · ') || undefined)}
                           onClick={() => {
                             if (unreachable) return;
                             clearAnnouncedDevServers(directory);
@@ -207,6 +236,22 @@ export const BrowserEmptyState: React.FC<{
                             </span>
                           )}
                         </button>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              data-name-port=""
+                              className="absolute end-8 size-7 shrink-0 text-muted-foreground opacity-0 group-hover/server:opacity-100 focus-visible:opacity-100 pointer-coarse:static pointer-coarse:size-11 pointer-coarse:opacity-100"
+                              onClick={() => setNameTarget(candidate.port)}
+                              aria-label={t('contextPanel.browser.devServers.name', { port: candidate.port })}
+                            >
+                              <Icon name="pencil" className="size-3.5" aria-hidden="true" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent sideOffset={6}>{t('contextPanel.browser.devServers.name', { port: candidate.port })}</TooltipContent>
+                        </Tooltip>
                         {candidate.announced ? null : (
                           <Tooltip>
                             <TooltipTrigger asChild>
@@ -256,6 +301,18 @@ export const BrowserEmptyState: React.FC<{
           {t('contextPanel.browser.devServers.unavailable')}
         </span>
       ) : null}
+
+      <DevServerLabelDialog
+        port={nameTarget}
+        currentLabel={nameTarget !== null ? (labels[String(nameTarget)] ?? '') : ''}
+        onRename={setDevServerLabel}
+        onClose={() => setNameTarget(null)}
+      />
+      <DevServerSettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        servers={candidates}
+      />
     </div>
   );
 };
