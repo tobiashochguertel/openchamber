@@ -13,7 +13,8 @@ while IFS= read -r file; do
     [[ -z "$file" ]] && continue
     echo "Reverting $file to upstream $MERGE_REF"
     git checkout "$UPSTREAM_SHA" -- "$file" 2>/dev/null || {
-        echo "⚠️  $file not found in upstream — it may have been removed or renamed"
+        echo "⚠️  $file not found in upstream — removing our patched copy"
+        git rm -f --ignore-unmatch -- "$file"
     }
 done <<< "$PATCHED_FILES"
 
