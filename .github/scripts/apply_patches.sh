@@ -6,7 +6,7 @@
 # Usage: apply_patches.sh
 set -euo pipefail
 
-PATCH_DIR=".github/patches"
+PATCH_DIR="${PATCH_DIR:-.github/patches}"
 
 if [[ ! -d "$PATCH_DIR" ]]; then
     echo "⚠️  $PATCH_DIR not found — no patches to apply"
