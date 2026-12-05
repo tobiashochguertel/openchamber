@@ -120,7 +120,7 @@ test('a status frame keeps subscriptions and storage alive while project changes
   const root = createRoot(container);
   const renderSection = (directory: string) => (
     <I18nProvider><ThemeSystemContext.Provider value={activeThemeContext}>
-      <SyncProvider sdk={sdk} directory={directory}><WorkStatusExtensionSection guest={guest} directory={directory} /></SyncProvider>
+      <SyncProvider sdk={sdk} directory={directory}><WorkStatusExtensionSection guest={guest} directory={directory} sessionId={null} /></SyncProvider>
     </ThemeSystemContext.Provider></I18nProvider>
   );
   try {
@@ -329,8 +329,10 @@ test('a status frame keeps subscriptions and storage alive while project changes
 
     await act(async () => { send({ channel: 'openchamber.sdk', v: 1, type: 'resize', id: 'h-1', payload: { height: 96 } }); });
     expect(box.style.height).toBe('96px');
+    await act(async () => { send({ channel: 'openchamber.sdk', v: 1, type: 'resize', id: 'h-mid', payload: { height: 400 } }); });
+    expect(box.style.height).toBe('400px');
     await act(async () => { send({ channel: 'openchamber.sdk', v: 1, type: 'resize', id: 'h-2', payload: { height: 2000 } }); });
-    expect(box.style.height).toBe('320px');
+    expect(box.style.height).toBe('480px');
     expect(messages.some((message) => message.type === 'result' && message.id === 'h-2' && message.ok)).toBe(true);
     // Status-only: the catalog has no panel entry, and that must not tear the section down.
     expect(container.querySelector('iframe')).not.toBeNull();
@@ -341,7 +343,7 @@ test('a status frame keeps subscriptions and storage alive while project changes
     expect(container.querySelector('iframe')).toBeNull();
     // Reopening starts at the height the page last asked for, not the manifest default.
     await act(async () => header.click());
-    expect(container.querySelector('iframe')?.parentElement?.style.height).toBe('320px');
+    expect(container.querySelector('iframe')?.parentElement?.style.height).toBe('480px');
 
     // Changing either installation identity or approved origins replaces the
     // frame, so stale header bindings cannot address the new installation.
@@ -452,7 +454,7 @@ test('a project-required status section reports absent without the actual Work S
     for (const directory of [null, '']) {
       await act(async () => root.render(<I18nProvider><ThemeSystemContext.Provider value={themeContext}>
         <PresenceContext.Provider value={(id, present) => presence.push([id, present])}>
-          <WorkStatusExtensionSection guest={guest} directory={directory} />
+          <WorkStatusExtensionSection guest={guest} directory={directory} sessionId={null} />
         </PresenceContext.Provider>
       </ThemeSystemContext.Provider></I18nProvider>));
       expect(container.querySelector('[data-guest-status-body]')).toBeNull();

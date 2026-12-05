@@ -1,6 +1,28 @@
 import { describe, expect, test } from 'bun:test';
 
-import { chooseAutoNestedRepo, discoversNestedRepos } from './nestedRepositories';
+import { awaitsAutoNestedRepo, chooseAutoNestedRepo, discoversNestedRepos, findFileRepository, repositoryLabel } from './nestedRepositories';
+
+describe('the repository a file belongs to', () => {
+  test('the deepest repository holding the file wins', () => {
+    const repositories = ['/proj', '/proj/vendor', '/proj/vendor/lib'];
+    expect(findFileRepository('/proj/vendor/docs/a.md', repositories)).toBe('/proj/vendor');
+    expect(findFileRepository('/proj/vendor/lib/a.md', repositories)).toBe('/proj/vendor/lib');
+    expect(findFileRepository('/proj/a.md', repositories)).toBe('/proj');
+  });
+
+  test('a file in no known repository has none, whatever its name starts with', () => {
+    expect(findFileRepository('/proj/vendor-old/a.md', ['/proj/vendor'])).toBeNull();
+    expect(findFileRepository('/proj/a.md', [])).toBeNull();
+  });
+});
+
+describe('repository label', () => {
+  test('names a repository by its path below the root, the root by its folder name', () => {
+    expect(repositoryLabel('/work/team/app', '/work')).toBe('team/app');
+    expect(repositoryLabel('/work', '/work')).toBe('work');
+    expect(repositoryLabel('/elsewhere/app', '/work')).toBe('/elsewhere/app');
+  });
+});
 
 describe('automatic nested repository pick', () => {
   test('a repository hidden inside a dot-directory is never picked on its own (#5357)', () => {
@@ -47,4 +69,14 @@ describe('nested repository discovery', () => {
     expect(discoversNestedRepos('/home/me/work', '/home/me')).toBe(true);
     expect(discoversNestedRepos('/proj', '')).toBe(true);
   });
+});
+
+test('an automatic pick is awaited only while a visible repository can still be picked', () => {
+  const folder = { root: '/work', rootIsGitRepo: false, nestedRepoSelection: null, staleCleared: null };
+  expect(awaitsAutoNestedRepo({ ...folder, nestedRepos: ['/work/api'] })).toBe(true);
+  expect(awaitsAutoNestedRepo({ ...folder, nestedRepos: ['/work/.tools/kit', '/work/.cache/x'] })).toBe(false);
+  expect(awaitsAutoNestedRepo({ ...folder, nestedRepos: ['/work/api'], staleCleared: new Set(['/work/api']) })).toBe(false);
+  expect(awaitsAutoNestedRepo({ ...folder, nestedRepos: ['/work/api'], nestedRepoSelection: '/work/api' })).toBe(false);
+  expect(awaitsAutoNestedRepo({ ...folder, nestedRepos: ['/work/api'], rootIsGitRepo: true })).toBe(false);
+  expect(awaitsAutoNestedRepo({ ...folder, nestedRepos: undefined })).toBe(false);
 });

@@ -130,7 +130,7 @@ describe('filesystem search', () => {
     }
   });
 
-  it('kills a stuck git check-ignore instead of hanging the search', async () => {
+  it.each([false, true])('kills a stuck Git ignore read without hanging, workspaceSearch=%s', async (workspaceSearch) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-fs-search-'));
     const previousTimeout = process.env.OPENCHAMBER_GIT_CHECK_IGNORE_TIMEOUT_MS;
     let guard;
@@ -139,6 +139,7 @@ describe('filesystem search', () => {
       process.env.OPENCHAMBER_GIT_CHECK_IGNORE_TIMEOUT_MS = '50';
 
       const kills = [];
+      const started = Promise.withResolvers();
       const neverCloses = () => {
         const child = new EventEmitter();
         child.stdout = new EventEmitter();
@@ -147,10 +148,24 @@ describe('filesystem search', () => {
           kills.push(signal);
           child.emit('close');
         };
+        queueMicrotask(() => started.resolve());
         return child;
       };
 
-      const search = createSearchRuntime(neverCloses);
+      const search = createFsSearchRuntime({ fsPromises: fs, path, spawn: neverCloses, resolveGitBinaryForSpawn: () => 'git', workspaceSearch });
+
+      // A caller that moved on kills the Git read at once and gets no answer,
+      // with the 50 ms timeout pushed out of the way.
+      process.env.OPENCHAMBER_GIT_CHECK_IGNORE_TIMEOUT_MS = '0';
+      const stoppable = createFsSearchRuntime({ fsPromises: fs, path, spawn: neverCloses, resolveGitBinaryForSpawn: () => 'git', workspaceSearch });
+      const abort = new AbortController();
+      const stopped = stoppable.searchFilesystemFiles(root, { query: '', limit: 10, respectGitignore: true, signal: abort.signal });
+      await started.promise;
+      abort.abort();
+      await expect(stopped).rejects.toMatchObject({ name: 'AbortError' });
+      expect(kills).toEqual(['SIGKILL']);
+      kills.length = 0;
+
       const files = await Promise.race([
         search.searchFilesystemFiles(root, { query: '', limit: 10, respectGitignore: true }),
         new Promise((_, reject) => {

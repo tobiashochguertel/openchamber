@@ -19,11 +19,43 @@ import {
   parseSettingsDocument,
   readAutoSaveSnapshot,
 } from './registry';
+import { STT_PROMPT_MAX_LENGTH, readTranscriptionPrompt, setTranscriptionPrompt } from '@/stores/useTranscriptionPromptStore';
+import { DEFAULT_SESSION_COST_SETTINGS, readSessionCostSettings, useSessionCostSettingsStore } from '@/stores/useSessionCostSettingsStore';
 import { renderSettingsRegistrySnapshot, SETTINGS_REGISTRY_SNAPSHOT_PATHS } from './registry-snapshot';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..');
 
 describe('settings registry', () => {
+  test('round-trips custom selection approval text and clearing it without resetting omitted preferences', async () => {
+    const options = useUIStore.persist.getOptions();
+    const original = useUIStore.getState();
+    let saved: Parameters<NonNullable<typeof options.storage>['setItem']>[1] = { state: original, version: options.version };
+    try {
+      useUIStore.persist.setOptions({ storage: { getItem: () => saved, setItem: (_name, value) => { saved = value; }, removeItem: () => undefined } });
+      for (const text of ['  认可此方案 👍  ', '']) {
+        const parsed = parseSettingsDocument(JSON.parse(JSON.stringify({ selectionApprovalText: text })));
+        expect(parsed).toEqual({ selectionApprovalText: text });
+        if (!parsed) throw new Error('Expected valid settings');
+        applySettingsToStores(parsed);
+        expect(readAutoSaveSnapshot().selectionApprovalText).toBe(text);
+        const persisted = saved;
+        useUIStore.persist.setOptions({ storage: { getItem: () => persisted, setItem: () => undefined, removeItem: () => undefined } });
+        useUIStore.getState().setSelectionApprovalText('other');
+        await useUIStore.persist.rehydrate();
+        expect(useUIStore.getState().selectionApprovalText).toBe(text);
+        useUIStore.persist.setOptions({ storage: { getItem: () => saved, setItem: (_name, value) => { saved = value; }, removeItem: () => undefined } });
+      }
+      useUIStore.getState().setSelectionApprovalText('Keep this');
+      applySettingsToStores({});
+      expect(useUIStore.getState().selectionApprovalText).toBe('Keep this');
+      expect(parseSettingsDocument({ selectionApprovalText: null })).toEqual({});
+      expect(parseSettingsDocument({ selectionApprovalText: 42 })).toEqual({});
+      expect(parseSettingsDocument({ selectionApprovalText: 'x'.repeat(1001) })).toEqual({});
+    } finally {
+      useUIStore.persist.setOptions(options);
+      useUIStore.setState(original, true);
+    }
+  });
   test('dictation auto-send is opt-in and adopts only explicit boolean preferences', () => {
     const dom = installHookTestDom();
     window.__zustand_config_store__ = useConfigStore;
@@ -53,7 +85,7 @@ describe('settings registry', () => {
     }
   });
 
-  test('round-trips all large text paste modes through settings and local persistence', async () => {
+  test('round-trips all large text paste and office document modes through settings and local persistence', async () => {
     const options = useUIStore.persist.getOptions();
     const original = useUIStore.getState();
     let saved: Parameters<NonNullable<typeof options.storage>['setItem']>[1] = { state: original, version: options.version };
@@ -74,6 +106,21 @@ describe('settings registry', () => {
         useUIStore.persist.setOptions({ storage: { getItem: () => saved, setItem: (_name, value) => { saved = value; }, removeItem: () => undefined } });
       }
       expect(parseSettingsDocument({ largeTextPasteBehavior: 'invalid' })).toEqual({});
+      for (const mode of ['ask', 'save', 'convert']) {
+        const parsed = parseSettingsDocument(JSON.parse(JSON.stringify({ documentAttachBehavior: mode })));
+        expect(parsed).toEqual({ documentAttachBehavior: mode });
+        if (!parsed) throw new Error('Expected valid mode');
+        applySettingsToStores(parsed);
+        expect(useUIStore.getState().documentAttachBehavior).toBe(mode);
+        expect(readAutoSaveSnapshot().documentAttachBehavior).toBe(mode);
+        const persisted = saved;
+        useUIStore.persist.setOptions({ storage: { getItem: () => persisted, setItem: () => undefined, removeItem: () => undefined } });
+        useUIStore.getState().setDocumentAttachBehavior('ask');
+        await useUIStore.persist.rehydrate();
+        expect(useUIStore.getState().documentAttachBehavior).toBe(mode);
+        useUIStore.persist.setOptions({ storage: { getItem: () => saved, setItem: (_name, value) => { saved = value; }, removeItem: () => undefined } });
+      }
+      expect(parseSettingsDocument({ documentAttachBehavior: 'attach' })).toEqual({});
     } finally {
       useUIStore.persist.setOptions(options);
       useUIStore.setState(original, true);
@@ -104,6 +151,22 @@ describe('settings registry', () => {
       expect(parseSettingsDocument({ lastUsedEfforts: { 'anthropic/claude': '' } })).toEqual({});
     } finally {
       useUIStore.setState({ lastUsedEfforts: original });
+    }
+  });
+  test('a saved effort-map clear replaces populated client state, malformed maps leave it alone', () => {
+    const { recentEfforts, lastUsedEfforts } = useUIStore.getState();
+    try {
+      const populated = { recentEfforts: { 'anthropic/claude': ['high'] }, lastUsedEfforts: { 'anthropic/claude': 'high' } };
+      useUIStore.setState(populated);
+      expect(parseSettingsDocument({ recentEfforts: { 'anthropic/claude': [3] }, lastUsedEfforts: { 'anthropic/claude': 3 } })).toEqual({});
+      const parsed = parseSettingsDocument({ recentEfforts: {}, lastUsedEfforts: {} });
+      expect(parsed).toEqual({ recentEfforts: {}, lastUsedEfforts: {} });
+      if (!parsed) throw new Error('Expected valid settings');
+      applySettingsToStores(parsed);
+      expect(useUIStore.getState().recentEfforts).toEqual({});
+      expect(useUIStore.getState().lastUsedEfforts).toEqual({});
+    } finally {
+      useUIStore.setState({ recentEfforts, lastUsedEfforts });
     }
   });
   test('project paths retain absolute Windows roots across parsing and serialization', () => {
@@ -160,6 +223,40 @@ describe('settings registry', () => {
     } finally {
       useUIStore.setState({ workStatusSectionOrder: initial, workStatusHiddenSections: hidden, workStatusHiddenSectionsExplicit: explicit });
     }
+  });
+
+  test('section order: a saved default moves on apply, a dragged order stays', () => {
+    const original = useUIStore.getState();
+    const savedDefault = ['session', 'repository', 'usage', 'telemetry', 'subagents', 'workflows', 'mcp', 'pinned', 'contextSources'];
+    // Sections added after an order was saved land in it: Tasks after Subagents.
+    const savedWithTasks = ['session', 'repository', 'usage', 'telemetry', 'subagents', 'tasks', 'workflows', 'mcp', 'pinned', 'contextSources'];
+    try {
+      applySettingsToStores(parseSettingsDocument({ workStatusSectionOrder: savedDefault }) ?? {});
+      expect(useUIStore.getState().workStatusSectionOrder.slice(0, 4)).toEqual(['session', 'repository', 'usage', 'contextSources']);
+      expect(useUIStore.getState().workStatusSectionOrderExplicit).toBe(false);
+
+      useUIStore.getState().setWorkStatusSectionOrder(savedDefault);
+      expect(useUIStore.getState().workStatusSectionOrder).toEqual(savedWithTasks);
+      expect(useUIStore.getState().workStatusSectionOrderExplicit).toBe(true);
+
+      applySettingsToStores(parseSettingsDocument({ workStatusSectionOrder: savedDefault, workStatusSectionOrderExplicit: true }) ?? {});
+      expect(useUIStore.getState().workStatusSectionOrder).toEqual(savedWithTasks);
+
+      useUIStore.setState({ workStatusSectionOrderExplicit: false });
+      applySettingsToStores(parseSettingsDocument({ workStatusSectionOrder: savedDefault, workStatusSectionOrderExplicit: true }) ?? {});
+      expect(useUIStore.getState().workStatusSectionOrderExplicit).toBe(true);
+    } finally {
+      useUIStore.setState(original, true);
+    }
+  });
+
+  test('section order: the local store migration moves a saved default', async () => {
+    const migrate = useUIStore.persist.getOptions().migrate;
+    if (!migrate) throw new Error('Expected a migration');
+    const savedDefault = ['session', 'repository', 'usage', 'telemetry', 'subagents', 'workflows', 'mcp', 'pinned', 'contextSources'];
+    expect(await migrate({ workStatusSectionOrder: savedDefault }, 26)).toMatchObject({
+      workStatusSectionOrder: ['session', 'repository', 'usage', 'contextSources', 'telemetry', 'subagents', 'tasks', 'workflows', 'mcp', 'pinned'],
+    });
   });
 
   test('restores section order from the actual local persisted projection', async () => {
@@ -241,23 +338,41 @@ describe('settings registry', () => {
     expect(parseSettingsDocument([])).toBeNull();
   });
 
-  test('reads the removed Sorted chat mode as collapsed activity until the user picks a mode', () => {
-    expect(parseSettingsDocument({ chatRenderMode: 'sorted', activityRenderMode: 'summary' }))
-      .toEqual({ chatRenderMode: 'sorted', activityRenderMode: 'collapsed' });
-    expect(parseSettingsDocument({ chatRenderMode: 'sorted' }))
-      .toEqual({ chatRenderMode: 'sorted', activityRenderMode: 'collapsed' });
-    // Picking a mode in Settings writes chatRenderMode 'live' along with it.
-    expect(parseSettingsDocument({ chatRenderMode: 'live', activityRenderMode: 'summary' }))
-      .toEqual({ chatRenderMode: 'live', activityRenderMode: 'summary' });
-    expect(parseSettingsDocument({ activityRenderMode: 'summary' })).toEqual({ activityRenderMode: 'summary' });
+  test('keeps earlier replies open for a document that still says the removed Show notes mode', () => {
+    expect(parseSettingsDocument({ activityRenderMode: 'text' }))
+      .toEqual({ activityRenderMode: 'text', keepEarlierReplies: true });
+    expect(parseSettingsDocument({ activityRenderMode: 'text', keepEarlierReplies: false }))
+      .toEqual({ activityRenderMode: 'text', keepEarlierReplies: false });
+    expect(parseSettingsDocument({ activityRenderMode: 'grouped' })).toEqual({ activityRenderMode: 'grouped' });
+    expect(parseSettingsDocument({ chatRenderMode: 'sorted', activityRenderMode: 'text' }))
+      .toEqual({ chatRenderMode: 'sorted', activityRenderMode: 'text' });
   });
 
-  test('applies only the fields a snapshot carries and leaves the rest alone', () => {
+  test('reads the old Wide chat layout switch and the retired Full width as Wider', () => {
+    expect(parseSettingsDocument({ wideChatLayoutEnabled: true }))
+      .toEqual({ wideChatLayoutEnabled: true, chatWidth: 'wider' });
+    expect(parseSettingsDocument({ wideChatLayoutEnabled: false }))
+      .toEqual({ wideChatLayoutEnabled: false, chatWidth: 'default' });
+    expect(parseSettingsDocument({ wideChatLayoutEnabled: true, chatWidth: 'wider' }))
+      .toEqual({ wideChatLayoutEnabled: true, chatWidth: 'wider' });
+    expect(parseSettingsDocument({ chatWidth: 'full' })).toEqual({ chatWidth: 'wider' });
+    expect(parseSettingsDocument({ chatWidth: 'wide' })).toEqual({});
+  });
+
+  test('an instance field the server omits shows the default, any other omitted field keeps its value', () => {
+    // The server treats a missing tool switch as its default, so a remembered "on" would claim a tool the agent lacks.
+    useUIStore.getState().setAgentMemoryToolEnabled(true);
+    useUIStore.getState().setAgentKnowledgeToolEnabled(false);
     useUIStore.getState().setTerminalShell('fish');
+    useUIStore.getState().setSelectionApprovalText('Keep this');
     useUIStore.getState().setShowReasoningTraces(true);
-    applySettingsToStores({ showReasoningTraces: false });
+    applySettingsToStores({ showReasoningTraces: false, terminalShell: 'zsh' });
     expect(useUIStore.getState().showReasoningTraces).toBe(false);
-    expect(useUIStore.getState().terminalShell).toBe('fish');
+    expect(useUIStore.getState().terminalShell).toBe('zsh');
+    expect(useUIStore.getState().agentMemoryToolEnabled).toBe(false);
+    expect(useUIStore.getState().agentKnowledgeToolEnabled).toBe(true);
+    expect(useUIStore.getState().selectionApprovalText).toBe('Keep this');
+    useUIStore.getState().setSelectionApprovalText('');
   });
 
   test('persists archived-only retention as an opt-in boolean and enforces its delete action', () => {
@@ -278,7 +393,10 @@ describe('settings registry', () => {
 
     applySettingsToStores({ sessionRetentionOnlyArchived: true, sessionRetentionAction: 'archive' });
     expect(useUIStore.getState().sessionRetentionAction).toBe('delete');
-    applySettingsToStores({ fontSize: 100 });
+    applySettingsToStores({});
+    expect(useUIStore.getState().sessionRetentionOnlyArchived).toBe(false);
+    expect(useUIStore.getState().sessionRetentionAction).toBe('archive');
+    applySettingsToStores({ sessionRetentionOnlyArchived: true, sessionRetentionAction: 'archive' });
     expect(useUIStore.getState().sessionRetentionOnlyArchived).toBe(true);
     applySettingsToStores({ sessionRetentionOnlyArchived: false, sessionRetentionAction: 'archive' });
     expect(useUIStore.getState().sessionRetentionOnlyArchived).toBe(false);
@@ -315,5 +433,83 @@ describe('custom stt endpoint path setting', () => {
     expect(SETTINGS_REGISTRY.sttEndpointPath.scope).toBe('instance');
     expect(parseSettingsDocument({ sttEndpointPath: ' /speech_to_text ' })).toEqual({ sttEndpointPath: '/speech_to_text' });
     expect(parseSettingsDocument({ sttEndpointPath: `/${'a'.repeat(1024)}` })).toEqual({});
+  });
+});
+
+describe('stt key provider setting', () => {
+  test('is an instance setting that keeps none as an empty choice and caps the id', () => {
+    expect(SETTINGS_REGISTRY.sttKeyProvider.scope).toBe('instance');
+    expect(parseSettingsDocument({ sttKeyProvider: ' gateway ' })).toEqual({ sttKeyProvider: 'gateway' });
+    expect(parseSettingsDocument({ sttKeyProvider: '' })).toEqual({ sttKeyProvider: '' });
+    expect(parseSettingsDocument({ sttKeyProvider: 'a'.repeat(257) })).toEqual({});
+    expect(parseSettingsDocument({ sttKeyProvider: 7 })).toEqual({});
+  });
+});
+
+test('the server\'s message search value replaces whatever the client remembered', async () => {
+  const { useUIStore } = await import('@/stores/useUIStore');
+  const { applySettingsToStores } = await import('./registry');
+  const before = useUIStore.getState().messageSearchEnabled;
+  try {
+    // A client that remembered the old default (off) follows a server that resolved it to on.
+    useUIStore.setState({ messageSearchEnabled: false });
+    applySettingsToStores({ messageSearchEnabled: true });
+    expect(useUIStore.getState().messageSearchEnabled).toBe(true);
+    // A settings payload without the key (VS Code has no message search) shows the default, off.
+    useUIStore.setState({ messageSearchEnabled: true });
+    applySettingsToStores({});
+    expect(useUIStore.getState().messageSearchEnabled).toBe(false);
+  } finally {
+    useUIStore.setState({ messageSearchEnabled: before });
+  }
+});
+
+describe('transcription prompt setting', () => {
+  test('is a profile setting that keeps multiline Unicode text as typed and treats a missing key as unset', () => {
+    expect(SETTINGS_REGISTRY.sttPrompt.scope).toBe('profile');
+    const typed = 'Español e inglés.\nTérminos: 東京, OpenChamber\n';
+    expect(parseSettingsDocument({ sttPrompt: typed })).toEqual({ sttPrompt: typed });
+    expect(parseSettingsDocument({ sttPrompt: 'x'.repeat(STT_PROMPT_MAX_LENGTH + 1) })).toEqual({});
+    expect(parseSettingsDocument({ sttLanguage: 'es' })).toEqual({ sttLanguage: 'es' });
+  });
+
+  test('applies a synced prompt to the store the dictation reads', () => {
+    applySettingsToStores({ sttPrompt: 'Español e inglés.\n' });
+    expect(readTranscriptionPrompt()).toBe('Español e inglés.\n');
+    applySettingsToStores({});
+    expect(readTranscriptionPrompt()).toBe('Español e inglés.\n');
+    setTranscriptionPrompt('');
+  });
+});
+
+describe('session cost settings', () => {
+  const pair = (settings: ReturnType<typeof readSessionCostSettings>) => [
+    settings.sessionCostAlertsEnabled, settings.sessionCostWarnThreshold, settings.sessionCostCriticalThreshold,
+  ];
+
+  test('takes an amount only while yellow stays below red, defaults filling a missing side', () => {
+    expect(parseSettingsDocument({ sessionCostWarnThreshold: 30, sessionCostCriticalThreshold: 60 }))
+      .toEqual({ sessionCostWarnThreshold: 30, sessionCostCriticalThreshold: 60 });
+    expect(parseSettingsDocument({ sessionCostWarnThreshold: 30, sessionCostCriticalThreshold: 30 })).toEqual({});
+    expect(parseSettingsDocument({ sessionCostWarnThreshold: 25 })).toEqual({});
+    expect(parseSettingsDocument({ sessionCostCriticalThreshold: 40 })).toEqual({ sessionCostCriticalThreshold: 40 });
+  });
+
+  test('belong to the host they were read from, so a host without saved values stays off', () => {
+    expect(AUTO_SAVE_KEYS).not.toContain('sessionCostAlertsEnabled');
+    const hostA = { sessionCostAlertsEnabled: true, sessionCostWarnThreshold: 30, sessionCostCriticalThreshold: 60 };
+    applySettingsToStores(hostA);
+    expect(pair(readSessionCostSettings())).toEqual([true, 30, 60]);
+
+    // The live copy now belongs to another host than the one this client talks to.
+    useSessionCostSettingsStore.setState({ runtimeKey: 'host-a' });
+    applySettingsToStores(parseSettingsDocument({}) ?? {});
+    expect(pair(readSessionCostSettings())).toEqual([false, 5, 20]);
+    applySettingsToStores({ sessionCostCriticalThreshold: 40 });
+    expect(pair(readSessionCostSettings())).toEqual([false, 5, 40]);
+
+    applySettingsToStores(hostA);
+    expect(pair(readSessionCostSettings())).toEqual([true, 30, 60]);
+    useSessionCostSettingsStore.setState({ ...DEFAULT_SESSION_COST_SETTINGS, runtimeKey: null });
   });
 });

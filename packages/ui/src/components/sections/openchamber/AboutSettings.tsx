@@ -1,7 +1,8 @@
 import React from 'react';
 import { checkConnectedServerForUpdates, useUpdateStore } from '@/stores/useUpdateStore';
 import type { UpdateInfo } from '@/lib/desktop';
-import { isCapacitorApp } from '@/lib/platform';
+import { getClientPlatform, isCapacitorApp } from '@/lib/platform';
+import { openExternalUrl } from '@/lib/url';
 import { useShallow } from 'zustand/react/shallow';
 import { UpdateDialog } from '@/components/ui/UpdateDialog';
 import { useDeviceInfo } from '@/lib/device';
@@ -10,15 +11,24 @@ import { Button } from '@/components/ui/button';
 import { AboutLogo } from '@/components/ui/AboutLogo';
 import { Icon } from "@/components/icon/Icon";
 import { Spinner } from '@/components/ui/spinner';
-import { useI18n } from '@/lib/i18n';
+import { getCurrentIntlLocale, useI18n } from '@/lib/i18n';
+import { getDesktopUpdateChannel, setDesktopUpdateChannel } from '@/lib/desktop';
+import { formatCanaryBuild, parseCanaryVersion, type UpdateChannel } from '@/lib/updateChannel';
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { loadDesktopSettings, updateDesktopSettings } from '@/lib/persistence';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { reloadOpenCodeConfiguration } from '@/stores/useAgentsStore';
 import { fetchOpenCodeUpgradeStatus, runOpenCodeUpgrade, type OpenCodeUpgradeStatus } from '@/components/update/openCodeUpgrade';
 import { useDesktopRemoteHostActive } from '@/hooks/useDesktopRemoteHostActive';
 import { getDesktopAppVersion } from '@/lib/desktopNative';
+import { getUpdateCheckErrorMessage } from '@/lib/updateCheckError';
 import { InstanceServiceUrls } from './InstanceServiceUrls';
+import { DesktopAutoUpdateRow } from './DesktopAutoUpdateRow';
+import { AboutReleaseNotes } from './AboutReleaseNotes';
+import { AboutUpdateBanners } from './AboutUpdateBanners';
+import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import {
+  SettingsChipGroup,
   SettingsSection,
   SettingsFieldRow,
   SETTINGS_BRAND_TITLE_CLASS,
@@ -28,7 +38,13 @@ const GITHUB_URL = 'https://github.com/openchamber/openchamber';
 const DISCORD_URL = 'https://discord.gg/ZYRSdnwwKA';
 const X_URL = 'https://x.com/openchamber_dev';
 
-const MIN_CHECKING_DURATION = 800; // ms
+const MIN_CHECKING_DURATION = 800;
+
+const loadServerUpdateChannel = async (serverVersion: string): Promise<UpdateChannel | null> => {
+  const settings = await loadDesktopSettings();
+  if (!settings) return null;
+  return settings.serverUpdateChannel ?? (parseCanaryVersion(serverVersion) ? 'canary' : 'stable');
+};
 
 type ConnectedServerUpdate = {
   info: UpdateInfo | null;
@@ -39,13 +55,6 @@ type ConnectedServerUpdate = {
 
 const IDLE_SERVER_UPDATE: ConnectedServerUpdate = { info: null, checking: false, available: false, error: null };
 
-/**
- * The server this window is connected to, when that is not the app itself:
- * the native app's server, or a desktop app's remote host. The shared update
- * store checks the app build, so the server check lives here, in page-local
- * state, and installs through the server's own update route (the dialog's
- * `web` flow).
- */
 function useConnectedServerUpdate(enabled: boolean) {
   const [state, setState] = React.useState<ConnectedServerUpdate>(IDLE_SERVER_UPDATE);
 
@@ -60,7 +69,7 @@ function useConnectedServerUpdate(enabled: boolean) {
         info: null,
         checking: false,
         available: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: error instanceof Error ? getUpdateCheckErrorMessage(error) : String(error),
       });
     }
   }, [enabled]);
@@ -74,11 +83,6 @@ type OpenCodeUpgradePhase =
   | { kind: 'installed'; version: string | null }
   | { kind: 'failed'; error: string };
 
-/**
- * OpenCode on the connected server, checked and upgraded through the same
- * routes as the OpenCode update toast. Separate from the OpenChamber update:
- * it replaces the OpenCode CLI, not OpenChamber.
- */
 function useOpenCodeUpgrade(failedFallback: string) {
   const [status, setStatus] = React.useState<OpenCodeUpgradeStatus | null>(null);
   const [phase, setPhase] = React.useState<OpenCodeUpgradePhase>({ kind: 'idle' });
@@ -89,8 +93,6 @@ function useOpenCodeUpgrade(failedFallback: string) {
       setStatus(next);
       return next;
     } catch {
-      // Best effort: About still shows the OpenChamber half. The stale status
-      // stays rather than turning into "no update".
       return null;
     }
   }, []);
@@ -109,12 +111,6 @@ function useOpenCodeUpgrade(failedFallback: string) {
     }
   }, [failedFallback]);
 
-  /**
-   * Restarts OpenCode after an upgrade, then re-reads the running version.
-   * The "installed, reload to use it" phase is a temporary stand-in: once the
-   * server reports the installed version as running, the authoritative status
-   * replaces it.
-   */
   const reloadAfterUpgrade = React.useCallback(async (reload: () => Promise<void>) => {
     await reload().catch(() => undefined);
     const next = await refresh();
@@ -129,7 +125,6 @@ function useOpenCodeUpgrade(failedFallback: string) {
   return { status, phase, refresh, upgrade, reloadAfterUpgrade };
 }
 
-/** Version of the installed native app build (Capacitor only). */
 function useNativeAppVersion(enabled: boolean): string | null {
   const [version, setVersion] = React.useState<string | null>(null);
 
@@ -166,20 +161,18 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     error: s.error,
     downloading: s.downloading,
     downloaded: s.downloaded,
-    installing: s.installing,
+    installing: s.installing, idlePhase: s.idlePhase, idleReason: s.idleReason, idleRemainingMs: s.idleRemainingMs,
     progress: s.progress,
     runtimeType: s.runtimeType,
     checkForUpdates: s.checkForUpdates,
     downloadUpdate: s.downloadUpdate,
-    restartToUpdate: s.restartToUpdate,
+    restartToUpdate: s.restartToUpdate, queueIdleInstall: s.queueIdleInstall, cancelIdleInstall: s.cancelIdleInstall,
   })));
   const { isMobile } = useDeviceInfo();
-  // Native app: updates target the connected server; the app itself updates
-  // through its store, which is not actionable from here.
   const isNativeApp = React.useMemo(() => isCapacitorApp(), []);
+  const isAndroidApp = isNativeApp && getClientPlatform() === 'android';
   const isDesktopRemote = useDesktopRemoteHostActive();
   const serverUpdate = useConnectedServerUpdate(isNativeApp || isDesktopRemote);
-  // A desktop app on a remote host updates itself and its server separately.
   const remoteHostUpdate = isDesktopRemote ? serverUpdate : null;
   const checkRemoteHost = serverUpdate.check;
   React.useEffect(() => {
@@ -216,37 +209,130 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
       runtimeType: updateStore.runtimeType,
     };
 
-  const currentVersion = openChamberVersion || update.info?.currentVersion || 'unknown';
-  const appVersion = desktopAppVersion || updateStore.info?.currentVersion || 'unknown';
+  const describeVersion = (version: string, beside?: string | null) => {
+    const canary = parseCanaryVersion(version);
+    return canary
+      ? t('settings.openchamber.about.canaryVersion', {
+        version: canary.release,
+        date: formatCanaryBuild(canary, getCurrentIntlLocale(), parseCanaryVersion(beside)),
+      })
+      : version;
+  };
+  const offeredVersion = update.available ? update.info?.version : null;
+  const currentVersion = describeVersion(openChamberVersion || update.info?.currentVersion || 'unknown', offeredVersion);
+  const appVersion = describeVersion(desktopAppVersion || updateStore.info?.currentVersion || 'unknown', offeredVersion);
   const remoteHostVersion = openChamberVersion || remoteHostUpdate?.info?.currentVersion || 'unknown';
+
+  const renderReleaseNotes = (
+    installed: string | null | undefined,
+    offered: string | null | undefined,
+    owner: React.ComponentProps<typeof AboutReleaseNotes>['owner'],
+  ) => {
+    if (!installed) return null;
+    const leavesCanary = Boolean(offered && parseCanaryVersion(installed) && !parseCanaryVersion(offered));
+    return (
+      <AboutReleaseNotes
+        version={offered || installed}
+        since={offered && !leavesCanary ? installed : null}
+        describeVersion={describeVersion}
+        owner={owner}
+      />
+    );
+  };
+  const installedVersion = isDesktopRemote
+    ? desktopAppVersion || updateStore.info?.currentVersion
+    : openChamberVersion || update.info?.currentVersion;
+  const releaseNotes = (
+    <>
+      {isAndroidApp && renderReleaseNotes(
+        updateStore.info?.currentVersion,
+        updateStore.available ? updateStore.info?.version : null,
+        'app',
+      )}
+      {renderReleaseNotes(installedVersion, offeredVersion, isAndroidApp ? 'server' : 'installed')}
+    </>
+  );
+
+  const isDesktopApp = updateStore.runtimeType === 'desktop';
+  const [isWebServer, setIsWebServer] = React.useState(false);
+  const isNpmServer = updateStore.runtimeType === 'web' && isWebServer && openChamberVersion !== null;
+  const [updateChannel, setUpdateChannel] = React.useState<UpdateChannel | null>(null);
+  React.useEffect(() => {
+    if (!isDesktopApp && !isNpmServer) return;
+    let cancelled = false;
+    const load = isDesktopApp ? getDesktopUpdateChannel() : loadServerUpdateChannel(openChamberVersion ?? '');
+    void load.then((channel) => {
+      if (!cancelled) setUpdateChannel(channel);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktopApp, isNpmServer, openChamberVersion]);
   const openCode = useOpenCodeUpgrade(t('opencodeUpdate.toast.failed.description'));
   const openCodeVersion = openCode.status?.currentVersion ?? null;
   const openCodeUpdateVersion = openCode.phase.kind === 'installed' ? null : openCode.status?.availableVersion ?? null;
   const [commandCopied, setCommandCopied] = React.useState(false);
 
-  // The OpenChamber button names what it replaces. In the native app that is
-  // the server the phone is connected to (or the desktop app serving it),
-  // never the phone app itself, which updates through its store.
   const serverUpdateLabel = (info: UpdateInfo | null) => {
-    const version = info?.version || '';
+    const version = describeVersion(info?.version || '', info?.currentVersion);
     return info?.packageManager === 'electron'
       ? t('settings.openchamber.about.actions.updateDesktopToVersion', { version })
       : t('settings.openchamber.about.actions.updateServerToVersion', { version });
   };
   const openChamberUpdateLabel = (() => {
-    const version = update.info?.version || '';
+    const version = describeVersion(update.info?.version || '', update.info?.currentVersion);
     if (isNativeApp) return serverUpdateLabel(update.info);
     return isDesktopRemote
       ? t('settings.openchamber.about.actions.updateAppToVersion', { version })
       : t('settings.openchamber.about.actions.updateOpenChamberToVersion', { version });
   })();
-  const isInstallBlocked = (info: UpdateInfo | null) => Boolean(info?.installBlocked);
+  const needsNewerOpenCode = (info: UpdateInfo | null) => info?.installBlocked === 'opencode-version';
+  const isInstallBlocked = (info: UpdateInfo | null) => Boolean(info?.installBlocked) && !needsNewerOpenCode(info);
   const installBlocked = update.available && isInstallBlocked(update.info);
-  const remoteHostInstallBlocked = Boolean(remoteHostUpdate?.available && isInstallBlocked(remoteHostUpdate.info));
+
+  const appDownloadUrl = isAndroidApp && updateStore.runtimeType === 'mobile' && updateStore.available
+    ? updateStore.info?.downloadUrl ?? null
+    : null;
+  const appUpdateButton = appDownloadUrl ? (
+    <Button type="button" size="sm" variant="outline" onClick={() => void openExternalUrl(appDownloadUrl)}>
+      <Icon name="download" className="size-4" />
+      {t('settings.openchamber.about.actions.downloadAppVersion', {
+        version: describeVersion(updateStore.info?.version || '', nativeAppVersion),
+      })}
+    </Button>
+  ) : null;
+
+  const chooseUpdateChannel = async (channel: UpdateChannel) => {
+    if (channel === updateChannel) return;
+    const previous = updateChannel;
+    setUpdateChannel(channel);
+    const stored = isDesktopApp
+      ? await setDesktopUpdateChannel(channel) === channel
+      : (await updateDesktopSettings({ serverUpdateChannel: channel })).ok;
+    if (!stored) {
+      setUpdateChannel(previous);
+      toast.error(t('settings.openchamber.about.toast.updateChannelNotSaved'));
+      return;
+    }
+    void update.checkForUpdates();
+  };
+  const updateChannelControl = updateChannel && (
+    <SettingsChipGroup
+      value={updateChannel}
+      onChange={(channel) => void chooseUpdateChannel(channel)}
+      aria-label={t('settings.openchamber.about.field.updateChannel')}
+      className="flex-nowrap"
+      options={[
+        { value: 'stable', label: t('settings.openchamber.about.option.updateChannel.stable') },
+        { value: 'canary', label: t('settings.openchamber.about.option.updateChannel.canary'), selectedClassName: 'bg-[var(--brand-canary)] text-[var(--brand-canary-foreground)] hover:bg-[var(--brand-canary)] hover:text-[var(--brand-canary-foreground)]' },
+      ]}
+    />
+  );
 
   const checkAll = () => {
     void update.checkForUpdates();
     if (remoteHostUpdate) void remoteHostUpdate.check();
+    if (isAndroidApp) void updateStore.checkForUpdates();
     void openCode.refresh();
   };
 
@@ -261,13 +347,26 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     void openCode.reloadAfterUpgrade(async () => {
       await reloadOpenCodeConfiguration({
         message: t('opencodeUpdate.toast.reload.message'),
-        mode: 'projects',
         scopes: ['all'],
       });
+    }).then(() => {
+      void update.checkForUpdates();
+      if (remoteHostUpdate) void remoteHostUpdate.check();
     });
   };
 
   const renderManualUpdateNotice = (info: UpdateInfo | null) => {
+    if (info?.installBlocked === 'opencode-version') {
+      return (
+        <p className="typography-meta text-[var(--status-warning)]">
+          {t('updateDialog.openCodeTooOld', {
+            version: describeVersion(info.version || ''),
+            required: info.requiredOpenCodeVersion || '',
+            current: info.openCodeVersion || '',
+          })}
+        </p>
+      );
+    }
     if (info?.installBlocked === 'desktop-host') {
       return (
         <p className="typography-meta text-muted-foreground">
@@ -275,11 +374,10 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
         </p>
       );
     }
-    // No command updates a copy that no package manager installed.
     if (info?.installBlocked === 'manual-install') {
       return (
         <p className="typography-meta text-muted-foreground">
-          {t('settings.openchamber.about.manualInstallUpdate', { version: info.version || '' })}
+          {t('settings.openchamber.about.manualInstallUpdate', { version: describeVersion(info.version || '') })}
         </p>
       );
     }
@@ -287,10 +385,10 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     return (
       <div className="space-y-2">
         <p className="typography-meta text-muted-foreground">
-          {t('settings.openchamber.about.serviceManagerUpdate', { version: info?.version || '' })}
+          {t('settings.openchamber.about.serviceManagerUpdate', { version: describeVersion(info?.version || '') })}
         </p>
         <div className="flex items-center gap-2 oc-tile-inset rounded-md p-1 ps-3">
-          <code className="flex-1 overflow-x-auto whitespace-nowrap font-mono text-sm text-foreground">{command}</code>
+          <ScrollableOverlay as="code" outerClassName="overlay-scrollbar-wrapper--no-gutter flex-1 min-w-0" fillContainer={false} className="whitespace-nowrap font-mono text-sm text-foreground">{command}</ScrollableOverlay>
           <Button
             type="button"
             variant="ghost"
@@ -304,18 +402,24 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
       </div>
     );
   };
-  const manualUpdateNotice = installBlocked ? renderManualUpdateNotice(update.info) : null;
+  const manualUpdateNotice = update.available && update.info?.installBlocked ? renderManualUpdateNotice(update.info) : null;
 
-  const remoteHostUpdateControls = (() => {
-    if (!remoteHostUpdate?.available || remoteHostUpdate.checking) return null;
-    if (remoteHostInstallBlocked) return renderManualUpdateNotice(remoteHostUpdate.info);
-    return (
-      <Button type="button" size="sm" variant="outline" onClick={() => setServerUpdateDialogOpen(true)}>
-        <Icon name="download" className="size-4" />
-        {serverUpdateLabel(remoteHostUpdate.info)}
-      </Button>
-    );
-  })();
+  const remoteHostOffered = Boolean(remoteHostUpdate?.available && !remoteHostUpdate.checking);
+  const remoteHostUpdateNotice = remoteHostOffered && remoteHostUpdate?.info?.installBlocked
+    ? renderManualUpdateNotice(remoteHostUpdate.info)
+    : null;
+  const remoteHostUpdateButton = remoteHostOffered && !isInstallBlocked(remoteHostUpdate?.info ?? null) ? (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      onClick={() => setServerUpdateDialogOpen(true)}
+      disabled={needsNewerOpenCode(remoteHostUpdate?.info ?? null)}
+    >
+      <Icon name="download" className="size-4" />
+      {serverUpdateLabel(remoteHostUpdate?.info ?? null)}
+    </Button>
+  ) : null;
   const remoteHostUpdateDialog = remoteHostUpdate ? (
     <UpdateDialog
       open={serverUpdateDialogOpen}
@@ -331,8 +435,6 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     />
   ) : null;
 
-  // The OpenCode update as a button and a line of text, so the desktop layout
-  // can put the button in the OpenCode row and the text under the rows.
   const openCodeUpdate = (() => {
     const { phase } = openCode;
     if (phase.kind === 'installed') {
@@ -394,11 +496,14 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
           headers: { Accept: 'application/json' },
         });
         if (!response.ok) return;
-        const data = await response.json().catch(() => null) as { openchamberVersion?: unknown } | null;
+        const data = await response.json().catch(() => null) as { openchamberVersion?: unknown; runtime?: unknown } | null;
         const version = typeof data?.openchamberVersion === 'string' && data.openchamberVersion.trim().length > 0
           ? data.openchamberVersion.trim()
           : null;
-        if (!cancelled) setOpenChamberVersion(version);
+        if (!cancelled) {
+          setOpenChamberVersion(version);
+          setIsWebServer(data?.runtime === 'web');
+        }
       } catch {
         if (!cancelled) setOpenChamberVersion(null);
       }
@@ -414,30 +519,30 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
   const remoteHostUpdateChecking = remoteHostUpdate?.checking ?? false;
   const remoteHostUpdateAvailable = remoteHostUpdate?.available ?? false;
 
-  // Track if we initiated a check to show toast on completion
   const didInitiateCheck = React.useRef(false);
+  const appChecking = isAndroidApp && updateStore.checking;
+  const appUpdateOffered = Boolean(appDownloadUrl);
 
-  // Ensure minimum visible duration for checking animation
   React.useEffect(() => {
     if (update.checking) {
       setShowChecking(true);
       didInitiateCheck.current = true;
-    } else if (showChecking) {
+    } else if (showChecking && !appChecking) {
       const timer = setTimeout(() => {
         setShowChecking(false);
-        // Show toast if check completed with no update available. On a remote
-        // host "latest" would be wrong while the server still has an update.
         const remoteHostPending = remoteHostUpdateChecking || remoteHostUpdateAvailable;
         if (didInitiateCheck.current && !update.available && !update.error && !remoteHostPending) {
-          toast.success(isNativeApp
-            ? t('settings.openchamber.about.toast.serverLatestVersion')
-            : t('settings.openchamber.about.toast.latestVersion'));
+          toast.success(appUpdateOffered
+            ? t('settings.openchamber.about.toast.serverLatestAppUpdate')
+            : isNativeApp
+              ? t('settings.openchamber.about.toast.serverLatestVersion')
+              : t('settings.openchamber.about.toast.latestVersion'));
           didInitiateCheck.current = false;
         }
       }, MIN_CHECKING_DURATION);
       return () => clearTimeout(timer);
     }
-  }, [t, isNativeApp, update.checking, showChecking, update.available, update.error, remoteHostUpdateChecking, remoteHostUpdateAvailable]);
+  }, [t, isNativeApp, update.checking, showChecking, update.available, update.error, remoteHostUpdateChecking, remoteHostUpdateAvailable, appChecking, appUpdateOffered]);
 
   const isChecking = update.checking || showChecking;
 
@@ -470,6 +575,8 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
           <InstanceServiceUrls />
         </div>
 
+        {updateChannelControl && <div className="flex justify-center">{updateChannelControl}</div>}
+
         <div className="flex justify-center">
           {!update.available && !update.error && (
             <Button
@@ -480,10 +587,10 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
               disabled={isChecking}
               className="w-auto justify-center gap-2"
             >
-              {isChecking ? <Icon name="loader" className="size-4 animate-spin" /> : <Icon name="refresh" className="size-4" />}
+              {isChecking ? <Spinner className="size-4" /> : <Icon name="refresh" className="size-4" />}
               {isChecking
                 ? t('settings.openchamber.about.state.checking')
-                : isNativeApp
+                : isNativeApp && !isAndroidApp
                   ? t('settings.openchamber.about.actions.checkServerForUpdates')
                   : t('settings.openchamber.about.actions.checkForUpdates')}
             </Button>
@@ -495,6 +602,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
               variant="default"
               size="sm"
               onClick={() => setUpdateDialogOpen(true)}
+              disabled={needsNewerOpenCode(update.info)}
               className="w-auto justify-center gap-2"
             >
               <Icon name="download" className="size-4" />
@@ -503,10 +611,15 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
           )}
         </div>
 
+        {appUpdateButton && <div className="flex justify-center">{appUpdateButton}</div>}
+
         {manualUpdateNotice}
 
-        {remoteHostUpdateControls && (
-          <div className="flex justify-center text-center">{remoteHostUpdateControls}</div>
+        {(remoteHostUpdateButton || remoteHostUpdateNotice) && (
+          <div className="flex flex-col items-center gap-2 text-center">
+            {remoteHostUpdateButton}
+            {remoteHostUpdateNotice}
+          </div>
         )}
 
         {openCodeUpdateControls && (
@@ -557,17 +670,19 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
           {t('aboutDialog.footerNote')}
         </p>
 
+        {releaseNotes}
+
         <UpdateDialog
           open={updateDialogOpen}
           onOpenChange={setUpdateDialogOpen}
           info={update.info}
           downloading={updateStore.downloading}
           downloaded={updateStore.downloaded}
-          installing={updateStore.installing}
+          installing={updateStore.installing} idlePhase={updateStore.idlePhase} idleReason={updateStore.idleReason} idleRemainingMs={updateStore.idleRemainingMs}
           progress={updateStore.progress}
           error={update.error}
           onDownload={updateStore.downloadUpdate}
-          onRestart={updateStore.restartToUpdate}
+          onRestart={updateStore.restartToUpdate} onInstallWhenIdle={updateStore.queueIdleInstall} onCancelIdleInstall={updateStore.cancelIdleInstall}
           runtimeType={update.runtimeType}
         />
         {remoteHostUpdateDialog}
@@ -575,34 +690,28 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     );
   }
 
-  // Desktop layout: the brand with its links, then one run of field rows, each
-  // version with its own update action on the right.
-  // The check button is always there and stays put while checking (it also
-  // re-checks a remote host's server); the outcome reads before it.
-  const openChamberStatus = (
+  const statusSeparator = <span aria-hidden="true" className="typography-meta text-muted-foreground/60">·</span>;
+  const openChamberStatus = isChecking ? (
     <>
-      {isChecking ? (
-        <span className="flex items-center gap-1.5 typography-meta text-muted-foreground">
-          <Icon name="loader" className="size-4 animate-spin" />
-          {t('settings.openchamber.about.state.checking')}
-        </span>
-      ) : update.available && !installBlocked ? (
-        <Button size="sm" variant="default" onClick={() => setUpdateDialogOpen(true)}>
-          <Icon name="download" className="size-4" />
-          {openChamberUpdateLabel}
-        </Button>
-      ) : !update.available && !update.error ? (
-        <span className="typography-meta text-muted-foreground">{t('settings.openchamber.about.state.upToDate')}</span>
-      ) : null}
-      <Button size="sm" variant="outline" onClick={checkAll} disabled={isChecking}>
-        {t('settings.openchamber.about.actions.checkForUpdates')}
-      </Button>
+      {statusSeparator}
+      <span className="flex items-center gap-1.5 typography-meta text-muted-foreground">
+        <Spinner className="size-4" />
+        {t('settings.openchamber.about.state.checking')}
+      </span>
     </>
+  ) : !update.available && !update.error ? (
+    <>
+      {statusSeparator}
+      <span className="typography-meta text-muted-foreground">{t('settings.openchamber.about.state.upToDate')}</span>
+    </>
+  ) : null;
+  const versionValue = (version: string) => (
+    <span className="typography-meta font-mono text-muted-foreground">{version}</span>
   );
-  const versionValue = (version: string) => <span className="font-mono">{version}</span>;
+  const valueRow = { alignEnd: false, controlClassName: 'min-h-8 flex-wrap @xl:flex-initial' };
   const notes = [
     manualUpdateNotice,
-    remoteHostInstallBlocked ? remoteHostUpdateControls : null,
+    remoteHostUpdateNotice,
     openCodeUpdate?.note ?? null,
     ...[update.error, remoteHostUpdate?.error].filter(Boolean).map((error) => (
       <p key={error} className="rounded-lg bg-[var(--status-error-background)] px-3 py-2 typography-meta text-[var(--status-error)]">
@@ -613,7 +722,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
 
   return (
     <>
-      <SettingsSection divider={false}>
+      <SettingsSection>
         <div className="flex items-center gap-4">
           <AboutLogo size={48} />
           <div className="min-w-0 space-y-1">
@@ -641,25 +750,54 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
       </SettingsSection>
 
       <SettingsSection contentClassName="space-y-4">
+        <AboutUpdateBanners describeVersion={describeVersion}
+          main={!isChecking && update.available && !installBlocked ? { info: update.info, owner: isDesktopRemote ? 'app' : isNativeApp ? 'server' : 'openchamber', onUpdate: () => setUpdateDialogOpen(true) } : null}
+          remoteHost={remoteHostUpdateButton ? { info: remoteHostUpdate?.info ?? null, onUpdate: () => setServerUpdateDialogOpen(true) } : null}
+          appDownload={appDownloadUrl ? { version: describeVersion(updateStore.info?.version || '', nativeAppVersion), url: appDownloadUrl } : null}
+        />
         <div>
           {isDesktopRemote ? (
             <>
-              <SettingsFieldRow label={t('settings.openchamber.about.field.appVersion')} description={versionValue(appVersion)}>
+              <SettingsFieldRow label={t('settings.openchamber.about.field.appVersion')} {...valueRow}>
+                {versionValue(appVersion)}
                 {openChamberStatus}
               </SettingsFieldRow>
-              <SettingsFieldRow label={t('settings.openchamber.about.field.serverVersion')} description={versionValue(remoteHostVersion)}>
-                {remoteHostInstallBlocked ? null : remoteHostUpdateControls}
+              <SettingsFieldRow label={t('settings.openchamber.about.field.serverVersion')} {...valueRow}>
+                {versionValue(remoteHostVersion)}
+              </SettingsFieldRow>
+            </>
+          ) : isNativeApp ? (
+            <>
+              {nativeAppVersion && (
+                <SettingsFieldRow label={t('settings.openchamber.about.field.appVersion')} {...valueRow}>
+                  {versionValue(describeVersion(nativeAppVersion, updateStore.info?.version))}
+                </SettingsFieldRow>
+              )}
+              <SettingsFieldRow label={t('settings.openchamber.about.field.serverVersion')} {...valueRow}>
+                {versionValue(currentVersion)}
+                {openChamberStatus}
               </SettingsFieldRow>
             </>
           ) : (
-            <SettingsFieldRow label={t('settings.openchamber.about.field.version')} description={versionValue(currentVersion)}>
+            <SettingsFieldRow label={t('settings.openchamber.about.field.version')} {...valueRow}>
+              {versionValue(currentVersion)}
               {openChamberStatus}
             </SettingsFieldRow>
           )}
           <SettingsFieldRow
-            label={t('settings.openchamber.about.field.openCodeVersion')}
-            description={versionValue(openCodeVersion || t('settings.openchamber.about.state.unknown'))}
+            label={t('settings.openchamber.about.field.updateChannel')}
+            info={updateChannelControl ? t('settings.openchamber.about.field.updateChannelHint') : undefined}
+            {...valueRow}
           >
+            {updateChannelControl}
+            <Button size="sm" variant="ghost" onClick={checkAll} disabled={isChecking}>
+              <Icon name="refresh" className="size-4" />
+              {t('settings.openchamber.about.actions.checkForUpdates')}
+            </Button>
+          </SettingsFieldRow>
+          <DesktopAutoUpdateRow enabled={isDesktopApp} onEnabled={() => void update.checkForUpdates()} />
+          <SettingsFieldRow label={t('settings.openchamber.about.field.openCodeVersion')} {...valueRow}>
+            {versionValue(openCodeVersion || t('settings.openchamber.about.state.unknown'))}
             {openCodeUpdate?.action}
           </SettingsFieldRow>
           <InstanceServiceUrls label={t('settings.openchamber.about.field.instanceUrls')} />
@@ -667,17 +805,19 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
         {notes.length > 0 && <div className="space-y-3">{notes}</div>}
       </SettingsSection>
 
+      {releaseNotes}
+
       <UpdateDialog
         open={updateDialogOpen}
         onOpenChange={setUpdateDialogOpen}
         info={update.info}
         downloading={updateStore.downloading}
         downloaded={updateStore.downloaded}
-        installing={updateStore.installing}
+        installing={updateStore.installing} idlePhase={updateStore.idlePhase} idleReason={updateStore.idleReason} idleRemainingMs={updateStore.idleRemainingMs}
         progress={updateStore.progress}
         error={update.error}
         onDownload={updateStore.downloadUpdate}
-        onRestart={updateStore.restartToUpdate}
+        onRestart={updateStore.restartToUpdate} onInstallWhenIdle={updateStore.queueIdleInstall} onCancelIdleInstall={updateStore.cancelIdleInstall}
         runtimeType={update.runtimeType}
       />
       {remoteHostUpdateDialog}

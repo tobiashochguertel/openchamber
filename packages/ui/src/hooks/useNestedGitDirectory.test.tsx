@@ -45,12 +45,15 @@ test('a root repository offers its nested repositories and keeps its selection (
   const root = '/proj';
   const app = '/proj/app';
   const lib = '/proj/app/lib';
+  const found = (repositories: string[]) => ({ repositories, completeness: 'complete' as const });
   // `unborn` null seeds a directory that is no repository.
   const seedDirectory = (directory: string, unborn: boolean | null) => {
     const directories = new Map(useGitStore.getState().directories);
     directories.set(directory, {
       isGitRepo: unborn !== null,
+      repoUnreadable: null,
       status: unborn === null ? null : status(unborn),
+      linesOwed: false,
       branches: null,
       log: null,
       identity: null,
@@ -63,6 +66,7 @@ test('a root repository offers its nested repositories and keeps its selection (
       lastBranchesFetch: 0,
       lastIdentityFetch: 0,
       logMaxCount: 25,
+      askedRemoteOnlyBranches: [],
       isLoadingStatus: false,
       isLoadingLog: false,
       isLoadingBranches: false,
@@ -93,7 +97,7 @@ test('a root repository offers its nested repositories and keeps its selection (
     // because the root itself has nothing to show.
     seedDirectory(root, null);
     seedDirectory(app, false);
-    useGitStore.setState({ nestedReposByRoot: new Map([[root, [app]], [app, [lib]]]) });
+    useGitStore.setState({ nestedReposByRoot: new Map([[root, found([app])], [app, found([lib])]]) });
 
     await act(async () => {
       reactRoot.render(<RuntimeAPIContext.Provider value={apis}><Harness /></RuntimeAPIContext.Provider>);
@@ -135,6 +139,12 @@ test('a root repository offers its nested repositories and keeps its selection (
     await update(() => useGitStore.getState().selectNestedRepo(root, app));
     expect(current().gitDirectory).toBe(app);
 
+    // The root's own discovery reaches a repository inside a repository, so
+    // it repeats what the selected one found: each is offered once.
+    await update(() => useGitStore.setState({ nestedReposByRoot: new Map([[root, found([app, lib])], [app, found([lib])]]) }));
+    expect(current().repositoryOptions).toEqual([root, app, lib]);
+    await update(() => useGitStore.setState({ nestedReposByRoot: new Map([[root, found([app])], [app, found([lib])]]) }));
+
     // Picking the root switches back and removes the selection.
     await update(() => useGitStore.getState().selectNestedRepo(root, root));
     expect(useGitStore.getState().nestedRepoSelection.has(root)).toBe(false);
@@ -148,6 +158,25 @@ test('a root repository offers its nested repositories and keeps its selection (
 
     // App bootstrap asks for the home folder on its own; no git reads happened.
     expect(requested.filter((path) => path !== '/api/fs/home')).toEqual([]);
+
+    // A selected repository Git cannot read is dropped like a stale one, so
+    // the picker stays reachable; only an unreadable root takes the surface.
+    await update(() => {
+      const directories = new Map(useGitStore.getState().directories);
+      const appState = directories.get(app);
+      if (appState) directories.set(app, { ...appState, isGitRepo: null, status: null, repoUnreadable: 'fatal: detected dubious ownership' });
+      useGitStore.setState({ directories });
+    });
+    expect(useGitStore.getState().nestedRepoSelection.has(root)).toBe(false);
+    expect(useGitStore.getState().staleClearedSelections.get(root)?.has(app)).toBe(true);
+    expect(current().unreadable).toBeNull();
+    await update(() => {
+      const directories = new Map(useGitStore.getState().directories);
+      const rootState = directories.get(root);
+      if (rootState) directories.set(root, { ...rootState, isGitRepo: null, repoUnreadable: 'fatal: detected dubious ownership' });
+      useGitStore.setState({ directories });
+    });
+    expect(current().unreadable).toEqual({ directory: root, message: 'fatal: detected dubious ownership' });
   } finally {
     await act(async () => { reactRoot.unmount(); });
     globalThis.fetch = originalFetch;
@@ -196,7 +225,9 @@ test('opening a surface rescans the repositories under an established root', asy
   const directories = new Map(useGitStore.getState().directories);
   directories.set(root, {
     isGitRepo: true,
+    repoUnreadable: null,
     status: { ...status(false), current: 'main' },
+    linesOwed: false,
     branches: null,
     log: null,
     identity: null,
@@ -209,6 +240,7 @@ test('opening a surface rescans the repositories under an established root', asy
     lastBranchesFetch: 0,
     lastIdentityFetch: 0,
     logMaxCount: 25,
+    askedRemoteOnlyBranches: [],
     isLoadingStatus: false,
     isLoadingLog: false,
     isLoadingBranches: false,
@@ -227,7 +259,7 @@ test('opening a surface rescans the repositories under an established root', asy
   try {
     useGitStore.getState().resetForRuntimeSwitch(getRuntimeKey());
     // A cached (empty) answer for an established root: the scan still runs.
-    useGitStore.setState({ directories, nestedReposByRoot: new Map([[root, []]]) });
+    useGitStore.setState({ directories, nestedReposByRoot: new Map([[root, { repositories: [], completeness: 'complete' as const }]]) });
 
     await act(async () => {
       reactRoot.render(<RuntimeAPIContext.Provider value={createWebAPIs()}><Harness /></RuntimeAPIContext.Provider>);
@@ -244,7 +276,7 @@ test('opening a surface rescans the repositories under an established root', asy
       const selectedDirectories = new Map(useGitStore.getState().directories);
       selectedDirectories.set(selected, { ...directories.get(root)!, diffCache: new Map() });
       await act(async () => {
-        useGitStore.setState({ directories: selectedDirectories, nestedReposByRoot: new Map([[root, [selected]], [selected, cached === null ? null : []]]) });
+        useGitStore.setState({ directories: selectedDirectories, nestedReposByRoot: new Map([[root, { repositories: [selected], completeness: 'complete' as const }], [selected, cached === null ? null : { repositories: [], completeness: 'complete' as const }]]) });
         useGitStore.getState().selectNestedRepo(root, selected);
       });
       scans.length = 0;

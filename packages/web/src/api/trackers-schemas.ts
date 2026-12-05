@@ -1,9 +1,4 @@
-/**
- * The neutral tracker shapes as `/api/tracker/:provider/*` answers them,
- * parsed once here so the UI gets trusted values. One malformed entry in a
- * list is dropped, never the list; a value a newer server may send reads as
- * its closest known meaning (an unknown state category or priority as none).
- */
+
 import { z } from 'zod';
 import type { RuntimeFetchOptions } from '@openchamber/ui/lib/runtime-fetch';
 import type {
@@ -11,6 +6,9 @@ import type {
   TrackerAuthStart,
   TrackerAuthStatus,
   TrackerComment,
+  TrackerConnectFailureCode,
+  TrackerConnectInfo,
+  TrackerConnectResult,
   TrackerItem,
   TrackerItemResult,
   TrackerItemSummary,
@@ -29,13 +27,13 @@ export type TrackerRequest = { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?:
 
 const errorSchema = z.object({ error: z.string() });
 
-/** A failed request as an error: the server's own message when it gave one, else the status text, else `fallback`. */
+
 export const failureOf = async (response: Response, fallback: string): Promise<Error> => {
   const failure = errorSchema.safeParse(await response.json().catch(() => null));
   return new Error((failure.success && failure.data.error.trim()) || response.statusText || fallback);
 };
 
-/** Sends one request and parses its JSON answer; rejects on a failed or unreadable answer, never answers empty for it. */
+
 export async function requestJson<T>(fetch: TrackerFetch, path: string, request: TrackerRequest, schema: z.ZodType<T>, failure: string): Promise<T> {
   const headers = new Headers({ Accept: 'application/json' });
   if (request.body !== undefined) headers.set('Content-Type', 'application/json');
@@ -52,7 +50,7 @@ const optionalText = z.string().trim().nullish().catch(null).transform((value) =
 const categorySchema = z.enum(['triage', 'backlog', 'todo', 'in-progress', 'done', 'canceled']);
 const prioritySchema = z.enum(['none', 'urgent', 'high', 'medium', 'low']);
 
-/** Keeps the entries that parse; a list that is not an array is empty. */
+
 const listOf = <T>(schema: z.ZodType<T>) => z.array(z.unknown()).catch([]).transform((values) => values.flatMap((value) => {
   const parsed = schema.safeParse(value);
   return parsed.success ? [parsed.data] : [];
@@ -79,6 +77,12 @@ const progressSchema = z.object({ total: z.number().int().positive(), done: z.nu
   .catch(null)
   .transform((progress) => (progress ? { ...progress, done: Math.min(Math.max(progress.done, 0), progress.total) } : null));
 
+const containerRefSchema = z.object({ id: text, key: optionalText, name: text });
+const containerSchema = containerRefSchema.extend({
+  kind: z.enum(['project', 'board', 'sprint']).optional().catch(undefined),
+  parent: containerRefSchema.nullish().catch(null),
+});
+
 const summaryFields = {
   provider: text,
   id: text,
@@ -88,17 +92,18 @@ const summaryFields = {
   state: stateSchema,
   priority: prioritySchema.nullish().catch(null),
   assignee: personSchema.optional(),
-  container: z.object({ id: text, key: optionalText, name: text }).nullish().catch(null),
+  container: containerSchema.nullish().catch(null),
   updatedAt: optionalText.optional(),
 };
 
-/** A parent or a child: the item's own fields, without labels or relations. */
+
 const relatedSchema: z.ZodType<TrackerItemSummary> = z.object(summaryFields);
 
 const summaryObject = z.object({
   ...summaryFields,
-  // Absent means the tracker was not asked; that stays absent rather than empty.
+
   labels: listOf(z.object({ id: text, name: text, color: labelColor })).optional(),
+  fields: listOf(z.object({ id: text, label: text, value: text })).optional(),
   parent: relatedSchema.nullish().catch(null),
   progress: progressSchema.optional(),
 });
@@ -153,16 +158,44 @@ const accountSchema: z.ZodType<TrackerAccount> = z.object({
   user: personSchema.optional(),
   current: z.boolean().catch(false),
   authorizedAt: z.number().nullish().catch(null),
+
+  status: z.enum(['valid', 'invalid']).optional().catch(undefined),
+  invalidReason: z.string().trim().min(1).max(256).optional().catch(undefined),
+  method: z.enum(['oauth', 'token']).optional().catch(undefined),
+});
+
+
+const connectInfoSchema: z.ZodType<TrackerConnectInfo> = z.object({
+  instance: z.string().trim().min(1).max(2_048).nullable().catch(null),
+  instances: z.union([
+    z.object({ kind: z.literal('fixed'), origin: z.string().trim().min(1).max(2_048) }),
+    z.object({ kind: z.literal('user'), label: z.string().trim().min(1).max(64), placeholder: z.string().trim().min(1).max(256).optional() }),
+  ]),
+  hasClient: z.boolean().catch(false),
+  redirectUri: z.string().trim().min(1).max(2_048).nullable().catch(null),
 });
 
 export const authStatusSchema: z.ZodType<TrackerAuthStatus> = z.union([
-  disconnected,
+  z.object({ connected: z.literal(false), accounts: listOf(accountSchema).optional(), connect: connectInfoSchema.optional().catch(undefined) }),
   z.object({
     connected: z.literal(true),
     account: accountSchema.nullish().catch(null),
     accounts: listOf(accountSchema),
+    connect: connectInfoSchema.optional().catch(undefined),
   }),
 ]);
+
+const CONNECT_FAILURES = ['UNSUPPORTED', 'INSTANCE_REQUIRED', 'INSTANCE_MISMATCH', 'UNSUPPORTED_INSTANCE', 'TOKEN_REQUIRED', 'TOKEN_REFUSED', 'USERNAME_REQUIRED', 'USERNAME_INVALID', 'CLIENT_MISSING', 'CONNECT_SUPERSEDED', 'TRACKER_UNAVAILABLE'] as const satisfies readonly TrackerConnectFailureCode[];
+const connectFailureSchema = z.object({ error: z.string().optional(), code: z.string().optional() });
+
+
+export const connectResultOf = async (response: Response): Promise<TrackerConnectResult> => {
+  if (response.ok) return { ok: true };
+  const failure = connectFailureSchema.safeParse(await response.json().catch(() => null));
+  if (!failure.success) return { ok: false, code: 'failed', message: null };
+  const known = z.enum(CONNECT_FAILURES).safeParse(failure.data.code);
+  return { ok: false, code: known.success ? known.data : 'failed', message: failure.data.error?.trim() || null };
+};
 
 export const authStartSchema: z.ZodType<TrackerAuthStart> = z.object({
   authorizationUrl: text,
@@ -174,7 +207,7 @@ export const mappingResultSchema: z.ZodType<TrackerMappingResult> = z.union([
   z.object({
     connected: z.literal(true),
     defaultProjectPath: optionalText,
-    containers: listOf(z.object({ id: text, key: optionalText, name: text, projectPath: optionalText })),
+    containers: listOf(containerSchema.extend({ projectPath: optionalText })),
   }),
 ]);
 

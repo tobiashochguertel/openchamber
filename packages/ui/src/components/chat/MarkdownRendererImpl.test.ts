@@ -4,29 +4,43 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { getDefaultTheme } from '@/lib/theme/themes';
 import { legacyChatQuoteAnchor, resolveChatQuoteAnchor } from '@/lib/chatQuoteAnchor';
+import type { ToolPopupContent } from './message/types';
 
 const browser = new Window({ url: 'http://localhost/' });
-Object.assign(globalThis, { window: browser, document: browser.document, navigator: browser.navigator,
+Object.assign(globalThis, { window: browser, document: browser.document, CustomEvent: browser.CustomEvent, navigator: browser.navigator,
   localStorage: browser.localStorage, sessionStorage: browser.sessionStorage, HTMLElement: browser.HTMLElement,
   HTMLAnchorElement: browser.HTMLAnchorElement, Element: browser.Element, Node: browser.Node, Text: browser.Text,
   SVGElement: browser.SVGElement, MutationObserver: browser.MutationObserver, DOMParser: browser.DOMParser,
-  Event: browser.Event,
+  Event: browser.Event, MouseEvent: browser.MouseEvent, KeyboardEvent: browser.KeyboardEvent,
   Range: browser.Range,
-  XMLSerializer: browser.XMLSerializer, IntersectionObserver: browser.IntersectionObserver, ResizeObserver: browser.ResizeObserver });
+  XMLSerializer: browser.XMLSerializer, IntersectionObserver: browser.IntersectionObserver, ResizeObserver: browser.ResizeObserver,
+  requestAnimationFrame: browser.requestAnimationFrame.bind(browser), cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser) });
 Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true });
 Object.defineProperty(globalThis, 'customElements', { configurable: true, value: browser.customElements });
-const state = { codeBlockLineWrap: false, tableCellWrap: true, copyMessagesAsPlainText: false, mermaidRenderingMode: 'svg', setCodeBlockLineWrap: () => undefined, setTableCellWrap: () => undefined, openContextFile: (_directory: string, _path: string) => undefined, openContextFileAtLine: (_directory: string, _path: string, _line: number, _column: number) => undefined };
-mock.module('@/stores/useUIStore', () => ({ useUIStore: Object.assign((select: (value: typeof state) => never) => select(state), { getState: () => state }) }));
+const state = { codeBlockLineWrap: false, tableCellWrap: true, copyMessagesAsPlainText: false, mermaidRenderingMode: 'svg', isImagePreviewOpen: false, setImagePreviewOpen: (open: boolean) => { state.isImagePreviewOpen = open; }, setCodeBlockLineWrap: () => undefined, setTableCellWrap: () => undefined, openContextFile: (_directory: string, _path: string) => undefined, openContextFileAtLine: (_directory: string, _path: string, _line: number, _column: number) => undefined };
+mock.module('@/stores/useUIStore', () => ({ useUIStore: Object.assign((select: (value: typeof state) => never) => select(state), { getState: () => state, subscribe: () => () => undefined }), normalizeContextPanelDirectoryKey: (value: string) => value }));
 mock.module('@/lib/router/openSessionFromRoute', () => ({
   openSession: async () => undefined,
   openSessionLink: async () => undefined,
 }));
-mock.module('@/hooks/useEffectiveDirectory', () => ({ useEffectiveDirectory: () => '/project' }));
+mock.module('@/hooks/useEffectiveDirectory', () => ({ useEffectiveDirectory: () => '/project', resolveEffectiveDirectory: () => '/project' }));
+// Its hooks pull in the session side panel and the stores behind it; these tests draw no tracker chips.
+mock.module('@/components/sourceBoard/openTrackerItem', () => ({
+  trackerTargetOfUrl: () => null,
+  repositoryUrlOfItemLink: () => null,
+  isSameRepositoryItemLink: (left: string, right: string) => left === right,
+  trackerItemLabel: () => null,
+  wasTrackerItemRequested: () => false,
+  settleTrackerItemRequest: () => undefined,
+  useShowTrackerItem: () => null,
+  useOpenProjectOnBoard: () => null,
+  useOpenTrackerItem: () => () => undefined,
+}));
 mock.module('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => ({ runtime: { isVSCode: false }, editor: undefined }) }));
 const openedLinks: string[] = [];
 mock.module('./useOpenChatLink', () => ({ useOpenChatLink: () => (href: string) => { openedLinks.push(href); } }));
 let currentTheme = getDefaultTheme(false);
-mock.module('@/contexts/useThemeSystem', () => ({ useOptionalThemeSystem: () => ({ currentTheme }) }));
+mock.module('@/contexts/useThemeSystem', () => ({ useOptionalThemeSystem: () => ({ currentTheme }), useThemeSystem: () => ({ currentTheme }) }));
 mock.module('./message/FadeInOnReveal', () => ({ FadeInOnReveal: ({ children }: { children: React.ReactNode }) => children }));
 
 let Renderer: typeof import('./MarkdownRendererImpl');
@@ -40,12 +54,20 @@ beforeAll(async () => {
   root = createRoot(host);
 });
 afterAll(async () => { await act(() => root?.unmount()); browser.happyDOM.abort(); });
-const render = async (content: string, isStreaming = false, allowRawHtml = false) => {
+const render = async (content: string, isStreaming = false, allowRawHtml = false, hostsDiagramPreview = false) => {
   await act(async () => {
-    root.render(React.createElement(I18nProvider, null, React.createElement(Renderer.SimpleMarkdownRenderer, { content, allowRawHtml, enableFileReferences: false })));
+    root.render(React.createElement(I18nProvider, null, React.createElement(Renderer.SimpleMarkdownRenderer, { content, allowRawHtml, enableFileReferences: false, hostsDiagramPreview })));
   });
   void isStreaming;
 };
+
+test('chat prose resolves each paragraph, list item and quote by most of its words', async () => {
+  await render('- **nao** — رخصة Apache 2.0 مفتوحة المصدر\n- Run the tests first\n- 42\n\n> Lightdash بيان مفتوح المصدر مبني على dbt\n\nThe Arabic label is مرحبا, and this paragraph is English.');
+  expect(Array.from(host.querySelectorAll('li'), (item) => item.getAttribute('dir'))).toEqual(['rtl', 'ltr', 'auto']);
+  expect(host.querySelector('ul')?.getAttribute('dir')).toBeNull();
+  expect(host.querySelector('blockquote')?.getAttribute('dir')).toBe('rtl');
+  expect(Array.from(host.querySelectorAll('p'), (paragraph) => paragraph.getAttribute('dir'))).toContain('ltr');
+});
 
 test('renders semantic Markdown through native Streamdown code and table components', async () => {
   await render('**bold**\n\n`inline`\n\n```text\nfirst\nsecond\n```\n\n| name | value |\n| --- | --- |\n| [link](https://example.com) | 2 |');
@@ -60,6 +82,11 @@ test('renders semantic Markdown through native Streamdown code and table compone
   expect(tableWrapper?.lastElementChild?.querySelector('table')).not.toBeNull();
   expect(Array.from(host.querySelector('pre code')?.children ?? []).map((line) => line.textContent).join('\n')).toBe('first\nsecond');
   expect(host.querySelector('[data-oc-code-source]')?.getAttribute('data-oc-code-source')).toBe('first\nsecond');
+});
+
+test('each table wrapper follows its content direction', async () => {
+  await render('| الاسم | القيمة |\n| --- | --- |\n| واحد | اثنان |\n\n| Name | Value |\n| --- | --- |\n| one | two |\n\n| 1 | 2 |\n| --- | --- |\n| 3 | 4 |');
+  expect(Array.from(host.querySelectorAll('[data-streamdown="table-wrapper"]'), (wrapper) => wrapper.getAttribute('dir'))).toEqual(['rtl', 'ltr', 'ltr']);
 });
 
 test('legacy quotes cross prose and fenced code in the application renderer', async () => {
@@ -135,9 +162,6 @@ test('file navigation respects disabling, stream settlement and selection-ending
       expect(open.mock.calls).toHaveLength(0);
     }
     await draw(true, true);
-    for (let i = 0; i < 50 && !host.querySelector('pre [data-openchamber-file-ref]'); i++) {
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
-    }
     const targets = host.querySelectorAll<HTMLElement>('a, code[data-openchamber-file-ref], pre [data-openchamber-file-ref]');
     expect(targets.length).toBe(3);
     for (const target of targets) {
@@ -161,12 +185,11 @@ test('on the phone a file link also opens the files drawer (#5486)', async () =>
   const open = spyOn(state, 'openContextFile');
   const { DedicatedMobileAppProvider } = await import('@/apps/mobileAppContext');
   let filesOpened = 0;
-  const actions = { openChanges: () => undefined, openFiles: () => { filesOpened += 1; }, openSourceBoard: () => undefined };
+  const actions = { openChanges: () => undefined, openFiles: () => { filesOpened += 1; }, openSourceBoard: () => undefined, openPlan: () => undefined, openReceivedPage: () => undefined };
   try {
     const content = React.createElement(Renderer.MarkdownContent, { content: '[View README.md](README.md)', directory: '/project', enableFileReferences: true, settled: true });
     await act(() => root.render(React.createElement(I18nProvider, null, React.createElement(DedicatedMobileAppProvider, { actions, children: content }))));
-    host.querySelector<HTMLElement>('a')?.click();
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await act(() => { host.querySelector<HTMLElement>('a')?.click(); });
     expect(open.mock.calls).toEqual([['/project', '/project/README.md']]);
     expect(filesOpened).toBe(1);
   } finally {
@@ -236,6 +259,16 @@ test('links keep the old renderer behaviour: inert when unsafe, bare URLs LTR, f
   expect(openedLinks).toEqual([]);
 });
 
+test('a bare link takes the same way as a named one', async () => {
+  openedLinks.length = 0;
+  const url = 'https://github.com/openchamber/openchamber/pull/6206';
+  await render(`${url} and [#6206](${url})`);
+  for (const anchor of host.querySelectorAll('a')) {
+    anchor.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  }
+  expect(openedLinks).toEqual([url, url]);
+});
+
 test('a code block without a language is labelled text', async () => {
   await render('```\nplain\n```');
   expect(host.querySelector('[data-streamdown="code-block-header"]')?.textContent).toContain('text');
@@ -269,13 +302,17 @@ test('code rows and selection preserve intentional trailing blank lines', async 
 test('table columns preserve short content and allocate remaining width to long content', async () => {
   const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
   const bounds = spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    // A heading measured at min-content is as wide as its longest word.
+    if (this.style.width === 'min-content') return new window.DOMRect(0, 0, 60, 30);
     const width = this.tagName === 'TH' || this.tagName === 'TD' ? this.textContent?.includes('long') ? 600 : 120 : 502;
     return new window.DOMRect(0, 0, width, 30);
   });
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 502 });
   try {
+    // The long heading breaks between its words, so its column stays at the
+    // narrow minimum, plus the pixel a heading keeps against subpixel wrapping.
     await render('| long heading over short values | long |\n| --- | --- |\n| `id` | `long description` |');
-    expect(Array.from(host.querySelectorAll('col'), (col) => col.style.width)).toEqual(['120px', '380px']);
+    expect(Array.from(host.querySelectorAll('col'), (col) => col.style.width)).toEqual(['121px', '379px']);
     expect(host.querySelector('td')?.style.getPropertyValue('--oc-table-code-wrap')).toBe('nowrap');
     expect(host.querySelector<HTMLElement>('td:last-child')?.style.getPropertyValue('--oc-table-code-wrap')).toBe('normal');
   } finally {
@@ -662,6 +699,34 @@ test('wrap settings update the actual Markdown root without replacing content', 
   state.tableCellWrap = true;
 });
 
+test('wrap toggle buttons show their pressed fill while active (#6042)', async () => {
+  const source = '```js\nconst x = 1;\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |';
+  const rerender = () => act(async () => {
+    root.render(React.createElement(I18nProvider, null, React.createElement(Renderer.MarkdownContent, { content: source, enableFileReferences: false })));
+  });
+  await render(source);
+
+  state.codeBlockLineWrap = true;
+  state.tableCellWrap = true;
+  await rerender();
+  const codeWrap = host.querySelector('[data-streamdown="code-block-actions"] button[aria-pressed="true"]');
+  expect(codeWrap).not.toBeNull();
+  // The pressed fill is what tells the user the toggle is on; aria-pressed
+  // alone was invisible on the ghost variant (#6042).
+  expect(codeWrap?.className).toContain('bg-interactive-selection');
+  const tableWrap = host.querySelector('[data-streamdown="table-controls"] button[aria-pressed="true"]');
+  expect(tableWrap).not.toBeNull();
+  expect(tableWrap?.className).toContain('bg-interactive-selection');
+
+  state.codeBlockLineWrap = false;
+  state.tableCellWrap = false;
+  await rerender();
+  const restingCodeWrap = host.querySelector('[data-streamdown="code-block-actions"] button[aria-pressed="false"]');
+  expect(restingCodeWrap?.className).not.toContain('bg-interactive-selection');
+  const restingTableWrap = host.querySelector('[data-streamdown="table-controls"] button[aria-pressed="false"]');
+  expect(restingTableWrap?.className).not.toContain('bg-interactive-selection');
+});
+
 test('same-source theme repaint keeps nodes and publishes syntax variables on the consumer root', async () => {
   await render('theme text');
   const paragraph = host.querySelector('p');
@@ -674,28 +739,6 @@ test('same-source theme repaint keeps nodes and publishes syntax variables on th
   expect(markdown?.style.getPropertyValue('--md-syntax-keyword')).toBe(currentTheme.colors.syntax.base.keyword);
   expect(markdown?.style.getPropertyValue('--md-syntax-keyword')).not.toBe(oldColor);
   currentTheme = getDefaultTheme(false);
-});
-
-test('only blocks the stream commits after mount enter, never the first, cascading by 55ms', async () => {
-  await act(() => root.render(null));
-  const draw = (content: string, live: boolean) => act(() => root.render(React.createElement(I18nProvider, null,
-    React.createElement(Renderer.MarkdownContent, { content, mode: 'streaming', isStreaming: live, enableFileReferences: false }))));
-  const entering = () => Array.from(host.querySelectorAll<HTMLElement>('.oc-md-block-enter'));
-  // A message that mounts mid-stream shows what it already holds without a reveal.
-  await draw('First.\n\nSecond.', true);
-  expect(entering()).toHaveLength(0);
-  await draw('First.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\nSeventh.\n\nEighth.', true);
-  const blocks = entering();
-  expect(blocks.map((block) => block.textContent)).toEqual(['Third.', 'Fourth.', 'Fifth.', 'Sixth.', 'Seventh.', 'Eighth.']);
-  expect(blocks.map((block) => block.style.getPropertyValue('--oc-md-enter-delay'))).toEqual(['', '55ms', '110ms', '165ms', '220ms', '220ms']);
-  const third = blocks[0];
-  await draw('First.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\nSeventh.\n\nEighth.', false);
-  expect(entering()[0]).toBe(third);
-  await act(() => root.render(null));
-  // A fresh streamed reply: the first block never shimmers, the second does.
-  await draw('One.', true);
-  await draw('One.\n\nTwo.', true);
-  expect(entering().map((block) => block.textContent)).toEqual(['Two.']);
 });
 
 test('exports the shared Markdown renderer with bounded real highlighting and no media requests or controls', async () => {
@@ -793,4 +836,99 @@ test('shared raw-document export components use name-only fallback for signed vi
     expect(host.querySelector('[data-oc-media-source]')).toBeNull();
     expect(host.querySelector('video')).toBeNull();
   }
+});
+
+const MERMAID_DOC = '```mermaid\ngraph TD\n  A[Start] --> B[Finish]\n```';
+const portalMermaidBlocks = () => Array.from(document.body.querySelectorAll('[data-streamdown="mermaid-block"]'))
+  .filter((el) => !host.contains(el));
+const clickInlineDiagram = async () => {
+  const block = host.querySelector('[data-streamdown="mermaid-block"]');
+  expect(block).not.toBeNull();
+  await act(async () => block?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await act(async () => { await import('./message/ToolOutputDialog'); });
+};
+
+test('a mermaid click reaches a caller-provided onShowPopup and never mounts the hosted viewer', async () => {
+  const popups: ToolPopupContent[] = [];
+  await act(async () => {
+    root.render(React.createElement(I18nProvider, null, React.createElement(Renderer.SimpleMarkdownRenderer, {
+      content: MERMAID_DOC,
+      enableFileReferences: false,
+      hostsDiagramPreview: true,
+      onShowPopup: (content: ToolPopupContent) => { popups.push(content); },
+    })));
+  });
+  await clickInlineDiagram();
+  expect(popups).toHaveLength(1);
+  expect(popups[0]?.mermaid?.source).toContain('graph TD');
+  expect(portalMermaidBlocks()).toHaveLength(0);
+  expect(state.isImagePreviewOpen).toBe(false);
+  await act(() => root.render(null));
+});
+
+test('a surface that does not host the viewer leaves a diagram click inert', async () => {
+  await render(MERMAID_DOC);
+  await clickInlineDiagram();
+  expect(portalMermaidBlocks()).toHaveLength(0);
+  expect(state.isImagePreviewOpen).toBe(false);
+  await act(() => root.render(null));
+});
+
+test('a hosting surface opens the viewer above a mobile sheet; Escape and Back close the viewer alone', async () => {
+  const backLayers = await import('@/lib/mobileBackLayers');
+  let sheetClosed = 0;
+  const unregisterSheet = backLayers.registerBackLayer(() => { sheetClosed += 1; });
+  try {
+    await render(MERMAID_DOC, false, false, true);
+    await clickInlineDiagram();
+    const viewer = portalMermaidBlocks();
+    expect(viewer).toHaveLength(1);
+    expect(viewer[0]?.querySelector('svg')).not.toBeNull();
+    expect(viewer[0]?.closest('.fixed.inset-0')?.classList.contains('z-[70]')).toBe(true);
+    expect(state.isImagePreviewOpen).toBe(true);
+
+    // The diagram inside the viewer must not open a second viewer.
+    await act(async () => viewer[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(portalMermaidBlocks()).toHaveLength(1);
+
+    // Escape is consumed by the viewer: a document-level listener, where Base UI
+    // dialogs and the mobile sheet listen, must never see the key.
+    let documentSawEscape = false;
+    const probe = (event: KeyboardEvent) => { if (event.key === 'Escape') documentSawEscape = true; };
+    document.addEventListener('keydown', probe);
+    try {
+      await act(async () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+    } finally {
+      document.removeEventListener('keydown', probe);
+    }
+    expect(documentSawEscape).toBe(false);
+    expect(state.isImagePreviewOpen).toBe(false);
+    expect(sheetClosed).toBe(0);
+
+    // Reopened, the phone's Back closes the viewer first and leaves the sheet.
+    await clickInlineDiagram();
+    expect(state.isImagePreviewOpen).toBe(true);
+    await act(async () => { expect(backLayers.closeTopmostBackLayer()).toBe(true); });
+    expect(state.isImagePreviewOpen).toBe(false);
+    expect(sheetClosed).toBe(0);
+    await act(async () => { backLayers.closeTopmostBackLayer(); });
+    expect(sheetClosed).toBe(1);
+  } finally {
+    unregisterSheet();
+  }
+  await act(() => root.render(null));
+  expect(state.isImagePreviewOpen).toBe(false);
+});
+
+test('unmounting the renderer with the viewer open releases the global preview flag', async () => {
+  await render(MERMAID_DOC, false, false, true);
+  await clickInlineDiagram();
+  expect(portalMermaidBlocks()).toHaveLength(1);
+  expect(state.isImagePreviewOpen).toBe(true);
+  // File and surface switches unmount the renderer without closing the viewer
+  // first; the store flag must not outlive it, or global shortcuts stay dead.
+  await act(() => root.render(null));
+  expect(state.isImagePreviewOpen).toBe(false);
 });

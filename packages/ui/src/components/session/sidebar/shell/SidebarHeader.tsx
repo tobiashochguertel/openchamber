@@ -1,11 +1,14 @@
 import React from 'react';
-import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
-import { TooltipLabelWithShortcut } from '@/components/ui/action-toolbar';
+import { createPortal } from 'react-dom';
+import { canAddSidebarSection, closeSectionsManager, editSection, openSectionsManager, useSidebarSectionsUiStore } from '../sections/sectionActions';
+import { createSidebarSectionFromTemplate, SIDEBAR_SECTION_NAME_MAX, SIDEBAR_SECTION_TEXT_MAX } from '@/lib/sidebarSections';
+import { useOnDemandComponent } from '@/hooks/useOnDemandComponent';
+
+const loadSectionsManager = () => import('../sections/SidebarSectionsManager').then((module) => module.SidebarSectionsManager);
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -15,111 +18,101 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { Icon } from "@/components/icon/Icon";
+import type { IconName } from "@/components/icon/icons";
 import { resolveSidebarGrouping, useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { SessionSearchInput } from '@/components/session/SessionSearchInput';
-import { GuestIcon } from '@/components/layout/GuestRailIcon';
-import { useGuestPages } from '@/hooks/useGuestSurfaces';
-import { guestPackageIconSrc, resolveGuestIconName } from '@/lib/guests/icon';
-import { getRuntimeUrlResolver } from '@/lib/runtime-url';
-import { useUIStore } from '@/stores/useUIStore';
-import { useEnterpriseMode } from '@/stores/useEnterprisePolicyStore';
+import { markAllSessionsViewed } from '@/sync/notification-store';
+import { useHasUnreadSession } from '@/sync/session-unread';
+import type { SearchScope } from '@/lib/search/omniQuery';
+import { SearchInMenu } from '@/components/search/SearchInMenu';
+import { SearchStatusMark } from '@/components/search/SearchStatusMark';
+import type { ContentSearchStatus } from '@/hooks/useConversationSearch';
 
 type Props = {
   hideDirectoryControls: boolean;
   showProjectDisplayControls: boolean;
   showSectionControls: boolean;
-  handleOpenDirectoryDialog: () => void;
-  /** Whether the issues and pull requests board is offered. */
-  showSourceBoard: boolean;
+  showPagesSection: boolean;
   headerActionIconClass: string;
   headerActionButtonClass: string;
-  isSessionSearchOpen: boolean;
-  openSessionSearch: () => void;
-  /** Hides the field and drops its query. */
+  listControlsSlot?: HTMLElement | null;
   closeSessionSearch: () => void;
   sessionSearchInputRef: React.RefObject<HTMLInputElement | null>;
   sessionSearchQuery: string;
   setSessionSearchQuery: (value: string) => void;
-  hasSessionSearchQuery: boolean;
-  searchMatchCount: number;
+  searchScope: SearchScope;
+  setSearchScope: (scope: SearchScope) => void;
+  searchStatus: ContentSearchStatus;
+  searchMatchCount: number | null;
   collapseAll: () => void;
   expandAll: () => void;
-  /** The usage stats page, which the app's own runtimes offer. */
-  showStats: boolean;
 };
 
-const PRESSED_PAGE_BUTTON_CLASS = 'bg-interactive-selection text-interactive-selection-foreground hover:bg-interactive-selection hover:text-interactive-selection-foreground';
-const IDLE_PAGE_BUTTON_CLASS = 'text-muted-foreground hover:text-foreground hover:bg-transparent';
+const IDLE_BUTTON_CLASS = 'text-muted-foreground hover:text-foreground hover:bg-transparent';
+
+function MarkAllReadItem(): React.ReactNode {
+  const { t } = useI18n();
+  const hasUnread = useHasUnreadSession();
+  return (
+    <DropdownMenuItem disabled={!hasUnread} onClick={markAllSessionsViewed} className="flex items-center gap-2">
+      <Icon name="check-double" className="h-4 w-4" />
+      <span>{t('sessions.sidebar.header.actions.markAllRead')}</span>
+    </DropdownMenuItem>
+  );
+}
 
 export function SidebarHeader(props: Props): React.ReactNode {
   const { t } = useI18n();
-  const guestPages = useGuestPages();
+  const headerRef = React.useRef<HTMLDivElement | null>(null);
+  const sectionsTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const sectionsManagerOpen = useSidebarSectionsUiStore((state) => state.managerOpen);
+  const sidebarSections = useSessionDisplayStore((state) => state.sections);
+  const SectionsManager = useOnDemandComponent(props.showSectionControls && sectionsManagerOpen, loadSectionsManager, closeSectionsManager);
   const {
     hideDirectoryControls,
     showProjectDisplayControls,
     showSectionControls,
-    handleOpenDirectoryDialog,
-    showSourceBoard,
+    showPagesSection,
     headerActionIconClass,
     headerActionButtonClass,
-    isSessionSearchOpen,
-    openSessionSearch,
+    listControlsSlot = null,
     closeSessionSearch,
     sessionSearchInputRef,
     sessionSearchQuery,
     setSessionSearchQuery,
-    hasSessionSearchQuery,
+    searchScope,
+    setSearchScope,
+    searchStatus,
     searchMatchCount,
     collapseAll,
     expandAll,
-    showStats,
   } = props;
 
   const selectionModeEnabled = useSessionMultiSelectStore((state) => state.enabled);
   const toggleSelectionMode = useSessionMultiSelectStore((state) => state.toggleMode);
 
-  const isSourceBoardOpen = useUIStore((state) => state.isSourceBoardOpen);
-  const isOverviewOpen = useUIStore((state) => state.isOverviewOpen);
-  const overviewAvailable = useUIStore((state) => state.overviewFeatureAvailable);
-  const isScheduledOpen = useUIStore((state) => state.isScheduledTasksDialogOpen);
-  const isArchiveOpen = useUIStore((state) => state.isArchivePageOpen);
-  const isIntegrationsCatalogOpen = useUIStore((state) => state.isIntegrationsCatalogOpen);
-  const enterpriseMode = useEnterpriseMode();
-  const openGuestPageId = useUIStore((state) => state.openGuestPageId);
-  const isUsageOpen = useUIStore((state) => state.isUsageStatsPageOpen);
 
-  const showChatsSection = useSessionDisplayStore((state) => state.showChatsSection);
-  const setShowChatsSection = useSessionDisplayStore((state) => state.setShowChatsSection);
-  const showWorkSection = useSessionDisplayStore((state) => state.showWorkSection);
-  const setShowWorkSection = useSessionDisplayStore((state) => state.setShowWorkSection);
-  const showPinnedSection = useSessionDisplayStore((state) => state.showPinnedSection);
-  const setShowPinnedSection = useSessionDisplayStore((state) => state.setShowPinnedSection);
   const detailedZoneRows = useSessionDisplayStore((state) => state.detailedZoneRows);
+  const showSubagentSessions = useSessionDisplayStore((state) => state.showSubagentSessions);
+  const setShowSubagentSessions = useSessionDisplayStore((state) => state.setShowSubagentSessions);
   const setDetailedZoneRows = useSessionDisplayStore((state) => state.setDetailedZoneRows);
   const worktreeNameByBranch = useSessionDisplayStore((state) => state.worktreeNameByBranch);
   const setWorktreeNameByBranch = useSessionDisplayStore((state) => state.setWorktreeNameByBranch);
-  const sessionWorkEnabled = useUIStore((state) => state.sessionWorkEnabled);
   const projectSortOrder = useSessionDisplayStore((state) => state.projectSortOrder);
   const setProjectSortOrder = useSessionDisplayStore((state) => state.setProjectSortOrder);
   const sidebarGrouping = useSessionDisplayStore(resolveSidebarGrouping);
   const setSidebarGrouping = useSessionDisplayStore((state) => state.setSidebarGrouping);
-  const keepWorkInPlace = useSessionDisplayStore((state) => state.keepWorkInPlace);
-  const setKeepWorkInPlace = useSessionDisplayStore((state) => state.setKeepWorkInPlace);
   const projectDisplayMode = useSessionDisplayStore((state) => state.projectDisplayMode);
   const setProjectDisplayMode = useSessionDisplayStore((state) => state.setProjectDisplayMode);
-  // VS Code always groups under its workspace.
   const timeGrouping = showProjectDisplayControls && sidebarGrouping === 'time';
-  const isSingleProjectMode = showProjectDisplayControls && projectDisplayMode === 'single';
+  const isSingleProjectMode = showProjectDisplayControls && projectDisplayMode === 'single' && !timeGrouping;
 
-  // One choice per line, rarely touched orders behind submenus that name the
-  // current choice, so the menu stays short: selection first, then the view,
-  // its orders, the sections, and collapse.
   const checkMark = <Icon name="check" className="h-4 w-4 text-primary" />;
   const choiceSubmenu = <T extends string>(
-    labelKey: I18nKey,
+    { labelKey, icon }: { labelKey: I18nKey; icon: IconName },
     options: readonly (readonly [T, I18nKey])[],
     current: T,
     onSelect: (value: T) => void,
@@ -127,13 +120,14 @@ export function SidebarHeader(props: Props): React.ReactNode {
     const currentLabelKey = options.find(([value]) => value === current)?.[1];
     return (
       <DropdownMenuSub>
-        <DropdownMenuSubTrigger>
+        <DropdownMenuSubTrigger className="gap-2">
+          <Icon name={icon} className="h-4 w-4" />
           <span className="flex-1">{t(labelKey)}</span>
           {currentLabelKey ? <span className="ms-4 text-muted-foreground">{t(currentLabelKey)}</span> : null}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="min-w-[160px]">
           {options.map(([value, optionLabelKey]) => (
-            <DropdownMenuItem key={value} onClick={() => onSelect(value)} className="flex items-center justify-between">
+            <DropdownMenuItem key={value} closeOnClick={false} onClick={() => onSelect(value)} className="flex items-center justify-between">
               <span>{t(optionLabelKey)}</span>
               {current === value ? checkMark : null}
             </DropdownMenuItem>
@@ -142,24 +136,25 @@ export function SidebarHeader(props: Props): React.ReactNode {
       </DropdownMenuSub>
     );
   };
-  const toggleItem = (labelKey: I18nKey, checked: boolean, onToggle: () => void) => (
-    <DropdownMenuItem onClick={onToggle} className="flex items-center justify-between">
-      <span>{t(labelKey)}</span>
+  const toggleItem = ({ labelKey, icon }: { labelKey: I18nKey; icon: IconName }, checked: boolean, onToggle: () => void) => (
+    <DropdownMenuItem closeOnClick={false} onClick={onToggle} className="flex items-center gap-2">
+      <Icon name={icon} className="h-4 w-4" />
+      <span className="flex-1">{t(labelKey)}</span>
       {checked ? checkMark : null}
     </DropdownMenuItem>
   );
   const displayMenuSections: React.ReactNode[] = [
-    <DropdownMenuItem key="select" onClick={toggleSelectionMode} className="flex items-center gap-2">
-      <Icon name="checkbox-multiple" className="h-4 w-4" />
-      <span>{selectionModeEnabled
-        ? t('sessions.sidebar.header.actions.exitSelection')
-        : t('sessions.sidebar.header.actions.selectSessions')}</span>
-    </DropdownMenuItem>,
+    <>
+      <DropdownMenuItem onClick={toggleSelectionMode} className="flex items-center gap-2">
+        <Icon name="checkbox-multiple" className="h-4 w-4" />
+        <span>{selectionModeEnabled
+          ? t('sessions.sidebar.header.actions.exitSelection')
+          : t('sessions.sidebar.header.actions.selectSessions')}</span>
+      </DropdownMenuItem>
+    </>,
   ];
-  // One view: works under their projects, or every project's works in one
-  // list by time, which has no project headers to sort.
   if (showProjectDisplayControls) {
-    displayMenuSections.push(choiceSubmenu('sessions.sidebar.header.listGrouping.label', [
+    displayMenuSections.push(choiceSubmenu({ labelKey: 'sessions.sidebar.header.listGrouping.label', icon: sidebarGrouping === 'time' ? 'time' : 'folders' }, [
       ['project', 'sessions.sidebar.header.listGrouping.project'],
       ['time', 'sessions.sidebar.header.listGrouping.time'],
     ] as const, sidebarGrouping, (grouping) => {
@@ -167,8 +162,8 @@ export function SidebarHeader(props: Props): React.ReactNode {
       void updateDesktopSettings({ sidebarGrouping: grouping });
     }));
   }
-  displayMenuSections.push(<>
-    {!timeGrouping ? choiceSubmenu('sessions.sidebar.header.actions.sortProjects', [
+  if (!timeGrouping) displayMenuSections.push(<>
+    {choiceSubmenu({ labelKey: 'sessions.sidebar.header.actions.sortProjects', icon: 'arrow-up-down' }, [
       ['manual', 'sessions.sidebar.header.projectSort.manual'],
       ['a-z', 'sessions.sidebar.header.projectSort.aToZ'],
       ['z-a', 'sessions.sidebar.header.projectSort.zToA'],
@@ -177,8 +172,8 @@ export function SidebarHeader(props: Props): React.ReactNode {
     ] as const, projectSortOrder, (order) => {
       setProjectSortOrder(order);
       void updateDesktopSettings({ sidebarProjectSortOrder: order });
-    }) : null}
-    {showProjectDisplayControls ? choiceSubmenu('sessions.sidebar.header.projectDisplay.label', [
+    })}
+    {showProjectDisplayControls ? choiceSubmenu({ labelKey: 'sessions.sidebar.header.projectDisplay.label', icon: 'folder-open' }, [
       ['all', 'sessions.sidebar.header.projectDisplay.all'],
       ['single', 'sessions.sidebar.header.projectDisplay.single'],
     ] as const, projectDisplayMode, (mode) => {
@@ -188,29 +183,15 @@ export function SidebarHeader(props: Props): React.ReactNode {
   </>);
   if (showSectionControls) {
     displayMenuSections.push(<>
-      {toggleItem('sessions.sidebar.header.displayMode.showChats', showChatsSection, () => {
-        setShowChatsSection(!showChatsSection);
-        void updateDesktopSettings({ sidebarShowChatsSection: !showChatsSection });
-      })}
-      {toggleItem('sessions.sidebar.header.displayMode.showPinned', showPinnedSection, () => {
-        setShowPinnedSection(!showPinnedSection);
-        void updateDesktopSettings({ sidebarShowPinnedSection: !showPinnedSection });
-      })}
-      {sessionWorkEnabled ? toggleItem('sessions.sidebar.header.displayMode.showWork', showWorkSection, () => {
-        setShowWorkSection(!showWorkSection);
-        void updateDesktopSettings({ sidebarShowWorkSection: !showWorkSection });
-      }) : null}
-      {/* A work in In work leaves its project unless asked; VS Code always keeps it there. */}
-      {sessionWorkEnabled && showWorkSection && showProjectDisplayControls ? toggleItem('sessions.sidebar.header.displayMode.keepWorkInPlace', keepWorkInPlace, () => {
-        setKeepWorkInPlace(!keepWorkInPlace);
-        void updateDesktopSettings({ sidebarKeepWorkInPlace: !keepWorkInPlace });
-      }) : null}
-      {/* Rows that mix projects keep one line unless asked. */}
-      {toggleItem('sessions.sidebar.header.displayMode.detailedZoneRows', detailedZoneRows, () => {
+      {toggleItem({ labelKey: 'sessions.sidebar.header.displayMode.detailedZoneRows', icon: 'list-check-2' }, detailedZoneRows, () => {
         setDetailedZoneRows(!detailedZoneRows);
         void updateDesktopSettings({ sidebarDetailedZoneRows: !detailedZoneRows });
       })}
-      {toggleItem('sessions.sidebar.header.displayMode.worktreeNameByBranch', worktreeNameByBranch, () => {
+      {toggleItem({ labelKey: 'sessions.sidebar.header.displayMode.showSubagents', icon: 'robot-2' }, showSubagentSessions, () => {
+        setShowSubagentSessions(!showSubagentSessions);
+        void updateDesktopSettings({ sidebarShowSubagentSessions: !showSubagentSessions });
+      })}
+      {toggleItem({ labelKey: 'sessions.sidebar.header.displayMode.worktreeNameByBranch', icon: 'git-branch' }, worktreeNameByBranch, () => {
         setWorktreeNameByBranch(!worktreeNameByBranch);
         void updateDesktopSettings({ sidebarWorktreeNameByBranch: !worktreeNameByBranch });
       })}
@@ -228,40 +209,34 @@ export function SidebarHeader(props: Props): React.ReactNode {
       </DropdownMenuItem>
     </>);
   }
+  displayMenuSections.push(<MarkAllReadItem />);
 
-  // The pages the sidebar opens in the main area, most used first. Each item
-  // is a toggle: it carries a check while its page is open and closes it.
-  const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
-  const sourceBoardShortcut = formatShortcutForDisplay(getEffectiveShortcutCombo('toggle_source_board', shortcutOverrides), '');
-  const ui = useUIStore.getState;
-  const morePageItems: { key: string; label: string; icon: React.ReactNode; open: boolean; onToggle: () => void }[] = [];
-  if (showSourceBoard && overviewAvailable) {
-    morePageItems.push({ key: 'overview', label: t('overview.title'), icon: <Icon name="compass-3" className="h-4 w-4" />, open: isOverviewOpen, onToggle: () => ui().setOverviewOpen(!isOverviewOpen) });
-  }
-  if (showSourceBoard) {
-    morePageItems.push({ key: 'source-board', label: t('sourceBoard.title'), icon: <Icon name="git-pull-request" className="h-4 w-4" />, open: isSourceBoardOpen, onToggle: () => ui().setSourceBoardOpen(!isSourceBoardOpen) });
-  }
-  morePageItems.push(
-    { key: 'scheduled', label: t('sessions.sidebar.header.actions.scheduledTasks'), icon: <Icon name="calendar-schedule" className="h-4 w-4" />, open: isScheduledOpen, onToggle: () => ui().setScheduledTasksDialogOpen(!isScheduledOpen) },
-    { key: 'archive', label: t('sessions.sidebar.nav.archive'), icon: <Icon name="archive" className="h-4 w-4" />, open: isArchiveOpen, onToggle: () => ui().setArchivePageOpen(!isArchiveOpen) },
-  );
-  if (showStats) {
-    morePageItems.push({ key: 'stats', label: t('usageStats.openAction'), icon: <Icon name="bar-chart" className="h-4 w-4" />, open: isUsageOpen, onToggle: () => ui().setUsageStatsPageOpen(!isUsageOpen) });
-  }
-  // The bundled catalog offers outside services; enterprise mode waits for
-  // administrator-curated sources instead.
-  if (!enterpriseMode) {
-    morePageItems.push({ key: 'integrations', label: t('integrationsCatalog.sidebar.open'), icon: <Icon name="store-2" className="h-4 w-4" />, open: isIntegrationsCatalogOpen, onToggle: () => ui().setIntegrationsCatalogOpen(!isIntegrationsCatalogOpen) });
-  }
-  const morePageOpen = morePageItems.some((page) => page.open)
-    || guestPages.some((guest) => guest.id === openGuestPageId);
+  const searchText = sessionSearchQuery.trim();
+  const canSaveSearch = showSectionControls && searchText !== '' && !searchText.toLowerCase().startsWith('ses_')
+    && canAddSidebarSection(sidebarSections);
+  const saveSearchAsSection = () => {
+    const section = createSidebarSectionFromTemplate('blank', searchText.slice(0, SIDEBAR_SECTION_NAME_MAX));
+    editSection({ ...section, filter: { ...section.filter, text: [searchText.slice(0, SIDEBAR_SECTION_TEXT_MAX)] } }, true);
+    closeSessionSearch();
+  };
+
+  const searchTrailing = sessionSearchQuery.trim() !== '' || searchScope !== 'everything' ? <>
+    <SearchStatusMark status={searchStatus} scope={searchScope} />
+    <SearchInMenu
+      scope={searchScope}
+      onChange={setSearchScope}
+      actions={canSaveSearch ? (
+        <DropdownMenuItem onClick={saveSearchAsSection} className="flex items-center gap-2">
+          <Icon name="stack" className="h-4 w-4" />
+          <span>{t('sessions.sidebar.sections.saveSearch')}</span>
+        </DropdownMenuItem>
+      ) : undefined}
+    />
+  </> : null;
 
   if (hideDirectoryControls) {
-    // VS Code: the sidebar is always a single workspace, so project/directory
-    // controls stay hidden, but session search is still useful. Show a compact,
-    // always-visible search input at the top of the sessions list.
     return (
-      <div className="select-none flex-shrink-0 px-2.5 py-1.5">
+      <div className="select-none flex-shrink-0 px-2 py-1">
         <SessionSearchInput
           inputRef={sessionSearchInputRef}
           value={sessionSearchQuery}
@@ -269,54 +244,39 @@ export function SidebarHeader(props: Props): React.ReactNode {
           onClose={closeSessionSearch}
           placeholder={t('sessions.sidebar.header.search.placeholder')}
           clearLabel={t('sessions.sidebar.header.search.clear')}
-          leadingHint={hasSessionSearchQuery
-            ? (searchMatchCount === 1
-              ? t('sessions.sidebar.header.search.matchCountSingle', { count: searchMatchCount })
-              : t('sessions.sidebar.header.search.matchCountPlural', { count: searchMatchCount }))
-            : undefined}
-          trailingHint={t('sessions.sidebar.header.search.escapeHint')}
+          trailing={<>
+            {searchMatchCount !== null ? (
+              <span className="shrink-0 px-1 typography-micro tabular-nums text-muted-foreground" aria-label={searchMatchCount === 1
+                ? t('sessions.sidebar.header.search.matchCountSingle', { count: searchMatchCount })
+                : t('sessions.sidebar.header.search.matchCountPlural', { count: searchMatchCount })}>{searchMatchCount}</span>
+            ) : null}
+            {searchTrailing}
+          </>}
         />
       </div>
     );
   }
 
-  return (
-    <div className="select-none flex-shrink-0 px-2.5 py-1">
-      <div className="flex h-auto min-h-8 flex-col gap-1">
-        {/* Quiet toolbar at the top of the list: the list's own controls
-            first, then one menu with the pages the sidebar opens. ms-[3px]
-            compensates the icon inset inside the 24px buttons so the first
-            glyph sits 16px from the sidebar edge, in line with the titlebar
-            controls. */}
-        <div className="ms-[3px] flex min-h-8 items-center gap-1.5">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={isSessionSearchOpen ? closeSessionSearch : openSessionSearch}
-                className={cn(headerActionButtonClass, isSessionSearchOpen ? PRESSED_PAGE_BUTTON_CLASS : IDLE_PAGE_BUTTON_CLASS)}
-                aria-label={t('sessions.sidebar.header.actions.searchSessions')}
-                aria-expanded={isSessionSearchOpen}
-              >
-                <Icon name="search" className={headerActionIconClass} />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" sideOffset={4}><TooltipLabelWithShortcut label={t('sessions.sidebar.header.actions.searchSessions')} shortcut={formatShortcutForDisplay(getEffectiveShortcutCombo('open_session_list', shortcutOverrides), '')} /></TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={handleOpenDirectoryDialog}
-                className={cn(headerActionButtonClass, IDLE_PAGE_BUTTON_CLASS)}
-                aria-label={t('sessions.sidebar.header.actions.addProject')}
-              >
-                <Icon name="folder-add" className={headerActionIconClass} />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" sideOffset={4}><p>{t('sessions.sidebar.header.actions.addProject')}</p></TooltipContent>
-          </Tooltip>
+  const listControls = (
+    <>
+          {showSectionControls ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  ref={sectionsTriggerRef}
+                  type="button"
+                  onClick={sectionsManagerOpen ? closeSectionsManager : openSectionsManager}
+                  className={cn(headerActionButtonClass, IDLE_BUTTON_CLASS, sectionsManagerOpen && 'text-foreground')}
+                  aria-label={t('sessions.sidebar.sections.customize')}
+                  aria-expanded={sectionsManagerOpen}
+                >
+                  <Icon name="list-settings" className={headerActionIconClass} />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" sideOffset={4}><p>{t('sessions.sidebar.sections.customize')}</p></TooltipContent>
+            </Tooltip>
+          ) : null}
+          {showSectionControls && SectionsManager ? <SectionsManager anchor={headerRef} trigger={sectionsTriggerRef} pages={showPagesSection} /> : null}
 
           <DropdownMenu>
             <Tooltip>
@@ -324,10 +284,10 @@ export function SidebarHeader(props: Props): React.ReactNode {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className={cn(headerActionButtonClass, IDLE_PAGE_BUTTON_CLASS)}
+                    className={cn(headerActionButtonClass, IDLE_BUTTON_CLASS)}
                     aria-label={t('sessions.sidebar.header.displayMode.label')}
                   >
-                    <Icon name="equalizer-2" className={headerActionIconClass} />
+                    <Icon name="more" className={headerActionIconClass} />
                   </button>
                 </DropdownMenuTrigger>
               </TooltipTrigger>
@@ -342,70 +302,32 @@ export function SidebarHeader(props: Props): React.ReactNode {
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
+    </>
+  );
 
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    // A page from the menu is open: the trigger says where it came from.
-                    className={cn(headerActionButtonClass, IDLE_PAGE_BUTTON_CLASS, morePageOpen && 'text-foreground')}
-                    aria-label={t('sessions.sidebar.header.actions.more')}
-                  >
-                    <Icon name="more" className={headerActionIconClass} />
-                  </button>
-                </DropdownMenuTrigger>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" sideOffset={4}><p>{t('sessions.sidebar.header.actions.more')}</p></TooltipContent>
-            </Tooltip>
-            {/* Every page lives here, so a short window scrolls the list instead of cutting it. */}
-            <DropdownMenuContent align="start" className="min-w-[200px] overflow-y-auto">
-              {morePageItems.map((page) => (
-                <DropdownMenuItem key={page.key} onClick={page.onToggle} className="flex items-center gap-2">
-                  {page.icon}
-                  <span className="flex-1">{page.label}</span>
-                  {page.open ? checkMark : null}
-                  {page.key === 'source-board' && sourceBoardShortcut ? <span className="ms-auto ps-3 typography-meta text-muted-foreground">{sourceBoardShortcut}</span> : null}
-                </DropdownMenuItem>
-              ))}
-              {guestPages.length > 0 ? <>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>{t('sessions.sidebar.header.actions.extensionPages')}</DropdownMenuLabel>
-                {guestPages.map((guest) => {
-                  const open = openGuestPageId === guest.id;
-                  return (
-                    <DropdownMenuItem key={guest.id} onClick={() => useUIStore.getState().setOpenGuestPage(open ? null : guest.id)} className="flex items-center gap-2">
-                      <GuestIcon icon={resolveGuestIconName(guest.icon)} iconSrc={guestPackageIconSrc(guest.id, guest.icon, getRuntimeUrlResolver().authenticatedAsset)} className="size-4" />
-                      <span className="flex-1">{guest.pageTitle ?? guest.name}</span>
-                      {open ? checkMark : null}
-                    </DropdownMenuItem>
-                  );
-                })}
-              </> : null}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
-        {isSessionSearchOpen ? (
-          <div className="pb-1">
+  return (
+    <div ref={headerRef} className="select-none flex-shrink-0 px-2.5 py-1">
+      <div className="flex h-auto min-h-8 flex-col gap-1">
+        <div className="ms-[3px] flex min-h-8 items-center gap-1.5">
+          <div className="min-w-0 flex-1">
             <SessionSearchInput
               inputRef={sessionSearchInputRef}
               value={sessionSearchQuery}
               onSearch={setSessionSearchQuery}
               onClose={closeSessionSearch}
-              placeholder={t('sessions.sidebar.header.search.placeholder')}
+              placeholder={t('settings.common.sidebar.searchPlaceholder')}
+              label={t('sessions.sidebar.header.actions.searchSessions')}
               clearLabel={t('sessions.sidebar.header.search.clear')}
-              leadingHint={hasSessionSearchQuery
-                ? (searchMatchCount === 1
-                  ? t('sessions.sidebar.header.search.matchCountSingle', { count: searchMatchCount })
-                  : t('sessions.sidebar.header.search.matchCountPlural', { count: searchMatchCount }))
-                : undefined}
-              trailingHint={t('sessions.sidebar.header.search.escapeHint')}
+              quiet
+              trailing={searchTrailing}
             />
           </div>
-        ) : null}
+          {listControlsSlot ? null : listControls}
+        </div>
       </div>
+      {listControlsSlot
+        ? createPortal(<div className="flex items-center gap-1.5 pe-2.5">{listControls}</div>, listControlsSlot)
+        : null}
     </div>
   );
 }

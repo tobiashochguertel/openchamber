@@ -10,8 +10,11 @@ import { createWorkflowRunStore } from './store.js';
 const directories = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
-  await Promise.all(directories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
+  // A run saves itself once more after its report is sent, so a test that waits
+  // for the report ends with that save in flight. Retrying outlasts it.
+  await Promise.all(directories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 })));
 });
 
 const waitFor = async (check, timeoutMs = 5_000) => {
@@ -20,7 +23,12 @@ const waitFor = async (check, timeoutMs = 5_000) => {
     const value = await check();
     if (value) return value;
     if (Date.now() > deadline) throw new Error('timed out');
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (vi.isFakeTimers()) {
+      await vi.advanceTimersByTimeAsync(10);
+      await new Promise((resolve) => setImmediate(resolve));
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
   }
 };
 
@@ -34,21 +42,27 @@ const fakeAgentSessions = ({ answer = (prompt) => `done: ${prompt}`, hang = [], 
   const fake = {
     started: [],
     allowed: [],
+    calls: [],
     followUps: [],
     interrupted: [],
     maxRunning: 0,
     reports: [],
-    start: async ({ text, allowTools, signal, onSession }) => {
+    start: async ({ text, allowTools, signal, onSession, ...rest }) => {
       nextSession += 1;
       const sessionId = `ses_agent${nextSession}`;
+      fake.calls.push({ text, allowTools, ...rest });
       fake.started.push(text);
       fake.allowed.push(allowTools);
-      onSession(sessionId);
+      await onSession(sessionId);
+      await rest.onPrompt?.('idle_before');
       running += 1;
       fake.maxRunning = Math.max(fake.maxRunning, running);
       try {
         await duringTurn(sessionId, text);
         if (hang.some((prompt) => text.startsWith(prompt))) {
+          // Like the real session: a run stopped while the session was being
+          // made ends the agent before its turn, since no abort event follows.
+          if (signal.aborted) throw new WorkflowAgentStopped();
           await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new WorkflowAgentStopped()), { once: true }));
         }
         await new Promise((resolve) => setTimeout(resolve, 5));
@@ -58,6 +72,11 @@ const fakeAgentSessions = ({ answer = (prompt) => `done: ${prompt}`, hang = [], 
         running -= 1;
       }
     },
+    attached: [],
+    attach: async ({ sessionId, afterIdleId }) => {
+      fake.attached.push({ sessionId, afterIdleId });
+      return { state: 'completed', text: `attached: ${sessionId}`, errorMessage: '' };
+    },
     followUp: async ({ text }) => {
       fake.followUps.push(text);
       return { state: 'completed', text: '{"files":["a.ts"]}', errorMessage: '' };
@@ -66,6 +85,8 @@ const fakeAgentSessions = ({ answer = (prompt) => `done: ${prompt}`, hang = [], 
       fake.interrupted.push(sessionId);
     },
     createSession: async ({ title }) => `ses_new_${title}`,
+    gone: new Set(),
+    sessionGone: async ({ sessionId }) => fake.gone.has(sessionId),
     readUsage: async ({ sessionId }) => ({
       model: 'openai/gpt-6-luna',
       usage: { cost: 0.01, input: 100, output: sessionId.length, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
@@ -75,9 +96,10 @@ const fakeAgentSessions = ({ answer = (prompt) => `done: ${prompt}`, hang = [], 
 };
 
 const setup = async (agentSessions, options = {}) => {
+  const { storeFs = fs, finishedPerWorkflow, ...runtimeOptions } = options;
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openchamber-workflows-'));
   directories.push(dataDir);
-  const store = createWorkflowRunStore({ fsPromises: fs, path, dataDir });
+  const store = createWorkflowRunStore({ fsPromises: storeFs, path, dataDir, finishedPerWorkflow });
   const events = [];
   const runtime = createWorkflowRuntime({
     store,
@@ -89,7 +111,7 @@ const setup = async (agentSessions, options = {}) => {
     fsPromises: fs,
     path,
     sleep: async () => {},
-    ...options,
+    ...runtimeOptions,
   });
   const scope = { sessionId: 'ses_parent', directory: dataDir };
   const act = (action, input = {}) => runtime.executeAction(action, input, scope);
@@ -101,6 +123,439 @@ const setup = async (agentSessions, options = {}) => {
 };
 
 const script = (body, phases = "['Work']") => `export const meta = { name: 'test-flow', description: 'A test', phases: ${phases} }\n${body}`;
+
+// Exercise the real store and atomic rename, with only the failure boundary injected.
+const diskFault = () => {
+  const disk = {
+    writes: [],
+    beforeRename: async () => {},
+    fs: {
+      ...fs,
+      rename: async (source, target) => {
+        if (source.endsWith('.tmp')) {
+          const snapshot = JSON.parse(await fs.readFile(source, 'utf8'));
+          disk.writes.push(snapshot);
+          await disk.beforeRename(snapshot);
+        }
+        await fs.rename(source, target);
+      },
+    },
+  };
+  return disk;
+};
+
+const reload = (dataDir) => createWorkflowRunStore({ fsPromises: fs, path, dataDir });
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+};
+
+
+describe('workflow durability checkpoints', () => {
+  it('rejects a failed proposal without publishing a phantom run', async () => {
+    const disk = diskFault();
+    disk.beforeRename = async () => { throw new Error('disk unavailable'); };
+    const agents = fakeAgentSessions();
+    const { act, store, events } = await setup(agents, { storeFs: disk.fs });
+    await expect(act('workflow.run', { script: script('return 1') })).rejects.toThrow('Could not save workflow run');
+    expect(await store.list()).toEqual([]);
+    expect(events).toEqual([]);
+    expect(agents.started).toEqual([]);
+  });
+
+  it.each(['approve', 'resume'])('rolls back a failed %s with references and nested history intact, then admits once', async (action) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const disk = diskFault();
+    const agents = fakeAgentSessions({ answer: (prompt, attempt) => prompt === 'two' && attempt === 1 ? null : `done: ${prompt}` });
+    const { runtime, act, store, finished, events, dataDir } = await setup(agents, { storeFs: disk.fs });
+    const { runId } = await act('workflow.run', { script: script("const a = await agent('one'); const b = await agent('two'); if (b === null) throw new Error('two failed'); return [a, b]") });
+    if (action === 'resume') {
+      await runtime.approve({ runId });
+      await finished(runId);
+      await waitFor(async () => (await store.get(runId)).report.delivered);
+      await store.flush();
+    }
+    const run = await store.get(runId);
+    // A full log catches rollback that only truncates after log() evicts its head.
+    run.logs = Array.from({ length: 200 }, (_, index) => ({ at: index, message: `retained ${index}` }));
+    await store.save(run);
+    const before = JSON.stringify(run);
+    const refs = { agents: run.agents, report: run.report, logs: run.logs };
+    const started = agents.started.length;
+    disk.beforeRename = async (snapshot) => {
+      if (snapshot.state === 'running') throw new Error('EACCES /private/workflow-runs');
+    };
+    await expect(runtime[action]({ runId })).rejects.toThrow('Could not save workflow run');
+    expect(await store.get(runId)).toBe(run);
+    expect(JSON.stringify(run)).toBe(before);
+    expect(run.agents).toBe(refs.agents);
+    expect(run.report).toBe(refs.report);
+    expect(run.logs).toBe(refs.logs);
+    expect(await reload(dataDir).get(runId)).toEqual(JSON.parse(before));
+    expect(agents.started).toHaveLength(started);
+    expect(events.at(-1).properties.run.state).toBe(action === 'approve' ? 'awaiting-approval' : 'failed');
+    if (action === 'resume') await expect(runtime.stop({ runId })).rejects.toThrow('not running');
+    disk.beforeRename = async () => {};
+    await runtime[action]({ runId });
+    await waitFor(() => agents.reports.length === (action === 'approve' ? 1 : 2));
+    expect(agents.started).toEqual(action === 'approve' ? ['one', 'two'] : ['one', 'two', 'two']);
+  });
+
+  it.each(['approve', 'resume', 'saved'])('awaits a slow %s checkpoint and rejects an overlapping admission', async (action) => {
+    const disk = diskFault();
+    const agents = fakeAgentSessions();
+    const { runtime, act, store, dataDir } = await setup(agents, { storeFs: disk.fs });
+    const source = script(action === 'resume' ? "await agent('one'); throw new Error('retry')" : "return agent('one')");
+    let runId;
+    if (action === 'saved') await act('workflow.save', { script: source });
+    else {
+      ({ runId } = await act('workflow.run', { script: source }));
+      if (action === 'resume') {
+        await runtime.approve({ runId });
+        await waitFor(() => agents.reports.length === 1);
+        await store.flush();
+      }
+    }
+    const gate = deferred();
+    const entered = deferred();
+    disk.beforeRename = async (snapshot) => {
+      if (snapshot.state === 'running') { entered.resolve(snapshot.id); await gate.promise; }
+    };
+    let acknowledged = false;
+    const admission = (action === 'saved'
+      ? runtime.startSaved({ directory: dataDir, name: 'test-flow', sessionId: 'ses_parent' })
+      : runtime[action]({ runId })).then((value) => { acknowledged = true; return value; });
+    runId = await entered.promise;
+    try {
+      expect(acknowledged).toBe(false);
+      expect(agents.started).toHaveLength(action === 'resume' ? 1 : 0);
+      await expect(runtime[action === 'saved' ? 'approve' : action]({ runId })).rejects.toMatchObject({ statusCode: 409 });
+    } finally {
+      gate.resolve();
+    }
+    await admission;
+    await waitFor(() => agents.reports.length === (action === 'resume' ? 2 : 1));
+    expect((await store.get(runId)).attempt).toBe(action === 'resume' ? 2 : 1);
+    expect(agents.started).toEqual(['one']);
+  });
+
+  it('leaves a saved workflow waiting and its new parent session intact after failed approval', async () => {
+    const disk = diskFault();
+    const agents = fakeAgentSessions();
+    const parents = [];
+    agents.createSession = async () => { parents.push('ses_empty_parent'); return 'ses_empty_parent'; };
+    const { runtime, act, store, dataDir } = await setup(agents, { storeFs: disk.fs });
+    await act('workflow.save', { script: script("return agent('one')") });
+    disk.beforeRename = async (snapshot) => { if (snapshot.state === 'running') throw new Error('disk unavailable'); };
+    await expect(runtime.startSaved({ directory: dataDir, name: 'test-flow' })).rejects.toThrow('Could not save workflow run');
+    expect(parents).toEqual(['ses_empty_parent']);
+    expect(await store.list()).toMatchObject([{ parentSessionId: 'ses_empty_parent', state: 'awaiting-approval', attempt: 0 }]);
+    expect(agents.started).toEqual([]);
+    disk.beforeRename = async () => {};
+    await runtime.approve({ runId: (await store.list())[0].id });
+    await waitFor(() => agents.reports.length === 1);
+  });
+
+  it('rolls back a failed decline and withholds a pending decline report until its checkpoint commits', async () => {
+    const disk = diskFault();
+    const agents = fakeAgentSessions();
+    const { runtime, act, store } = await setup(agents, { storeFs: disk.fs });
+    const { runId } = await act('workflow.run', { script: script('return 1') });
+    const before = JSON.stringify(await store.get(runId));
+    const gate = deferred();
+    const entered = deferred();
+    disk.beforeRename = async (snapshot) => {
+      if (snapshot.state === 'declined') { entered.resolve(); await gate.promise; throw new Error('disk unavailable'); }
+    };
+    const decline = runtime.decline({ runId }).then(() => null, (error) => error);
+    await entered.promise;
+    const delivering = runtime.deliverPending();
+    await new Promise((resolve) => setImmediate(resolve));
+    const prematureReports = [...agents.reports];
+    gate.resolve();
+    await delivering;
+    expect((await decline)?.message).toBe('Could not save workflow run');
+    expect(prematureReports).toEqual([]);
+    expect(agents.reports).toEqual([]);
+    expect(JSON.stringify(await store.get(runId))).toBe(before);
+    disk.beforeRename = async () => {};
+    await runtime.decline({ runId });
+    expect(agents.reports).toHaveLength(1);
+  });
+
+  it.each(['agent-start', 'child-id'])('fails %s before any prompt and clears session/answer resources', async (boundary) => {
+    const disk = diskFault();
+    const agents = fakeAgentSessions();
+    const children = [];
+    const prompts = [];
+    agents.start = async ({ onSession, text }) => {
+      children.push('ses_empty_child');
+      await onSession('ses_empty_child');
+      prompts.push(text);
+      return { sessionId: 'ses_empty_child', outcome: { state: 'completed', text: 'paid work' } };
+    };
+    const { runtime, act, store } = await setup(agents, { storeFs: disk.fs });
+    disk.beforeRename = async (snapshot) => {
+      const agent = snapshot.agents[0];
+      if (snapshot.state === 'running' && agent?.state === 'running' && (boundary === 'agent-start' || agent.sessionId)) throw new Error('disk unavailable');
+    };
+    const { runId } = await act('workflow.run', { script: script("return agent('work', { schema: { type: 'string' } })") });
+    await runtime.approve({ runId });
+    await waitFor(() => agents.reports.length === 1);
+    const run = await store.get(runId);
+    expect(run).toMatchObject({ state: 'completed', result: null, agents: [{ state: 'failed' }] });
+    expect(children).toEqual(boundary === 'agent-start' ? [] : ['ses_empty_child']);
+    expect(prompts).toEqual([]);
+    expect(agents.interrupted).toEqual([]);
+    if (boundary === 'agent-start') expect(run.agentsStarted).toBe(0);
+    else expect(run.agents[0].sessionId).toBe('ses_empty_child');
+    await expect(runtime.executeAction('workflow.answer', { answer: 'x' }, { sessionId: 'ses_empty_child' })).rejects.toMatchObject({ statusCode: 403 });
+    await expect(runtime.stop({ runId })).rejects.toThrow('not running');
+  });
+
+  it('keeps the truthful ended state after terminal failure, withholds every report, and restarts from disk without rerunning', async () => {
+    const disk = diskFault();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const agents = fakeAgentSessions();
+    const { runtime, act, store, dataDir } = await setup(agents, { storeFs: disk.fs });
+    disk.beforeRename = async (snapshot) => { if (snapshot.state === 'completed') throw new Error('terminal checkpoint failed'); };
+    const { runId } = await act('workflow.run', { script: script("return agent('work')") });
+    await runtime.approve({ runId });
+    await waitFor(() => warn.mock.calls.some((call) => call.join(' ').includes('completion report withheld')), 1_000);
+    expect(await store.get(runId)).toMatchObject({ state: 'completed', result: 'done: work' });
+    const file = path.join(dataDir, 'workflow-runs', `${runId}.json`);
+    const durableSnapshot = await fs.readFile(file, 'utf8');
+    await expect(runtime.stop({ runId })).rejects.toThrow('not running');
+    await runtime.deliverPending();
+    expect(agents.reports).toEqual([]);
+    expect(await fs.readFile(file, 'utf8')).toBe(durableSnapshot);
+    const restartedStore = reload(dataDir);
+    expect(await restartedStore.get(runId)).toMatchObject({ state: 'running' });
+    const restarted = createWorkflowRuntime({ store: restartedStore, agentSessions: agents, postSynthetic: async (_, body) => agents.reports.push(body), fsPromises: fs, path });
+    await restarted.start();
+    await restarted.resumeInterrupted();
+    await waitFor(() => agents.reports.length === 1);
+    // The replay reads the agent's answer from the run file instead of asking again.
+    expect(agents.started).toEqual(['work']);
+    expect(agents.reports).toMatchObject([{ metadata: { state: 'completed', runId } }]);
+  });
+
+  it('protects the last durable running snapshot from retention after a failed terminal checkpoint at capacity', async () => {
+    const disk = diskFault();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const agents = fakeAgentSessions();
+    const { runtime, act, store, dataDir } = await setup(agents, { storeFs: disk.fs, finishedPerWorkflow: 0 });
+    const { runId } = await act('workflow.run', { script: script("return agent('work')") });
+    expect(await store.list()).toHaveLength(1);
+    const file = path.join(dataDir, 'workflow-runs', `${runId}.json`);
+    let durableSnapshot;
+    let terminalReport;
+    disk.beforeRename = async (snapshot) => {
+      if (snapshot.id === runId && snapshot.state === 'completed') {
+        durableSnapshot = await fs.readFile(file, 'utf8');
+        terminalReport = (await store.get(runId)).report;
+        throw new Error('terminal checkpoint failed');
+      }
+    };
+    await runtime.approve({ runId });
+    await waitFor(() => warn.mock.calls.some((call) => call.join(' ').includes('completion report withheld')), 1_000);
+    expect(JSON.parse(durableSnapshot)).toMatchObject({ state: 'running' });
+    await runtime.deliverPending();
+    expect(agents.reports).toEqual([]);
+
+    // This successful queued write crosses the retention boundary after failure.
+    const next = await act('workflow.run', { script: script('return 2') });
+    expect(await fs.readFile(file, 'utf8')).toBe(durableSnapshot);
+    await expect(runtime.detail({ runId })).resolves.toMatchObject({ result: 'done: work' });
+    expect(await store.get(next.runId)).toMatchObject({ state: 'awaiting-approval' });
+    expect((await store.get(runId)).report).toBe(terminalReport);
+    expect(terminalReport).toMatchObject({ delivered: false });
+    await runtime.deliverPending();
+    await runtime.deliverPending();
+    expect((await store.get(runId)).report).toBe(terminalReport);
+    expect(agents.reports).toEqual([]);
+    expect(agents.started).toEqual(['work']);
+    expect(await fs.readFile(file, 'utf8')).toBe(durableSnapshot);
+
+    const restartedStore = reload(dataDir);
+    expect(await restartedStore.get(runId)).toMatchObject({ state: 'running' });
+    const recoveredReports = [];
+    const restarted = createWorkflowRuntime({
+      store: restartedStore, agentSessions: agents,
+      postSynthetic: async (_, body) => recoveredReports.push(body), fsPromises: fs, path,
+    });
+    await restarted.start();
+    await restarted.resumeInterrupted();
+    await waitFor(() => recoveredReports.length === 1);
+    await restarted.deliverPending();
+    expect(agents.started).toEqual(['work']);
+    expect(recoveredReports).toHaveLength(1);
+    expect(recoveredReports[0].metadata).toMatchObject({ state: 'completed', runId });
+    await waitFor(async () => (await reload(dataDir).get(runId))?.report?.delivered);
+    expect(await reload(dataDir).get(runId)).toMatchObject({ state: 'completed', result: 'done: work' });
+    expect(await restartedStore.get(next.runId)).toMatchObject({ state: 'awaiting-approval' });
+  });
+
+  it('retains a posted report id after marker failure and reconciles 409 on reload without more agents', async () => {
+    const disk = diskFault();
+    const agents = fakeAgentSessions();
+    const { runtime, act, store, dataDir } = await setup(agents, { storeFs: disk.fs });
+    disk.beforeRename = async (snapshot) => { if (snapshot.report?.delivered) throw new Error('marker failed'); };
+    const { runId } = await act('workflow.run', { script: script("return agent('work')") });
+    await runtime.approve({ runId });
+    await waitFor(() => agents.reports.length === 1);
+    await store.flush();
+    const report = (await store.get(runId)).report;
+    const messageId = agents.reports[0].body.id;
+    expect(report).toMatchObject({ messageId, delivered: true });
+    await runtime.deliverPending();
+    expect(agents.reports).toHaveLength(1);
+    const restartedStore = reload(dataDir);
+    expect((await restartedStore.get(runId)).report).toEqual({ messageId, delivered: false, resume: true });
+    const posted = [];
+    const restarted = createWorkflowRuntime({ store: restartedStore, agentSessions: agents, postSynthetic: async (_, body) => { posted.push(body.id); throw Object.assign(new Error('already admitted'), { status: 409 }); }, fsPromises: fs, path });
+    await restarted.start();
+    await restarted.deliverPending();
+    await restarted.deliverPending();
+    expect(posted).toEqual([messageId]);
+    expect((await reload(dataDir).get(runId)).report).toEqual({ messageId, delivered: true, resume: true });
+    expect(agents.started).toEqual(['work']);
+  });
+
+  it('keeps a completed agent answer when its final save fails, and handles the ignored cleanup promise', async () => {
+    const disk = diskFault();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const agents = fakeAgentSessions();
+    const { runtime, act, store } = await setup(agents, { storeFs: disk.fs });
+    disk.beforeRename = async (snapshot) => {
+      if (snapshot.state === 'running' && snapshot.agents[0]?.state === 'completed') throw new Error('agent final save failed');
+    };
+    const { runId } = await act('workflow.run', { script: script("return await agent('work')") });
+    await runtime.approve({ runId });
+    await waitFor(() => agents.reports.length === 1);
+    await store.flush();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await store.get(runId)).toMatchObject({ state: 'completed', result: 'done: work', agents: [{ result: 'done: work', state: 'completed' }] });
+    expect(warn.mock.calls.some((call) => call.join(' ').includes('ended but could not be saved'))).toBe(true);
+    expect(agents.started).toEqual(['work']);
+  });
+
+  it('acknowledges a durable decline even when its delivered-marker save fails', async () => {
+    const disk = diskFault();
+    const agents = fakeAgentSessions();
+    const { runtime, act, store } = await setup(agents, { storeFs: disk.fs });
+    const { runId } = await act('workflow.run', { script: script('return 1') });
+    disk.beforeRename = async (snapshot) => { if (snapshot.report?.delivered) throw new Error('marker failed'); };
+    await expect(runtime.decline({ runId })).resolves.toEqual({ runId, state: 'declined' });
+    await runtime.deliverPending();
+    expect((await store.get(runId)).report).toMatchObject({ messageId: agents.reports[0].body.id, delivered: true });
+    expect(agents.reports).toHaveLength(1);
+  });
+
+  it('keeps deletion final while an earlier terminal checkpoint is pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const disk = diskFault();
+    const agents = fakeAgentSessions();
+    const { runtime, act, store, dataDir } = await setup(agents, { storeFs: disk.fs });
+    const gate = deferred();
+    let checkpointEntered = false;
+    disk.beforeRename = async (snapshot) => {
+      if (snapshot.state === 'completed') { checkpointEntered = true; await gate.promise; }
+    };
+    const { runId } = await act('workflow.run', { script: script("return agent('work')") });
+    await runtime.approve({ runId });
+    await waitFor(() => checkpointEntered);
+    const removal = runtime.remove({ runId });
+    gate.resolve();
+    await removal;
+    await store.flush();
+    await runtime.deliverPending();
+    expect(await store.get(runId)).toBeNull();
+    expect(await reload(dataDir).get(runId)).toBeNull();
+    expect(agents.reports).toEqual([]);
+  });
+
+  it('preserves the same report reference after a failed deletion', async () => {
+    let fail = false;
+    const agents = fakeAgentSessions();
+    const { runtime, act, store } = await setup(agents, { storeFs: { ...fs, rm: async (...args) => {
+      if (fail) throw new Error('removal failed');
+      return fs.rm(...args);
+    } } });
+    const { runId } = await act('workflow.run', { script: script('return 1') });
+    await runtime.decline({ runId });
+    const report = (await store.get(runId)).report;
+    fail = true;
+    await expect(runtime.remove({ runId })).rejects.toThrow('removal failed');
+    expect((await store.get(runId)).report).toBe(report);
+    fail = false;
+    await runtime.remove({ runId });
+    expect(await store.get(runId)).toBeNull();
+  });
+
+  it('returns null for sustained agent save failures without unhandled rejection, retries or stranded capacity', async () => {
+    const disk = diskFault();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const unhandled = [];
+    const onUnhandled = (error) => unhandled.push(error);
+    process.on('unhandledRejection', onUnhandled);
+    const agents = fakeAgentSessions();
+    const { runtime, act, store } = await setup(agents, { storeFs: disk.fs, maxConcurrentAgents: 1 });
+    const { runId } = await act('workflow.run', { script: script("return parallel([1, 2, 3, 4, 5, 6].map(n => () => agent('work ' + n)))") });
+    // Let the admission commit, then fail every checkpoint for all six calls and the terminal save.
+    disk.beforeRename = async (snapshot) => { if (snapshot.agents.length) throw new Error('disk unavailable'); };
+    try {
+      await runtime.approve({ runId });
+      await waitFor(() => warn.mock.calls.some((call) => call.join(' ').includes('completion report withheld')), 1_000);
+      await store.flush();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(await store.get(runId)).toMatchObject({ state: 'completed', result: [null, null, null, null, null, null], agentsStarted: 0 });
+      expect(agents.started).toEqual([]);
+      expect(agents.interrupted).toEqual([]);
+      expect(agents.reports).toEqual([]);
+      expect(unhandled).toEqual([]);
+      expect(disk.writes).toHaveLength(15);
+      await expect(runtime.stop({ runId })).rejects.toThrow('not running');
+      await runtime.deliverPending();
+      expect(disk.writes).toHaveLength(15);
+      disk.beforeRename = async () => {};
+      const next = await act('workflow.run', { script: script("return agent('later')") });
+      await runtime.approve({ runId: next.runId });
+      await waitFor(() => agents.reports.length === 1);
+      expect(agents.started).toEqual(['later']);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('isolates failed recovery of one stale run and delivers the other durable recovery', async () => {
+    const disk = diskFault();
+    const agents = fakeAgentSessions();
+    const { act, store, dataDir } = await setup(agents, { storeFs: disk.fs });
+    const first = await act('workflow.run', { script: script('return 1') });
+    const second = await act('workflow.run', { script: script('return 2') });
+    for (const { runId } of [first, second]) {
+      const run = await store.get(runId);
+      run.state = 'running';
+      await store.save(run);
+    }
+    const recoveringStore = createWorkflowRunStore({ fsPromises: disk.fs, path, dataDir });
+    disk.beforeRename = async (snapshot) => { if (snapshot.id === first.runId) throw new Error('one broken file'); };
+    const posted = [];
+    const runtime = createWorkflowRuntime({ store: recoveringStore, agentSessions: agents, postSynthetic: async (_, body) => posted.push(body.metadata.runId), fsPromises: fs, path });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(runtime.start()).resolves.toBeUndefined();
+    await runtime.resumeInterrupted();
+    await waitFor(() => posted.length === 1);
+    expect(posted).toEqual([second.runId]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`could not resume run ${first.runId}`), expect.anything());
+    expect(await reload(dataDir).get(first.runId)).toMatchObject({ state: 'running' });
+    await waitFor(async () => (await reload(dataDir).get(second.runId))?.report?.delivered);
+    expect(await reload(dataDir).get(second.runId)).toMatchObject({ state: 'completed', result: 2 });
+    expect(agents.started).toEqual([]);
+  });
+});
 
 describe('workflow runtime', () => {
   it('waits for approval, runs the agents and reports into the session', async () => {
@@ -127,8 +582,52 @@ describe('workflow runtime', () => {
     expect(await runtime.agentDetail({ runId: proposed.runId, key: status.agents[1].key })).toMatchObject({ prompt: 'check b', result: 'done: check b' });
   });
 
-  it('keeps at most the concurrency limit of agents working', async () => {
+  it('starts a run at once while the settings allow it, and the user can still stop it', async () => {
+    let allowed = false;
+    const agents = fakeAgentSessions({ hang: ['hold'] });
+    const { runtime, act, finished, events } = await setup(agents, { startsWithoutApproval: async () => allowed });
+    const waiting = await act('workflow.run', { script: script("return agent('one')") });
+    expect(waiting.state).toBe('awaiting-approval');
+    expect(agents.started).toEqual([]);
+
+    allowed = true;
+    const started = await act('workflow.run', { script: script("return agent('one')") });
+    expect(started).toMatchObject({ state: 'running', note: expect.stringContaining('started without waiting for approval') });
+    expect((await finished(started.runId)).state).toBe('completed');
+    expect(agents.started).toEqual(['one']);
+    expect(events.filter((event) => event.properties.run?.id === started.runId).map((event) => event.properties.run.state)).not.toContain('awaiting-approval');
+    expect((await runtime.detail({ runId: started.runId })).logs[0].message).toContain('Started without approval');
+    await expect(runtime.approve({ runId: started.runId })).rejects.toMatchObject({ statusCode: 409 });
+
+    const held = await act('workflow.run', { script: script("return agent('hold')") });
+    await waitFor(() => agents.started.includes('hold'));
+    await runtime.stop({ runId: held.runId });
+    expect((await finished(held.runId)).state).toBe('stopped');
+    expect((await act('workflow.status', { runId: waiting.runId })).state).toBe('awaiting-approval');
+  });
+
+  it('publishes no run when the first save of a run started without approval fails', async () => {
+    const disk = diskFault();
+    disk.beforeRename = async () => { throw new Error('disk unavailable'); };
     const agents = fakeAgentSessions();
+    const { act, store, events } = await setup(agents, { storeFs: disk.fs, startsWithoutApproval: async () => true });
+    await expect(act('workflow.run', { script: script("return agent('one')") })).rejects.toThrow('Could not save workflow run');
+    expect(await store.list()).toEqual([]);
+    expect(events).toEqual([]);
+    expect(agents.started).toEqual([]);
+  });
+
+  it('keeps at most the concurrency limit of agents working', async () => {
+    // The first agent holds its turn until the second starts, so a loaded machine
+    // cannot finish it early and leave only one working.
+    let secondStarted;
+    const overlap = new Promise((resolve) => { secondStarted = resolve; });
+    const agents = fakeAgentSessions({
+      duringTurn: async () => {
+        if (agents.started.length >= 2) secondStarted();
+        await overlap;
+      },
+    });
     const { runtime, act, finished } = await setup(agents, { maxConcurrentAgents: 2 });
     const { runId } = await act('workflow.run', { script: script("return parallel([1, 2, 3, 4, 5].map((n) => () => agent('n' + n)))") });
     await runtime.approve({ runId });
@@ -247,6 +746,7 @@ describe('workflow runtime', () => {
   });
 
   it('keeps a run deleted while its report was still on its way', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const agents = fakeAgentSessions();
     let release = () => {};
     const held = new Promise((resolve) => { release = resolve; });
@@ -259,7 +759,7 @@ describe('workflow runtime', () => {
 
     await runtime.remove({ runId });
     release();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.advanceTimersByTimeAsync(20);
     await store.flush();
     expect(await store.get(runId)).toBeNull();
   });
@@ -318,11 +818,37 @@ describe('workflow runtime', () => {
     expect(await act('workflow.result', { runId })).toMatchObject({ result: { files: ['a.ts'] } });
   });
 
+  it('runs a triggered workflow without any session: agents start on their own, the result stays on the run', async () => {
+    const agents = fakeAgentSessions();
+    const created = [];
+    agents.createSession = async (input) => { created.push(input); return 'ses_unexpected'; };
+    const ended = [];
+    const { runtime, store, dataDir } = await setup(agents, { onTriggeredRunEnded: (key) => ended.push(key) });
+    const { runId } = await runtime.startTriggered({
+      directory: dataDir,
+      script: script("return agent('check ' + args.trigger.kind)"),
+      args: { trigger: { kind: 'cron', scheduledFor: '2026-12-03T09:00:00.000Z' } },
+      trigger: { key: 'nightly', index: 0, kind: 'cron' },
+      note: 'Started on its schedule',
+    });
+    const run = await waitFor(async () => {
+      const current = await store.get(runId);
+      return current?.state === 'completed' ? current : null;
+    });
+    expect(created).toEqual([]);
+    expect(agents.calls[0]).toMatchObject({ parentSessionId: null });
+    expect(run).toMatchObject({ parentSessionId: null, result: 'done: check cron', trigger: { key: 'nightly' } });
+    expect(run.report).toBeUndefined();
+    expect(agents.reports).toEqual([]);
+    expect(ended).toEqual(['nightly']);
+    expect(await runtime.openTriggeredRuns('nightly')).toBe(0);
+  });
+
   it("runs a saved workflow at once in the given session, or in a new one, and lists a directory's runs", async () => {
     const agents = fakeAgentSessions();
     const { runtime, act, dataDir } = await setup(agents);
     await act('workflow.save', { script: script("return agent('x')") });
-    expect(await runtime.listSaved({ directory: dataDir })).toEqual({ workflows: [{ name: 'test-flow', description: 'A test' }] });
+    expect(await runtime.listSaved({ directory: dataDir })).toEqual({ workflows: [{ name: 'test-flow', description: 'A test', phases: ['Work'], args: null, triggers: [], concurrency: 1 }] });
 
     const here = await runtime.startSaved({ directory: dataDir, sessionId: 'ses_parent', name: 'test-flow' });
     const fresh = await runtime.startSaved({ directory: dataDir, sessionId: null, name: 'test-flow' });
@@ -333,6 +859,76 @@ describe('workflow runtime', () => {
     expect(runs.map((run) => [run.parentSessionId, run.state]).sort()).toEqual([['ses_new_test-flow', 'completed'], ['ses_parent', 'completed']]);
     // Started by the user's click, yet the session's own run: its report wakes it.
     expect(agents.reports.every((report) => report.body.resume === true)).toBe(true);
+  });
+
+  it("checks a saved workflow's declared args, fills their defaults, and runs it again from the current file", async () => {
+    const agents = fakeAgentSessions();
+    const { runtime, store, act, dataDir } = await setup(agents);
+    const declared = (body) => `export const meta = { name: 'test-flow', description: 'A test', phases: ['Work'], args: { prs: { type: 'array', items: 'number', required: true }, dryRun: { type: 'boolean', default: false } } }\n${body}`;
+    await act('workflow.save', { script: declared("return agent('prs ' + args.prs.join(',') + ' dry ' + args.dryRun)") });
+    const start = (args) => runtime.startSaved({ directory: dataDir, sessionId: 'ses_parent', name: 'test-flow', args });
+    await expect(start(undefined)).rejects.toThrow('args.prs is required');
+    await expect(start({ prs: ['7931'] })).rejects.toThrow('args.prs must be a list of number values');
+    await expect(start({ prs: [1], extra: true })).rejects.toThrow('args.extra is not declared in meta.args');
+
+    const first = await start({ prs: [7931, 8008] });
+    await waitFor(() => agents.reports.length === 1);
+    expect(await store.get(first.runId)).toMatchObject({ savedName: 'test-flow', args: { prs: [7931, 8008], dryRun: false }, result: 'done: prs 7931,8008 dry false' });
+    expect((await runtime.detail({ runId: first.runId })).saved).toEqual({ name: 'test-flow', path: path.join('.openchamber', 'workflows', 'test-flow.js'), status: 'same' });
+
+    await act('workflow.save', { script: declared("return agent('v2 ' + args.prs.join(','))"), overwrite: true });
+    expect((await runtime.detail({ runId: first.runId })).saved.status).toBe('changed');
+    const again = await runtime.rerun({ runId: first.runId });
+    expect(again.sessionId).toBe('ses_parent');
+    await waitFor(() => agents.reports.length === 2);
+    expect(await store.get(again.runId)).toMatchObject({ savedName: 'test-flow', args: { prs: [7931, 8008], dryRun: false }, result: 'done: v2 7931,8008' });
+
+    const changed = await runtime.rerun({ runId: first.runId, args: { prs: [1] } });
+    await waitFor(() => agents.reports.length === 3);
+    expect((await store.get(changed.runId)).result).toBe('done: v2 1');
+    await expect(runtime.rerun({ runId: first.runId, args: { prs: 'all' } })).rejects.toThrow('args.prs must be a list');
+  });
+
+  it('runs a script that was never saved again with its own args, and a triggered run again without a session', async () => {
+    const agents = fakeAgentSessions();
+    const { runtime, store, act, dataDir } = await setup(agents);
+    const proposed = await act('workflow.run', { script: script("return agent('x ' + args.x)"), args: { x: 1 } });
+    await expect(runtime.rerun({ runId: proposed.runId })).rejects.toThrow('stop it before running it again');
+    await runtime.approve({ runId: proposed.runId });
+    await waitFor(() => agents.reports.length === 1);
+    expect((await runtime.detail({ runId: proposed.runId })).saved).toBeNull();
+    const again = await runtime.rerun({ runId: proposed.runId });
+    await waitFor(() => agents.reports.length === 2);
+    expect(await store.get(again.runId)).toMatchObject({ parentSessionId: 'ses_parent', result: 'done: x 1' });
+    await act('workflow.save', { script: script("return agent('saved file')") });
+    const inline = await runtime.rerun({ runId: again.runId });
+    await waitFor(() => agents.reports.length === 3);
+    expect((await store.get(inline.runId)).result).toBe('done: x 1');
+
+    const { runId } = await runtime.startTriggered({
+      directory: dataDir,
+      script: script("return agent('hook ' + args.trigger.event)"),
+      args: { trigger: { kind: 'webhook', event: 'pull_request' } },
+      trigger: { key: 'hook', index: 0, kind: 'webhook' },
+      note: 'Started by a github webhook',
+      savedName: 'hook-flow',
+      readOnly: true,
+    });
+    await waitFor(async () => (await store.get(runId))?.state === 'completed');
+    const rerun = await runtime.rerun({ runId });
+    expect(rerun.sessionId).toBeNull();
+    const second = await waitFor(async () => {
+      const current = await store.get(rerun.runId);
+      return current?.state === 'completed' ? current : null;
+    });
+    expect(second).toMatchObject({ parentSessionId: null, readOnly: true, result: 'done: hook pull_request' });
+    expect(second.trigger).toBeUndefined();
+    const third = await runtime.rerun({ runId: rerun.runId, args: { ignored: true } });
+    const replayed = await waitFor(async () => {
+      const current = await store.get(third.runId);
+      return current?.state === 'completed' ? current : null;
+    });
+    expect(replayed).toMatchObject({ fromTrigger: true, readOnly: true, result: 'done: hook pull_request', args: { ignored: true, trigger: { kind: 'webhook', event: 'pull_request' } } });
   });
 
   it('refuses the answer tool to a session that is not a workflow agent asked for one', async () => {
@@ -357,6 +953,89 @@ describe('workflow runtime', () => {
     expect(status.state).toBe('completed');
     expect(agents.started).toEqual(['one', 'two', 'two']);
     expect(status.agents.map((agent) => [agent.label, Boolean(agent.replayed)])).toEqual([['one', true], ['two', false]]);
+  });
+
+  it('forks a named agent once it completed, and fails the run on a bad name, an unknown forkFrom or a duplicate id', async () => {
+    const agents = fakeAgentSessions();
+    const { runtime, act, finished } = await setup(agents);
+    const body = "await agent('explore', { id: 'a' })\nreturn parallel([() => agent('branch one', { forkFrom: 'a' }), () => agent('branch two', { forkFrom: 'a', label: 'B2' })])";
+    const { runId } = await act('workflow.run', { script: script(body) });
+    await runtime.approve({ runId });
+    const status = await finished(runId);
+    expect(status.state).toBe('completed');
+    // The explore call made its own session; both branches fork its id.
+    expect(agents.calls[0].forkFromSessionId).toBeNull();
+    const sourceId = status.agents[0].sessionId;
+    expect(agents.calls[1].forkFromSessionId).toBe(sourceId);
+    expect(agents.calls[2].forkFromSessionId).toBe(sourceId);
+    expect(await act('workflow.result', { runId })).toMatchObject({ result: ['done: branch one', 'done: branch two'] });
+
+    for (const [name, scriptBody, message] of [
+      ['bad id', "return agent('x', { id: 5 })", 'id must be a non-empty string'],
+      ['long forkFrom', `return agent('x', { forkFrom: '${'n'.repeat(121)}' })`, 'forkFrom must be a non-empty string'],
+      ['unknown forkFrom', "return agent('x', { forkFrom: 'nope' })", 'forkFrom "nope" must name a successfully completed agent'],
+      ['unawaited forkFrom', "return parallel([() => agent('a', { id: 'a' }), () => agent('b', { forkFrom: 'a' })])", 'forkFrom "a" must name a successfully completed agent'],
+      ['duplicate id', "await agent('a', { id: 'a' })\nreturn agent('b', { id: 'a' })", 'Duplicate agent id "a"'],
+      ['a failed source', "await agent('gone', { id: 'dead' })\nreturn agent('b', { forkFrom: 'dead' })", 'forkFrom "dead" must name a successfully completed agent'],
+    ]) {
+      const agents2 = fakeAgentSessions({ answer: (prompt) => (prompt === 'gone' ? null : `done: ${prompt}`) });
+      const failed = await setup(agents2);
+      const proposed = await failed.act('workflow.run', { script: script(scriptBody) });
+      await failed.runtime.approve({ runId: proposed.runId });
+      const ended = await failed.finished(proposed.runId);
+      expect(ended.state, name).toBe('failed');
+      expect(ended.error, name).toContain(message);
+      // The invalid call dispatched no prompt (the parallel case may have run 'a').
+      expect(agents2.started.filter((prompt) => prompt === 'b' || prompt === 'x'), name).toEqual([]);
+    }
+  });
+
+  it('replays a fork call by the session its source ran in, and reforks after resume', async () => {
+    const agents = fakeAgentSessions({ answer: (prompt) => (prompt === 'branch' ? null : `done: ${prompt}`) });
+    const { runtime, act, finished } = await setup(agents);
+    const body = "await agent('explore', { id: 'a' })\nconst branch = await agent('branch', { forkFrom: 'a' })\nif (branch === null) throw new Error('branch failed')\nreturn branch";
+    const { runId } = await act('workflow.run', { script: script(body) });
+    await runtime.approve({ runId });
+    expect((await finished(runId)).state).toBe('failed');
+    expect(agents.calls.map((call) => call.forkFromSessionId)).toEqual([null, 'ses_agent1']);
+
+    // Resume: the explore call replays by key (id/forkFrom changed nothing for
+    // it), the name table learns its session again, and the branch reforks it.
+    agents.start = async ({ text, allowTools, onSession, ...rest }) => {
+      const sessionId = `ses_agent${agents.calls.length + 1}`;
+      agents.calls.push({ text, allowTools, ...rest });
+      agents.started.push(text);
+      await onSession(sessionId);
+      return { sessionId, outcome: { state: 'completed', text: `done: ${text}`, errorMessage: '' } };
+    };
+    await act('workflow.resume', { runId });
+    const status = await finished(runId);
+    expect(status.state).toBe('completed');
+    expect(agents.calls).toHaveLength(3);
+    expect(agents.calls[2].forkFromSessionId).toBe('ses_agent1');
+    expect(status.agents.map((agent) => [agent.label, Boolean(agent.replayed)])).toEqual([['explore', true], ['branch', false]]);
+  });
+
+  it('runs a named source again on resume when OpenCode confirms its session is gone', async () => {
+    let branchFails = true;
+    const agents = fakeAgentSessions({ answer: (prompt) => (prompt === 'branch' && branchFails ? null : `done: ${prompt}`) });
+    const { runtime, act, finished } = await setup(agents);
+    const body = "await agent('explore', { id: 'a' })\nconst branch = await agent('branch', { forkFrom: 'a' })\nif (branch === null) throw new Error('branch failed')\nreturn branch";
+    const { runId } = await act('workflow.run', { script: script(body) });
+    await runtime.approve({ runId });
+    expect((await finished(runId)).state).toBe('failed');
+
+    // The source session was deleted in OpenCode: replaying its answer would
+    // hand the branch a session it cannot fork, on this and every resume.
+    agents.gone.add('ses_agent1');
+    branchFails = false;
+    await act('workflow.resume', { runId });
+    const status = await finished(runId);
+    expect(status.state).toBe('completed');
+    expect(agents.calls.map((call) => [call.text, call.forkFromSessionId])).toEqual([
+      ['explore', null], ['branch', 'ses_agent1'], ['explore', null], ['branch', 'ses_agent3'],
+    ]);
+    expect(status.agents.map((agent) => [agent.label, Boolean(agent.replayed)])).toEqual([['explore', false], ['branch', false]]);
   });
 
   it('counts the agent limit across attempts, not per attempt', async () => {
@@ -392,6 +1071,7 @@ describe('workflow runtime', () => {
   });
 
   it('honours a stop that arrives right after the approval', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const agents = fakeAgentSessions();
     const { runtime, act, finished } = await setup(agents);
     const { runId } = await act('workflow.run', { script: script("return agent('x')") });
@@ -456,13 +1136,13 @@ describe('workflow runtime', () => {
   });
 
   it.each([
-    ['reused PID', 'old-instance', 'new-instance', true, 'stopped'],
-    ['live owner', 'same-instance', 'same-instance', true, 'running'],
-    ['dead owner', 'old-instance', null, false, 'stopped'],
-    ['legacy live owner', undefined, 'new-instance', true, 'running'],
-    ['legacy dead owner', undefined, null, false, 'stopped'],
-    ['unreadable live owner', 'old-instance', null, true, 'running'],
-  ])('restores a stored run with a %s', async (_, storedStart, liveStart, alive, state) => {
+    ['reused PID', 'old-instance', 'new-instance', true, 'resumed'],
+    ['live owner', 'same-instance', 'same-instance', true, 'skipped'],
+    ['dead owner', 'old-instance', null, false, 'resumed'],
+    ['legacy live owner', undefined, 'new-instance', true, 'skipped'],
+    ['legacy dead owner', undefined, null, false, 'resumed'],
+    ['unreadable live owner', 'old-instance', null, true, 'skipped'],
+  ])('restores a stored run with a %s', async (_, storedStart, liveStart, alive, outcome) => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const agents = fakeAgentSessions();
@@ -477,12 +1157,34 @@ describe('workflow runtime', () => {
       pid: 456, isProcessAlive: () => alive, readProcessStart: async () => liveStart,
     });
     await runtime.start();
-    expect(await store.get(runId)).toMatchObject({ state });
-    if (state === 'running') {
+    expect(await store.get(runId)).toMatchObject({ state: 'running' });
+    await runtime.resumeInterrupted();
+    if (outcome === 'skipped') {
       expect(info).toHaveBeenCalledWith(expect.stringContaining(`Skipping run ${runId}`));
       expect(await fs.readFile(path.join(first.dataDir, 'workflow-runs', `${runId}.json`), 'utf8')).toBe(JSON.stringify(run));
+    } else {
+      await waitFor(async () => (await store.get(runId)).state === 'completed');
+      expect(await store.get(runId)).toMatchObject({ result: 1, ownerPid: 456 });
     }
     if (storedStart && alive && !liveStart) expect(warn).toHaveBeenCalled();
+    await store.flush();
+  });
+
+  it('stops a version 1 run that was running when the server stopped, and refuses to resume it', async () => {
+    const agents = fakeAgentSessions();
+    const first = await setup(agents);
+    const { runId } = await first.act('workflow.run', { script: script("return agent('x')") });
+    const run = await first.store.get(runId);
+    Object.assign(run, { version: 1, state: 'running', ownerPid: 123 });
+    await first.store.save(run);
+    const store = createWorkflowRunStore({ fsPromises: fs, path, dataDir: first.dataDir });
+    const runtime = createWorkflowRuntime({ store, agentSessions: agents, postSynthetic: async () => {}, fsPromises: fs, path, sleep: async () => {}, isProcessAlive: () => false });
+    await runtime.start();
+    await runtime.resumeInterrupted();
+    expect(await store.get(runId)).toMatchObject({ version: 1, state: 'stopped', error: 'OpenChamber restarted while the workflow ran.' });
+    await expect(runtime.resume({ runId })).rejects.toThrow('An earlier version of OpenChamber made this run');
+    expect(agents.started).toEqual([]);
+    await store.flush();
   });
 
   it('leaves a run alone when the server running it is still alive', async () => {
@@ -498,33 +1200,213 @@ describe('workflow runtime', () => {
     expect((await store.get(runId)).ownerStartedAt).toEqual(expect.stringMatching(/^(linux|darwin|win32):.+/));
     const second = createWorkflowRuntime({ store, agentSessions: agents, postSynthetic: async () => {}, fsPromises: fs, path, sleep: async () => {}, pid: process.pid + 1 });
     await second.start();
+    await second.resumeInterrupted();
     expect(await second.executeAction('workflow.status', { runId }, { sessionId: 'ses_parent', directory: first.dataDir })).toMatchObject({ state: 'running' });
+    expect(agents.started).toEqual(['slow']);
 
-    first.runtime.shutdown();
-    await waitFor(async () => (await first.act('workflow.status', { runId })).state !== 'running');
+    // A shutdown parks the run: it stays running and its agent keeps working.
+    await first.runtime.shutdown();
+    expect(await first.act('workflow.status', { runId })).toMatchObject({ state: 'running', agents: [{ state: 'running' }] });
+    expect(agents.interrupted).toEqual([]);
     await first.store.flush();
   });
 
-  it('marks a run that was going when the server stopped, and reports it once OpenCode answers', async () => {
-    const agents = fakeAgentSessions({ hang: ['slow'] });
+  it.each([
+    ['a shutdown that saved its state', true],
+    ['a crash that left only the run file', false],
+  ])('continues a run after %s and attaches to the agent still at work', async (_case, keepState) => {
+    const inTurn = deferred();
+    const agents = fakeAgentSessions({ hang: ['slow'], duringTurn: async () => inTurn.resolve() });
     const first = await setup(agents);
-    const { runId } = await first.act('workflow.run', { script: script("return agent('slow')") });
+    const { runId } = await first.act('workflow.run', { script: script("const done = await agent('slow'); return 'after ' + done") });
     await first.runtime.approve({ runId });
-    await waitFor(async () => (await first.act('workflow.status', { runId })).agents.length === 1);
-    await first.store.flush();
+    await inTurn.promise;
+    await first.runtime.shutdown();
+    const stateFile = path.join(first.dataDir, 'workflow-runs', `${runId}.state`);
+    await expect(fs.access(stateFile)).resolves.toBeUndefined();
+    if (!keepState) await fs.rm(stateFile);
 
-    // A second runtime over the same directory: the first one's worker is gone.
     const store = createWorkflowRunStore({ fsPromises: fs, path, dataDir: first.dataDir });
     const restarted = createWorkflowRuntime({ store, agentSessions: agents, postSynthetic: async (sessionId, body) => agents.reports.push({ sessionId, body }), fsPromises: fs, path, sleep: async () => {} });
     await restarted.start();
-    const status = await restarted.executeAction('workflow.status', { runId }, { sessionId: 'ses_parent', directory: first.dataDir });
-    expect(status).toMatchObject({ state: 'stopped', error: 'OpenChamber restarted while the workflow ran.' });
-    await restarted.deliverPending();
-    expect(agents.reports.at(-1).body.metadata).toMatchObject({ runId, state: 'stopped' });
+    expect(await store.get(runId)).toMatchObject({ state: 'running' });
+    await restarted.resumeInterrupted();
+    await waitFor(() => agents.reports.some((report) => report.body.metadata.runId === runId));
+    expect(agents.reports.at(-1).body.metadata).toMatchObject({ runId, state: 'completed' });
+    expect(agents.attached).toEqual([{ sessionId: 'ses_agent1', afterIdleId: 'idle_before' }]);
+    expect(agents.started).toEqual(['slow']);
+    expect(await store.get(runId)).toMatchObject({ result: 'after attached: ses_agent1' });
+    await expect(fs.access(stateFile)).rejects.toThrow();
+    await store.flush();
+  });
+});
 
-    // Let the first runtime wind down before its directory goes.
-    first.runtime.shutdown();
-    await waitFor(() => agents.reports.filter((report) => report.body.metadata.runId === runId).length === 2);
+const questionSetup = async (agents = fakeAgentSessions()) => {
+  const pages = [];
+  const context = await setup(agents, { onQuestionChange: (change) => pages.push(change) });
+  const parked = (runId) => waitFor(async () => (await context.store.get(runId)).state === 'waiting' && !context.runtime.hasLiveRun());
+  return { ...context, pages, parked };
+};
+
+const askScript = script(`
+  const picked = step('pick', () => 'blue')
+  const first = await agent('paint ' + picked)
+  const reply = await ask('Ship ' + first + '?', { choices: ['Ship', 'Hold'] })
+  if (reply.choice !== 'Ship') return 'held: ' + reply.note
+  return agent('ship ' + first + ' ' + reply.note)
+`);
+
+describe('durable workflow runs', () => {
+  it('parks on a question, shows it as waiting for the user, and finishes once it is answered', async () => {
+    const agents = fakeAgentSessions();
+    const { runtime, act, pages, parked, finished, dataDir } = await questionSetup(agents);
+    const { runId } = await act('workflow.run', { script: askScript });
+    await runtime.approve({ runId });
+    await parked(runId);
+
+    const status = await act('workflow.status', { runId });
+    expect(status).toMatchObject({
+      state: 'waiting',
+      steps: [{ name: 'pick', state: 'completed', preview: 'blue' }],
+      questions: [{ question: 'Ship done: paint blue?', choices: ['Ship', 'Hold'] }],
+    });
+    const [question] = status.questions;
+    expect(pages).toEqual([{ type: 'waiting', sessionId: 'ses_parent', callId: `workflow:${runId}:${question.key}`, title: 'Ship done: paint blue?', directory: expect.any(String), restored: false }]);
+    const stateFile = path.join(dataDir, 'workflow-runs', `${runId}.state`);
+    await expect(fs.access(stateFile)).resolves.toBeUndefined();
+
+    await expect(runtime.answer({ runId, key: question.key, choice: 'Maybe' })).rejects.toThrow("one of the question's choices");
+    await runtime.answer({ runId, key: question.key, choice: 'Ship', note: 'today' });
+    const done = await finished(runId);
+    expect(done).toMatchObject({ state: 'completed', questions: [{ answer: { choice: 'Ship', note: 'today' } }] });
+    expect((await runtime.detail({ runId })).result).toBe('done: ship done: paint blue today');
+    expect(agents.started).toEqual(['paint blue', 'ship done: paint blue today']);
+    expect(pages.at(-1)).toEqual({ type: 'settled', sessionId: 'ses_parent', callId: `workflow:${runId}:${question.key}` });
+    await expect(fs.access(stateFile)).rejects.toThrow();
+    await expect(runtime.answer({ runId, key: question.key, choice: 'Hold' })).rejects.toThrow('questions are closed');
+  });
+
+  it('keeps the question across a restart and wakes the run on an answer in the new server', async () => {
+    const agents = fakeAgentSessions();
+    const first = await questionSetup(agents);
+    const { runId } = await first.act('workflow.run', { script: askScript });
+    await first.runtime.approve({ runId });
+    await first.parked(runId);
     await first.store.flush();
+
+    const pages = [];
+    const store = createWorkflowRunStore({ fsPromises: fs, path, dataDir: first.dataDir });
+    const restarted = createWorkflowRuntime({
+      store, agentSessions: agents, fsPromises: fs, path, sleep: async () => {},
+      postSynthetic: async (sessionId, body) => agents.reports.push({ sessionId, body }),
+      onQuestionChange: (change) => pages.push(change),
+    });
+    await restarted.start();
+    await restarted.resumeInterrupted();
+    const run = await store.get(runId);
+    expect(run.state).toBe('waiting');
+    expect(pages.length).toBeGreaterThan(0);
+    expect(pages.every((page) => page.type === 'waiting' && page.restored && page.title === 'Ship done: paint blue?')).toBe(true);
+    expect(restarted.hasLiveRun()).toBe(false);
+
+    await restarted.answer({ runId, key: run.questions[0].key, choice: 'Hold', note: 'not yet' });
+    await waitFor(() => agents.reports.some((report) => report.body.metadata.runId === runId));
+    expect(await store.get(runId)).toMatchObject({ state: 'completed', result: 'held: not yet' });
+    expect(agents.started).toEqual(['paint blue']);
+    await store.flush();
+  });
+
+  it('marks the question of a run started from the panel, so Needs you opens the panel', async () => {
+    const agents = fakeAgentSessions();
+    const { runtime, act, pages, parked, dataDir } = await questionSetup(agents);
+    await act('workflow.save', { script: askScript });
+    const { runId } = await runtime.startSaved({ directory: dataDir, sessionId: 'ses_parent', name: 'test-flow' });
+    await parked(runId);
+    const status = await act('workflow.status', { runId });
+    expect(status.origin).toBe('panel');
+    expect(pages.at(-1).callId).toBe(`workflow:panel:${runId}:${status.questions[0].key}`);
+    await runtime.stop({ runId });
+  });
+
+  it('continues a parked run whose answer was saved but whose wake was lost', async () => {
+    const agents = fakeAgentSessions();
+    const first = await questionSetup(agents);
+    const { runId } = await first.act('workflow.run', { script: askScript });
+    await first.runtime.approve({ runId });
+    await first.parked(runId);
+    const run = await first.store.get(runId);
+    Object.assign(run.questions[0], { answer: { choice: 'Hold', note: 'later' }, answeredAt: 5 });
+    run.wakePending = true;
+    await first.store.save(run);
+
+    const store = createWorkflowRunStore({ fsPromises: fs, path, dataDir: first.dataDir });
+    const restarted = createWorkflowRuntime({
+      store, agentSessions: agents, fsPromises: fs, path, sleep: async () => {},
+      postSynthetic: async (sessionId, body) => agents.reports.push({ sessionId, body }),
+    });
+    await restarted.start();
+    await restarted.resumeInterrupted();
+    await waitFor(() => agents.reports.some((report) => report.body.metadata.runId === runId));
+    expect(await store.get(runId)).toMatchObject({ state: 'completed', result: 'held: later' });
+    expect((await store.get(runId)).wakePending).toBeUndefined();
+    await store.flush();
+  });
+
+  it('reuses steps, agents and answers of earlier attempts on resume', async () => {
+    const agents = fakeAgentSessions({ answer: (prompt, attempt) => (prompt === 'flaky' && attempt === 1 ? null : `done: ${prompt}`) });
+    const { runtime, act, finished } = await questionSetup(agents);
+    const { runId } = await act('workflow.run', { script: script(`
+      const n = step('count', () => Date.now() > 0 ? 3 : 0)
+      const reply = await ask('Go?')
+      const out = await agent('flaky')
+      if (out === null) throw new Error('flaky failed')
+      return [n, reply.note, out]
+    `) });
+    await runtime.approve({ runId });
+    const waiting = await waitFor(async () => {
+      const status = await act('workflow.status', { runId });
+      return status.questions.length === 1 ? status : null;
+    });
+    await runtime.answer({ runId, key: waiting.questions[0].key, note: 'yes' });
+    expect(await finished(runId)).toMatchObject({ state: 'failed', error: 'flaky failed' });
+
+    await runtime.resume({ runId });
+    await waitFor(async () => (await act('workflow.status', { runId })).state === 'completed');
+    const status = await act('workflow.status', { runId });
+    expect((await runtime.detail({ runId })).result).toEqual([3, 'yes', 'done: flaky']);
+    expect(status.steps).toEqual([expect.objectContaining({ name: 'count', replayed: true })]);
+    expect(status.questions).toEqual([expect.objectContaining({ replayed: true, answer: { choice: null, note: 'yes' } })]);
+  });
+
+  it('stops a parked run without waking it', async () => {
+    const agents = fakeAgentSessions();
+    const { runtime, act, pages, parked, finished } = await questionSetup(agents);
+    const { runId } = await act('workflow.run', { script: askScript });
+    await runtime.approve({ runId });
+    await parked(runId);
+    await runtime.stop({ runId });
+    expect(await finished(runId)).toMatchObject({ state: 'stopped', error: 'The user stopped the workflow.' });
+    expect(pages.at(-1)).toMatchObject({ type: 'settled' });
+    expect(agents.started).toEqual(['paint blue']);
+    await expect(runtime.remove({ runId })).resolves.toMatchObject({ removed: true });
+  });
+
+  it('answers a question while agents still run', async () => {
+    const agents = fakeAgentSessions({ hang: ['slow'] });
+    const { runtime, act, finished } = await questionSetup(agents);
+    const { runId } = await act('workflow.run', { script: script(`
+      const [reply] = await parallel([() => ask('Name?'), () => agent('slow')])
+      return reply.note
+    `) });
+    await runtime.approve({ runId });
+    const status = await waitFor(async () => {
+      const current = await act('workflow.status', { runId });
+      return current.questions.length === 1 && current.agents.length === 1 ? current : null;
+    });
+    expect(await act('workflow.status', { runId })).toMatchObject({ state: 'running' });
+    expect(runtime.hasLiveRun()).toBe(true);
+    await runtime.answer({ runId, key: status.questions[0].key, note: 'Ada' });
+    await runtime.stop({ runId });
+    expect(await finished(runId)).toMatchObject({ state: 'stopped' });
   });
 });

@@ -1,19 +1,23 @@
 import { toast } from '@/components/ui';
 import { getDescendantIds } from '@/components/session/sidebar/list/sessionCollection';
-import { collectSessionSubtreeIds, runSessionSubtreeAction, type SessionSubtreeAction } from '@/components/session/sidebar/sessions/sessionSubtreeActions';
+import { resolveSessionSubtreeIds, runSessionSubtreeAction, type SessionSubtreeAction } from '@/components/session/sidebar/sessions/sessionSubtreeActions';
 import type { I18nKey, I18nParams } from '@/lib/i18n';
 import type { Session } from '@/lib/opencode/model';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { setSessionWorkState } from '@/sync/session-actions';
-import { toggleSessionPin } from '@/sync/session-pins';
+import { settleRunningOperatorChildren } from '@/sync/operator-children-done';
+import { setSessionPinList } from '@/sync/session-pins';
+import { getSessionPinList } from '@/lib/sessionPins';
+import { DEFAULT_PIN_LIST } from '@/lib/sidebarSections';
+import { requestPinTo } from '@/components/session/sidebar/sections/sectionActions';
 import { useSessionUIStore } from '@/sync/session-ui-store';
+import { nestedLineageProject } from '@/sync/session-admission';
 import { getSessionDirectory } from '../mobileSessionFields';
 
 type Translate = (key: I18nKey, params?: I18nParams) => string;
 
-/** The active sessions by parent, read when an action runs rather than on every render. */
 const childrenOfActiveSessions = (): Map<string, Session[]> => {
   const children = new Map<string, Session[]>();
   for (const session of useGlobalSessionsStore.getState().activeSessions) {
@@ -23,41 +27,40 @@ const childrenOfActiveSessions = (): Map<string, Session[]> => {
   return children;
 };
 
-/** Opens a session from the list: its project becomes the active one and the drawer closes. */
-export const selectMobileSession = (session: Session, projectId: string | null, close: () => void): void => {
-  // Selecting a session always leaves a full-page surface, as on the desktop.
+export const openMobileSession = (sessionId: string, directory: string | null, projectId: string | null, close: () => void): void => {
   useUIStore.getState().closeMainSurfaces();
-  if (projectId) useProjectsStore.getState().setActiveProjectIdOnly(projectId);
-  void useSessionUIStore.getState().setCurrentSession(session.id, getSessionDirectory(session) || null);
+  if (projectId && !(directory && nestedLineageProject(sessionId, directory))) useProjectsStore.getState().setActiveProjectIdOnly(projectId);
+  void useSessionUIStore.getState().setCurrentSession(sessionId, directory);
   close();
 };
 
-/**
- * Archive or delete a session with its subagents. Lineage is resolved over
- * every active session rather than the rows on screen: a subagent can sit in
- * another worktree and still belongs to its parent.
- */
-export const runMobileSubtreeAction = (action: SessionSubtreeAction, session: Session, t: Translate): ReturnType<typeof runSessionSubtreeAction> => {
+export const selectMobileSession = (session: Session, projectId: string | null, close: () => void): void => {
+  openMobileSession(session.id, getSessionDirectory(session) || null, projectId, close);
+};
+
+export const runMobileSubtreeAction = async (action: SessionSubtreeAction, session: Session, t: Translate): ReturnType<typeof runSessionSubtreeAction> => {
+  const descendantIds = await resolveSessionSubtreeIds(session.id, getDescendantIds(childrenOfActiveSessions(), session.id), action === 'delete');
+  if (!descendantIds) {
+    toast.error(action === 'delete' ? t('sessions.sidebar.session.delete.error') : t('sessions.sidebar.session.archive.error'));
+    return { succeededIds: [], failedIds: [session.id] };
+  }
   const store = useSessionUIStore.getState();
   return runSessionSubtreeAction(
     action,
     session,
-    collectSessionSubtreeIds(session.id, getDescendantIds(childrenOfActiveSessions(), session.id), action === 'delete'),
+    descendantIds,
     { archiveSession: store.archiveSession, archiveSessions: store.archiveSessions, deleteSession: store.deleteSession, deleteSessions: store.deleteSessions },
     t,
   );
 };
 
-/**
- * Track a root session's work, or with sessions of it in work, mark all of
- * them done, as the desktop row does.
- */
 export const toggleMobileSessionWork = async (session: Session, sessionsInWork: readonly Session[], t: Translate): Promise<void> => {
   try {
     if (sessionsInWork.length === 0) {
       await setSessionWorkState(session.id, getSessionDirectory(session) || null, 'open');
       return;
     }
+    if (!await settleRunningOperatorChildren(sessionsInWork.map((entry) => entry.id))) return;
     for (const entry of sessionsInWork) {
       await setSessionWorkState(entry.id, getSessionDirectory(entry) || getSessionDirectory(session) || null, 'done');
     }
@@ -69,8 +72,12 @@ export const toggleMobileSessionWork = async (session: Session, sessionsInWork: 
 export const toggleMobileSessionPin = (session: Session, pinned: boolean, t: Translate): void => {
   const directory = getSessionDirectory(session);
   if (!directory) return;
-  const failedKey = pinned ? 'sessions.sidebar.session.pin.unpinFailed' : 'sessions.sidebar.session.pin.pinFailed';
-  toggleSessionPin({ directory, sessionId: session.id }).catch(() => toast.error(t(failedKey)));
+  const target = { directory, sessionId: session.id };
+  requestPinTo({
+    current: pinned ? getSessionPinList(session) ?? DEFAULT_PIN_LIST : null,
+    pin: (list) => { setSessionPinList(target, true, list).catch(() => toast.error(t('sessions.sidebar.session.pin.pinFailed'))); },
+    unpin: () => { setSessionPinList(target, false, null).catch(() => toast.error(t('sessions.sidebar.session.pin.unpinFailed'))); },
+  });
 };
 
 export const renameMobileSession = async (sessionId: string, title: string, t: Translate): Promise<void> => {

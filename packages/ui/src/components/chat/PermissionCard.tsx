@@ -2,8 +2,8 @@ import React from 'react';
 import { cn, formatPathForDisplay } from '@/lib/utils';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import type { PermissionReply, PermissionRequest } from '@/types/permission';
-import { useRoutingStore } from '@/stores/useRoutingStore';
-import { WorkerHighlightedCode } from '@/components/code/WorkerHighlightedCode';
+import { safetyHoldOf } from '@/lib/permissionSafetyHold';
+import { HighlightedCode } from '@/components/code/HighlightedCode';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { Icon } from "@/components/icon/Icon";
 import { Button } from '@/components/ui/button';
@@ -11,11 +11,17 @@ import { DiffPreview, WritePreview } from './DiffPreview';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import { getVisiblePermissionPatterns } from './permissionCardPatterns';
 import { permissionFilePreviewsSchema } from './permissionFilePreviews';
-import { formatShortcutForDisplay } from '@/lib/shortcuts';
+import { formatShortcutForDisplay, getEffectiveShortcutCombo, type ShortcutActionId } from '@/lib/shortcuts';
+import { useUIStore } from '@/stores/useUIStore';
 import { toolFileDiffs } from '@/lib/opencode/tools';
 import { getPermissionToolPresentation, getToolDisplayName } from './permissionToolPresentation';
-import { canSavePermission, describeSavePatterns, permissionSummaryMetadataSchema, summarizePermission, type PermissionTarget } from './permissionSummary';
-import { usePermissionFromSubagent, usePermissionResponse } from './usePermissionResponse';
+import { canSavePermission, describeSavePatterns, isShellAction, permissionSummaryMetadataSchema, shellCommandOfCall, summarizePermission, type PermissionTarget } from './permissionSummary';
+import { useChatTranscriptDirectory } from './chatColumnSession';
+import { useDirectorySync } from '@/sync/directory-sync-hooks';
+import type { State } from '@/sync/types';
+import { useFetchedSessionMessageParts } from '@/hooks/useFetchedSessionMessageParts';
+import { usePermissionResponse } from './usePermissionResponse';
+import { useIsRequestFromSubagent } from './requestSource';
 
 const PERMISSION_BASH_CUSTOM_STYLE: React.CSSProperties = {
   margin: 0,
@@ -64,16 +70,29 @@ const SAFETY_KIND_LABEL_KEYS = new Map<string, I18nKey>([
 
 const safetyKindLabelKey = (kind: string): I18nKey => SAFETY_KIND_LABEL_KEYS.get(kind) ?? 'routing.safetyKind.unknown';
 
-/** The safety-net hold notice and what the request wants to do. */
+const useSourceShellCommand = (permission: PermissionRequest): string | undefined => {
+  const directory = useChatTranscriptDirectory();
+  const source = permission.source?.type === 'tool' && !isShellAction(permission.action) ? permission.source : undefined;
+  const messageID = source?.messageID;
+  const callID = source?.id;
+  const stored = useDirectorySync(
+    React.useCallback((state: State) => (
+      messageID && callID ? shellCommandOfCall(state.part[messageID], callID) : null
+    ), [callID, messageID]),
+    directory ?? undefined,
+  );
+  const fetchedParts = useFetchedSessionMessageParts(permission.sessionID, messageID, directory, stored === undefined);
+  const command = stored === undefined && callID ? shellCommandOfCall(fetchedParts, callID) : stored;
+  return command ?? undefined;
+};
+
 export const PermissionRequestContent: React.FC<{ permission: PermissionRequest }> = ({ permission }) => {
   const { t } = useI18n();
-  // Set while the routing safety net stopped auto-accept for this request.
-  const held = useRoutingStore((state) => state.held[permission.id] ?? null);
-  // v2 names the requested capability `action` (`shell`, `edit`, `webfetch`, ...).
-  // A `write` asks for the `edit` action, so both land on the edit branch.
+  const held = safetyHoldOf(permission.message);
   const toolName = permission.action || 'unknown';
   const tool = toolName.toLowerCase();
-  const isBashTool = tool === 'shell' || tool === 'bash' || tool === 'shell_command';
+  const isBashTool = isShellAction(toolName);
+  const sourceCommand = useSourceShellCommand(permission);
 
   const metadata = permission.metadata ?? {};
   const getMeta = (key: string, fallback: string = ''): string => {
@@ -89,8 +108,6 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
     return Boolean(val);
   };
   const displayToolName = getToolDisplayName(toolName);
-  // A v2 shell request carries no metadata: the commands it wants to run are
-  // the requested resources.
   const bashCommand = isBashTool
     ? getMeta('command') || getMeta('cmd') || getMeta('script') || (permission.resources ?? []).join('\n')
     : '';
@@ -104,7 +121,6 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
   );
   const hasFilePreviews = (displayToolName === 'edit' || displayToolName === 'write')
     && permissionFilePreviewsSchema.parse(permission.metadata?.files).length > 0;
-  // Shell commands and file diffs already name their subject below.
   const targets: PermissionTarget[] = isBashTool
     ? visiblePatterns.map((value) => ({ value, isPath: false }))
     : hasFilePreviews ? [] : summary.targets;
@@ -133,7 +149,7 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
       return (
         <>
           {description && (
-            <div className="typography-meta text-muted-foreground mb-2">{description}</div>
+            <div dir="auto" className="typography-meta text-muted-foreground mb-2">{description}</div>
           )}
           {workingDir && (
             <div className="typography-meta text-muted-foreground mb-2">
@@ -148,7 +164,7 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
           {}
           {bashCommand && (
             <div>
-              <WorkerHighlightedCode
+              <HighlightedCode
                 language="bash"
                 code={bashCommand}
                 style={PERMISSION_BASH_CUSTOM_STYLE}
@@ -162,7 +178,6 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
     }
 
     if (tool === 'edit' || tool === 'patch' || tool === 'multiedit' || tool === 'str_replace' || tool === 'str_replace_based_edit_tool') {
-      // v2 previews the change as `metadata.files: FileDiff.Info[]`.
       const previews = toolFileDiffs(metadata);
       const filePath = previews[0]?.file || getMeta('path') || getMeta('file_path') || getMeta('filename') || getMeta('filePath') || getMeta('filepath');
       const changes = previews[0]?.patch || getMeta('changes') || getMeta('diff');
@@ -226,7 +241,7 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
             <div className="mb-2">
               <div className="typography-meta text-muted-foreground mb-1">{t('chat.permissionCard.headers')}</div>
               <ScrollableOverlay outerClassName="max-h-24" className="p-0">
-                <WorkerHighlightedCode
+                <HighlightedCode
                   language="json"
                   code={JSON.stringify(headers, null, 2)}
                   style={PERMISSION_JSON_CUSTOM_STYLE}
@@ -239,7 +254,7 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
             <div className="mb-2">
               <div className="typography-meta text-muted-foreground mb-1">{t('chat.permissionCard.body')}</div>
               <ScrollableOverlay outerClassName="max-h-32" className="p-0">
-                <WorkerHighlightedCode
+                <HighlightedCode
                   language={typeof body === 'object' ? 'json' : 'text'}
                   code={typeof body === 'object' ? JSON.stringify(body, null, 2) : String(body)}
                   style={PERMISSION_JSON_CUSTOM_STYLE}
@@ -265,13 +280,24 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
     return (
       <>
         {description && (
-          <div className="typography-meta text-muted-foreground mb-2">{description}</div>
+          <div dir="auto" className="typography-meta text-muted-foreground mb-2">{description}</div>
+        )}
+        {!genericContent && sourceCommand && (
+          <div className="mb-2">
+            <HighlightedCode
+              language="bash"
+              code={sourceCommand}
+              style={PERMISSION_BASH_CUSTOM_STYLE}
+              codeStyle={PERMISSION_BASH_CODE_TAG_PROPS.style}
+              wrap
+            />
+          </div>
         )}
         {genericContent && (
           <div className="mb-2">
             <div className="typography-meta text-muted-foreground mb-1">{t('chat.permissionCard.action')}</div>
             <ScrollableOverlay outerClassName="max-h-32" className="p-0">
-              <pre className="typography-meta font-mono px-2 py-1 bg-muted/30 rounded whitespace-pre-wrap break-all">
+              <pre dir="ltr" className="typography-meta font-mono px-2 py-1 bg-muted/30 rounded whitespace-pre-wrap break-all">
                 {String(genericContent)}
               </pre>
             </ScrollableOverlay>
@@ -285,7 +311,7 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
               {t('chat.permissionCard.showDetails')}
             </summary>
             <ScrollableOverlay outerClassName="mt-1 max-h-32" className="p-0">
-              <pre className="typography-meta font-mono px-2 py-1 bg-muted/30 rounded whitespace-pre-wrap break-all">
+              <pre dir="ltr" className="typography-meta font-mono px-2 py-1 bg-muted/30 rounded whitespace-pre-wrap break-all">
                 {JSON.stringify(metadata, null, 2)}
               </pre>
             </ScrollableOverlay>
@@ -308,9 +334,8 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
       ) : null}
 
       <div className="px-2 py-2">
-        {/* v2 lets the agent explain in its own words why it needs this. */}
-        {permission.message ? (
-          <div className="typography-meta text-foreground/80 mb-2 whitespace-pre-wrap break-words">
+        {permission.message && !held ? (
+          <div dir="auto" className="typography-meta text-foreground/80 mb-2 whitespace-pre-wrap break-words">
             {permission.message}
           </div>
         ) : null}
@@ -326,7 +351,9 @@ export const PermissionRequestContent: React.FC<{ permission: PermissionRequest 
             <ul className="mt-1 space-y-0.5">
               {targets.map((target, index) => (
                 <li key={`${index}:${target.value}`} className="typography-meta font-mono break-all">
-                  {target.file ? (
+                  {target.labelKey ? (
+                    <span className="font-sans text-foreground">{t(target.labelKey)}</span>
+                  ) : target.file ? (
                     <>
                       <span className="text-muted-foreground">{showTarget(target)}/</span>
                       <span className="text-foreground">{target.file}</span>
@@ -359,7 +386,6 @@ const useAlwaysLabel = (permission: PermissionRequest): { label: string; full: s
   };
 };
 
-/** Allow once / always / deny. The dock uses the shared buttons; the inline card keeps its status-coloured row. */
 export const PermissionActions: React.FC<{
   permission: PermissionRequest;
   isResponding: boolean;
@@ -370,6 +396,11 @@ export const PermissionActions: React.FC<{
   const always = useAlwaysLabel(permission);
   const hasSave = always.full !== undefined;
   const canSave = canSavePermission(permission.save);
+  const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
+  const shortcutHint = (actionId: ShortcutActionId) => {
+    const shortcut = formatShortcutForDisplay(getEffectiveShortcutCombo(actionId, shortcutOverrides), '');
+    return shortcut ? <kbd className="ms-1 hidden sm:inline typography-micro opacity-60">{shortcut}</kbd> : null;
+  };
 
   if (variant === 'dock') {
     return (
@@ -377,20 +408,20 @@ export const PermissionActions: React.FC<{
         <Button variant="ghost" size="xs" disabled={isResponding} onClick={() => onRespond('reject')} className="text-[var(--status-error)]">
           <Icon name="close" className="size-3.5" />
           {t('chat.permissionCard.deny')}
-          <kbd className="ms-1 hidden sm:inline typography-micro opacity-60">{formatShortcutForDisplay('alt+backspace')}</kbd>
+          {shortcutHint('permission_deny')}
         </Button>
         <div className="min-w-0 flex-1" />
         {canSave ? (
           <Button variant="outline" size="xs" disabled={isResponding} onClick={() => onRespond('always')} title={always.full}>
             <Icon name="time" className="size-3.5" />
             <span className="max-w-[180px] truncate">{always.label}</span>
-            {!hasSave ? <kbd className="ms-1 hidden sm:inline typography-micro opacity-60">{formatShortcutForDisplay('alt+shift+enter')}</kbd> : null}
+            {!hasSave ? shortcutHint('permission_allow_always') : null}
           </Button>
         ) : null}
         <Button size="xs" disabled={isResponding} onClick={() => onRespond('once')}>
           {isResponding ? <Icon name="loader-4" className="size-3.5 animate-spin" /> : <Icon name="check" className="size-3.5" />}
           {t('chat.permissionCard.allowOnce')}
-          <kbd className="ms-1 hidden sm:inline typography-micro opacity-60">{formatShortcutForDisplay('alt+enter')}</kbd>
+          {shortcutHint('permission_allow_once')}
         </Button>
       </div>
     );
@@ -410,7 +441,7 @@ export const PermissionActions: React.FC<{
       >
         <Icon name="check" className="h-3.5 w-3.5 sm:h-3 sm:w-3 flex-shrink-0" />
         {t('chat.permissionCard.allowOnce')}
-        <kbd className="ms-1 hidden sm:inline typography-micro opacity-60">{formatShortcutForDisplay('alt+enter')}</kbd>
+        {shortcutHint('permission_allow_once')}
       </button>
 
       {canSave ? (
@@ -422,7 +453,7 @@ export const PermissionActions: React.FC<{
         >
           <Icon name="time" className="h-3.5 w-3.5 sm:h-3 sm:w-3 flex-shrink-0" />
           <span className="truncate max-w-[180px]">{always.label}</span>
-          {!hasSave ? <kbd className="ms-1 hidden sm:inline typography-micro opacity-60">{formatShortcutForDisplay('alt+shift+enter')}</kbd> : null}
+          {!hasSave ? shortcutHint('permission_allow_always') : null}
         </button>
       ) : null}
 
@@ -433,7 +464,7 @@ export const PermissionActions: React.FC<{
       >
         <Icon name="close" className="h-3.5 w-3.5 sm:h-3 sm:w-3 flex-shrink-0" />
         {t('chat.permissionCard.deny')}
-        <kbd className="ms-1 hidden sm:inline typography-micro opacity-60">{formatShortcutForDisplay('alt+backspace')}</kbd>
+        {shortcutHint('permission_deny')}
       </button>
 
       {isResponding && (
@@ -445,11 +476,10 @@ export const PermissionActions: React.FC<{
   );
 };
 
-/** The inline card the BTW sheet shows for its child session's requests. */
 export const PermissionCard: React.FC<PermissionCardProps> = ({ permission, onResponse }) => {
   const { t } = useI18n();
   const { isResponding, hasResponded, respond } = usePermissionResponse(permission, onResponse);
-  const isFromSubagent = usePermissionFromSubagent(permission);
+  const isFromSubagent = useIsRequestFromSubagent(permission.sessionID);
   const tool = getPermissionToolPresentation(permission);
 
   if (hasResponded) {
@@ -475,7 +505,7 @@ export const PermissionCard: React.FC<PermissionCardProps> = ({ permission, onRe
               </div>
               <div className="flex items-center gap-1.5">
                 {tool.icon}
-                <span className="typography-meta text-muted-foreground font-medium">{tool.name}</span>
+                <span dir="auto" className="typography-meta text-muted-foreground font-medium">{tool.name}</span>
               </div>
             </div>
           </div>

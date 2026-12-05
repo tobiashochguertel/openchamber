@@ -8,16 +8,18 @@ import {
 const context = { repositoryId: 'repo-1', bindingRevision: 2, primaryRemote: 'origin', directory: '/repo' };
 const providerTarget = { project: 'platform/app', number: 42 };
 
-function setup(routes = {}, { local = { sha: PS3, changeId: fixtures.changeId }, upstream = 'master' } = {}) {
+function setup(routes = {}, { local = { sha: PS3, changeId: fixtures.changeId }, upstream = 'master', reviewThreads } = {}) {
   const gerrit = fakeGerrit(changeRoutes(routes));
   const client = createGerritClient({ origin: ORIGIN, login: 'alice', password: 'pw', fetch: gerrit.fetch, delay: async () => {} });
-  const service = createGerritResourceService({
+  const options = {
     origin: ORIGIN,
     client,
     resolveProjects: resolvePlatformApp,
     readLocalRevision: async () => local,
     readUpstreamBranch: async () => upstream,
-  });
+  };
+  if (reviewThreads) options.reviewThreads = reviewThreads;
+  const service = createGerritResourceService(options);
   return { ...gerrit, service };
 }
 
@@ -108,6 +110,17 @@ describe('Gerrit change list', () => {
   });
 });
 
+describe('Gerrit change list hashtags', () => {
+  it('narrows by every chosen label as a hashtag, quoting what the query syntax would read', async () => {
+    const { service, calls } = setup({ 'GET /changes/': () => [] });
+
+    await service.listChangeRequests('/repo', { page: 1, state: 'open', labels: ['ui', 'needs "review"'], remote: 'origin' });
+
+    const query = calls.find((call) => call.url.pathname === '/a/changes/').url.searchParams.get('q');
+    expect(query).toBe('project:platform/app status:open hashtag:"ui" hashtag:"needs \\"review\\""');
+  });
+});
+
 describe('Gerrit change context', () => {
   it('reads votes, requirements, patchsets, messages, inline comments, files and the diff', async () => {
     const { service, calls } = setup();
@@ -120,6 +133,7 @@ describe('Gerrit change context', () => {
     expect(result.changeRequest).toMatchObject({ number: 42, revisionNumber: 3, labels: [{ name: 'ui' }] });
     expect(result.voteLabels.map((label) => [label.name, label.status])).toEqual([['Code-Review', 'recommended'], ['Verified', 'approved']]);
     expect(result.submitRequirements).toEqual([{ name: 'Code-Review', status: 'unsatisfied' }]);
+    expect(result.reviewerStates.map(({ user, state }) => [user.username, state])).toEqual([['carol', 'pending'], ['bob', 'commented']]);
     expect(result.revisions.map((revision) => revision.number)).toEqual([1, 2, 3]);
     expect(result.issueComments.map((comment) => comment.revision)).toEqual([1, 2, 3, 3, 3]);
     expect(result.reviewComments).toEqual([expect.objectContaining({ path: 'src/login.js', line: 2, revision: 3, body: 'Nit: name this field.' })]);
@@ -135,6 +149,15 @@ describe('Gerrit change context', () => {
     expect(result).not.toHaveProperty('verdicts');
   });
 
+  it('carries reviewer states without the timeline', async () => {
+    const { service } = setup();
+
+    const result = await service.changeRequestContext('/repo', 42, { remote: 'origin' });
+
+    expect(result).not.toHaveProperty('commits');
+    expect(result.reviewerStates.map(({ user, state }) => [user.username, state])).toEqual([['carol', 'pending'], ['bob', 'commented']]);
+  });
+
   it('reads the files of an older patchset when one is named, and refuses one the change does not have', async () => {
     const { service, calls } = setup({
       [`GET ${CHANGE}/revisions/${PS2}/files/`]: { 'src/login.js': { lines_inserted: 1 } },
@@ -148,6 +171,16 @@ describe('Gerrit change context', () => {
     expect(result.changeRequest.headSha).toBe(PS3);
 
     await expect(service.changeRequestContext('/repo', 42, { remote: 'origin', revision: 'd'.repeat(40) })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('reads a change a link named in another project', async () => {
+    const { service } = setup({
+      'GET /changes/other%2Fapp~7': { ...fixtures.change, _number: 7, project: 'other/app' },
+      'GET /changes/other%2Fapp~7/comments': {},
+      'GET /changes/other%2Fapp~7/revisions/current/related': { changes: [] },
+    });
+    const { changeRequest } = await service.changeRequestContext('/repo', 7, { project: { owner: 'other', name: 'app' }, remote: 'origin', linked: true });
+    expect(changeRequest).toMatchObject({ number: 7 });
   });
 
   it('refuses a selector outside the bound project and a change of another project', async () => {
@@ -244,10 +277,52 @@ describe('Gerrit mutations', () => {
     await expect(service.resolveChangeRequestMutation(context, { ...expected, headSha: PS2 })).rejects.toMatchObject({ code: 'SOURCE_CONTROL_MUTATION_TARGET_MISMATCH' });
   });
 
+  describe('review drafts', () => {
+    const draft = { id: 'd1', patch_set: 3, line: 7, message: 'Mine' };
+    const drafts = { [`GET ${CHANGE}/drafts`]: { 'src/a.ts': [draft] } };
+
+    it('writes a draft on the patchset that was read, on the parent for the old side', async () => {
+      const { service, calls } = setup({ [`PUT ${CHANGE}/revisions/${PS3}/drafts`]: { id: 'd2' } });
+
+      await service.addReviewComment({
+        providerTarget, position: { path: 'src/a.ts', side: 'old', startLine: 5, line: 7 }, body: 'Here', expectedTarget: { headSha: PS3 },
+      });
+
+      expect(calls.at(-1).body).toEqual({
+        path: 'src/a.ts', message: 'Here', side: 'PARENT', line: 7,
+        range: { start_line: 5, start_character: 0, end_line: 8, end_character: 0 },
+      });
+    });
+
+    it('changes only a draft of the viewer, and discards each one', async () => {
+      const { service, calls } = setup({
+        ...drafts,
+        [`PUT ${CHANGE}/revisions/3/drafts/d1`]: { id: 'd1' },
+        [`DELETE ${CHANGE}/revisions/3/drafts/d1`]: {},
+      });
+
+      await service.updateReviewComment({ providerTarget, commentId: 'd1', body: 'New' });
+      await service.discardReview({ providerTarget });
+      await expect(service.deleteReviewComment({ providerTarget, commentId: 'other' })).rejects.toMatchObject({ code: 'SOURCE_CONTROL_MUTATION_TARGET_INVALID' });
+
+      expect(calls.filter((call) => call.method === 'PUT').map((call) => call.body)).toEqual([{ message: 'New' }]);
+      expect(calls.filter((call) => call.method === 'DELETE')).toHaveLength(1);
+    });
+
+    it('sends a review of drafts alone, and refuses one with nothing in it', async () => {
+      const withDrafts = setup({ ...drafts, [`POST ${CHANGE}/revisions/${PS3}/review`]: fixtures.reviewResult });
+      await withDrafts.service.vote({ providerTarget, votes: {}, expectedTarget: { headSha: PS3 } });
+      expect(withDrafts.calls.at(-1).body).toEqual({ labels: {}, drafts: 'PUBLISH_ALL_REVISIONS' });
+
+      const empty = setup({ [`GET ${CHANGE}/drafts`]: {} });
+      await expect(empty.service.vote({ providerTarget, votes: {}, expectedTarget: { headSha: PS3 } })).rejects.toMatchObject({ status: 422 });
+    });
+  });
+
   it('posts votes to the patchset that was read, and refuses once a newer one is current', async () => {
     const { service, calls } = setup({ [`POST ${CHANGE}/revisions/${PS3}/review`]: fixtures.reviewResult });
     await expect(service.vote({ providerTarget, votes: { 'Code-Review': 2 }, body: 'LGTM', expectedTarget: { headSha: PS3 } })).resolves.toEqual({ commented: true });
-    expect(calls.at(-1).body).toEqual({ labels: { 'Code-Review': 2 }, message: 'LGTM' });
+    expect(calls.at(-1).body).toEqual({ labels: { 'Code-Review': 2 }, drafts: 'PUBLISH_ALL_REVISIONS', message: 'LGTM' });
 
     await expect(service.vote({ providerTarget, votes: { 'Code-Review': 2 }, expectedTarget: { headSha: PS2 } })).rejects.toMatchObject({ code: 'SOURCE_CONTROL_MUTATION_TARGET_MISMATCH' });
     expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
@@ -301,6 +376,26 @@ describe('Gerrit mutations', () => {
     await expect(service.reconcileStateMutation(providerTarget, 'open')).resolves.toMatchObject({ state: 'failed' });
   });
 
+  it('marks a change work-in-progress, and reconciles it by the flag', async () => {
+    let workInProgress = false;
+    const { service, calls } = setup({
+      [`GET ${CHANGE}`]: () => ({ ...fixtures.change, work_in_progress: workInProgress }),
+      [`POST ${CHANGE}/wip`]: () => {
+        workInProgress = true;
+        return new Response('', { status: 200 });
+      },
+    });
+
+    await expect(service.draft({ providerTarget })).resolves.toEqual({ draft: true });
+    expect(calls.some((call) => call.method === 'POST' && call.url.pathname.endsWith('/wip'))).toBe(true);
+    await expect(service.reconcileChangeRequestMutation(providerTarget, 'change-request-draft'))
+      .resolves.toEqual({ state: 'succeeded', result: { draft: true } });
+
+    workInProgress = false;
+    await expect(service.reconcileChangeRequestMutation(providerTarget, 'change-request-draft'))
+      .resolves.toMatchObject({ state: 'failed' });
+  });
+
   it('reconciles submit by MERGED and ready by the work-in-progress flag', async () => {
     let raw = { ...fixtures.change, status: 'MERGED' };
     const { service } = setup({ [`GET ${CHANGE}`]: () => raw });
@@ -311,4 +406,90 @@ describe('Gerrit mutations', () => {
     raw = { ...fixtures.change };
     await expect(service.reconcileChangeRequestMutation(providerTarget, 'change-request-ready')).resolves.toMatchObject({ state: 'succeeded' });
   });
+});
+
+
+describe('Gerrit review threads', () => {
+  const threadId = 'edb7a6ec_543b4ed7';
+  const permissions = { start: false, reply: true, resolve: false };
+
+  it('reads threads with the reply permission and without resolve, which Gerrit cannot change', async () => {
+    const { service } = setup({ [`GET ${CHANGE}/drafts`]: {} }, { reviewThreads: permissions });
+    const state = await service.reviewState('/repo', 42, null, 'origin');
+    expect(state.threads).toEqual([
+      expect.objectContaining({ id: threadId, path: 'src/login.js', line: 2, resolved: true, canReply: true, canResolve: false }),
+    ]);
+    expect(state.threads[0]).not.toHaveProperty('outdated');
+  });
+
+  it('keeps a thread from an older patchset and marks it outdated', async () => {
+    const older = { ...fixtures.comments['src/login.js'][0], patch_set: 2 };
+    const { service } = setup({
+      [`GET ${CHANGE}/drafts`]: {},
+      [`GET ${CHANGE}/comments`]: { 'src/login.js': [older] },
+    }, { reviewThreads: permissions });
+    const state = await service.reviewState('/repo', 42, null, 'origin');
+    expect(state.threads).toHaveLength(1);
+    // An outdated root has no line on the current patchset and cannot be replied to there.
+    expect(state.threads[0]).toMatchObject({ id: threadId, outdated: true, line: null, startLine: null, canReply: false });
+  });
+
+  it('leaves the board read-only: the context carries inline comments without a thread', async () => {
+    const { service } = setup({}, { reviewThreads: permissions });
+    const context = await service.changeRequestContext('/repo', 42, { remote: 'origin', includeTimeline: true });
+    expect(context.reviewComments.length).toBeGreaterThan(0);
+    for (const comment of context.reviewComments) expect(comment).not.toHaveProperty('thread');
+  });
+
+  it('refuses a reply to a thread from an older patchset and posts nothing', async () => {
+    const older = { ...fixtures.comments['src/login.js'][0], patch_set: 2 };
+    const { service, calls } = setup({
+      [`GET ${CHANGE}/drafts`]: {},
+      [`GET ${CHANGE}/comments`]: { 'src/login.js': [older] },
+      [`POST ${CHANGE}/revisions/${PS3}/review`]: fixtures.reviewResult,
+    }, { reviewThreads: permissions });
+
+    await expect(service.replyToThread({ providerTarget, threadId, body: 'Agreed', expectedTarget: { headSha: PS3 } }))
+      .rejects.toMatchObject({ code: 'SOURCE_CONTROL_MUTATION_TARGET_INVALID', status: 409 });
+    expect(calls.some((call) => call.method === 'POST')).toBe(false);
+  });
+
+  it('replies on the root comment file and line with in_reply_to, posted to the checked patchset', async () => {
+    const { service, calls } = setup({
+      [`GET ${CHANGE}/drafts`]: {},
+      [`POST ${CHANGE}/revisions/${PS3}/review`]: fixtures.reviewResult,
+    }, { reviewThreads: permissions });
+
+    await service.replyToThread({ providerTarget, threadId, body: 'Agreed', expectedTarget: { headSha: PS3 } });
+
+    // Never `revisions/current`: Gerrit resolves that again on arrival, so a newer upload would get the old line.
+    expect(calls.at(-1).method).toBe('POST');
+    expect(calls.at(-1).url.pathname.endsWith(`${CHANGE}/revisions/${PS3}/review`)).toBe(true);
+    expect(calls.at(-1).body).toEqual({
+      comments: { 'src/login.js': [{ message: 'Agreed', in_reply_to: threadId, unresolved: false, line: 2 }] },
+    });
+    await expect(service.replyToThread({ providerTarget, threadId: 'missing', body: 'x', expectedTarget: { headSha: PS3 } }))
+      .rejects.toMatchObject({ code: 'SOURCE_CONTROL_MUTATION_TARGET_INVALID' });
+  });
+
+  it('keeps the thread state of its newest comment, not the root it replies to', async () => {
+    const [root] = fixtures.comments['src/login.js'];
+    const opened = { ...root, unresolved: true };
+    const resolvedLater = { ...root, id: 'reply_1', in_reply_to: threadId, unresolved: false, updated: '2026-10-23 09:00:00.000000000', message: 'Done' };
+    const reopenedLater = { ...resolvedLater, id: 'reply_2', in_reply_to: 'reply_1', unresolved: true, updated: '2026-10-24 09:00:00.000000000' };
+    const post = (comments) => setup({
+      [`GET ${CHANGE}/drafts`]: {},
+      [`GET ${CHANGE}/comments`]: { 'src/login.js': comments },
+      [`POST ${CHANGE}/revisions/${PS3}/review`]: fixtures.reviewResult,
+    }, { reviewThreads: permissions });
+
+    const resolved = post([opened, resolvedLater]);
+    await resolved.service.replyToThread({ providerTarget, threadId, body: 'Thanks', expectedTarget: { headSha: PS3 } });
+    expect(resolved.calls.at(-1).body.comments['src/login.js'][0]).toMatchObject({ in_reply_to: threadId, unresolved: false });
+
+    const reopened = post([{ ...root, unresolved: false }, resolvedLater, reopenedLater]);
+    await reopened.service.replyToThread({ providerTarget, threadId, body: 'Thanks', expectedTarget: { headSha: PS3 } });
+    expect(reopened.calls.at(-1).body.comments['src/login.js'][0]).toMatchObject({ in_reply_to: threadId, unresolved: true });
+  });
+
 });

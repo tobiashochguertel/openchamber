@@ -151,6 +151,24 @@ test('loads an older quote source before scrolling to it', async () => {
         expect([...highlights.get('oc-chat-quote') ?? []].map((range) => range.toString())).toEqual(['ready text']);
         highlights.clear();
 
+        // An expanded page row mounts without a message element, then its
+        // renderer replaces the raw program after loading.
+        scrollNode.innerHTML = '';
+        await act(async () => {
+            revealHandler?.('page-source', { text: 'rendered text', prefix: '', suffix: '', start: 0, page: { partId: 'page', kind: 'ui' } });
+        });
+        const pageRow = document.createElement('div');
+        pageRow.innerHTML = '<div data-ui-render-message="page-source" data-ui-render-part="page"><pre data-chat-quote-pending>raw program</pre></div>';
+        scrollNode.append(pageRow);
+        await act(async () => { await new Promise<void>((resolve) => dom.setTimeout(resolve, 0)); });
+        await frame();
+        expect(highlights.size).toBe(0);
+        scrollNode.querySelector('[data-ui-render-part="page"]')!.innerHTML = '<p>rendered text</p>';
+        await act(async () => { await new Promise<void>((resolve) => dom.setTimeout(resolve, 0)); });
+        await frame();
+        expect([...highlights.get('oc-chat-quote') ?? []].map((range) => range.toString())).toEqual(['rendered text']);
+        highlights.clear();
+
         // A mounted, finished source cannot resolve an ambiguous or changed quote.
         for (const text of ['same and same', 'changed text']) {
             scrollNode.innerHTML = `<div data-message-id="unresolved"><div data-chat-quote-root>${text}</div></div>`;

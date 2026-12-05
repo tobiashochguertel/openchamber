@@ -1,9 +1,9 @@
 import React from 'react';
 
+import { Spinner } from '@/components/ui/spinner';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
-/** Where an autocomplete item comes from; `opencode` and `openchamber` are the apps' own items. */
 export type AutocompleteScope = 'user' | 'project' | 'opencode' | 'openchamber';
 
 const SCOPE_TONE = {
@@ -19,14 +19,19 @@ const SCOPE_LABEL = {
   openchamber: 'chat.autocomplete.scope.openchamber',
 } as const;
 
-/**
- * The rest of an autocomplete row after its name: the description, muted on
- * one line and cut where it runs out of room, then the item's scope at the
- * end edge. Nothing pops up: the row says what it is at a glance.
- */
+export function AutocompleteLoadingRow() {
+  const { t } = useI18n();
+  return (
+    <div className="flex items-center px-2 py-1.5 typography-ui-label text-muted-foreground">
+      <span className="flex h-[1lh] items-center">
+        <Spinner className="size-3.5" aria-label={t('common.loading')} />
+      </span>
+    </div>
+  );
+}
+
 export function AutocompleteRowDetail({ scope, extension, description }: {
   scope?: AutocompleteScope | null;
-  /** An extension's item names the extension in place of a scope. */
   extension?: string;
   description?: string | null;
 }) {

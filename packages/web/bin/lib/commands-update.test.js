@@ -1,4 +1,5 @@
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import { describe, expect, it, vi } from 'vitest';
@@ -49,16 +50,40 @@ describe('update command', () => {
   });
 
   describe('with the startup service running', () => {
-    const serviceInstance = { pid: 4242, port: 3000, pidFilePath: '/fake/pid', instanceFilePath: '/fake/instance' };
+    const serviceInstance = {
+      pid: 4242,
+      port: 3000,
+      pidFilePath: '/fake/pid',
+      instanceFilePath: '/fake/instance',
+      launchMode: 'foreground',
+    };
 
-    async function runUpdate({ serviceVersionReached }) {
+    async function runUpdate({
+      serviceVersionReached,
+      instances = [serviceInstance],
+      serviceInstance: found = serviceInstance,
+      findInstance = (running) => (running.includes(found) ? found : null),
+      restart = () => {},
+      installResult = { success: true, exitCode: 0 },
+      serveCommand: providedServeCommand,
+    }) {
       const calls = [];
-      const serveCommand = vi.fn();
+      const servedNodeBinaries = [];
+      const serveCommand = providedServeCommand ?? vi.fn(async () => {
+        servedNodeBinaries.push(process.env.OPENCHAMBER_NODE_BINARY);
+        return 1;
+      });
       const updateCommand = createUpdateCommand({
         packageManagerPath: '/fake/package-manager.js',
         serveCommand,
-        discoverInstances: vi.fn(async () => [serviceInstance]),
-        startupService: { getPid: () => 4242, restart: () => calls.push('restart') },
+        discoverInstances: vi.fn(async () => instances),
+        startupService: {
+          findInstance,
+          restart: async (instance) => {
+            calls.push(`restart ${instance.pid}`);
+            await restart();
+          },
+        },
         waitForVersion: vi.fn(async (_instance, version) => {
           calls.push(`wait ${version}`);
           return serviceVersionReached;
@@ -68,7 +93,7 @@ describe('update command', () => {
           detectPackageManager: vi.fn(() => 'pnpm'),
           executeUpdate: vi.fn(() => {
             calls.push('install');
-            return { success: true, exitCode: 0 };
+            return installResult;
           }),
           getCurrentVersion: vi.fn(() => '1.0.0'),
         })),
@@ -78,18 +103,18 @@ describe('update command', () => {
         process.stdout.write = vi.fn(() => true);
         try {
           const error = await updateCommand({ json: true }).then(() => null, (failure) => failure);
-          return { calls, serveCommand, error };
+          return { calls, serveCommand, error, servedNodeBinaries };
         } finally {
           process.stdout.write = originalWrite;
         }
       });
     }
 
-    it('lets systemd restart it once the install is done', async () => {
+    it('lets the service manager restart it once the install is done', async () => {
       const { calls, serveCommand, error } = await runUpdate({ serviceVersionReached: true });
 
       expect(error).toBeNull();
-      expect(calls).toEqual(['install', 'restart', 'wait 9.9.9']);
+      expect(calls).toEqual(['install', 'restart 4242', 'wait 9.9.9']);
       expect(serveCommand).not.toHaveBeenCalled();
     });
 
@@ -97,6 +122,156 @@ describe('update command', () => {
       const { error } = await runUpdate({ serviceVersionReached: false });
 
       expect(error?.message).toMatch(/not running 9\.9\.9.*openchamber startup enable/);
+    });
+
+    it('fails when the service restart fails', async () => {
+      const { calls, error } = await runUpdate({
+        serviceVersionReached: true,
+        restart: () => {
+          throw new Error('The startup server did not exit');
+        },
+      });
+
+      expect(error?.message).toMatch(/did not exit/);
+      expect(calls).toEqual(['install', 'restart 4242']);
+    });
+
+    it('stops before touching anything when it cannot tell which server is the service', async () => {
+      // Stopping an instance starts with a shutdown request to its port.
+      const shutdownRequest = vi.fn((_request, response) => response.end());
+      const server = http.createServer(shutdownRequest);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const manual = { ...serviceInstance, pid: 999999, port: server.address().port, host: '127.0.0.1' };
+      try {
+        const { calls, serveCommand, error } = await runUpdate({
+          serviceVersionReached: true,
+          instances: [serviceInstance, manual],
+          findInstance: () => {
+            throw new Error('Could not tell which running server belongs to the startup task');
+          },
+        });
+
+        expect(error?.message).toMatch(/Could not tell/);
+        expect(calls).toEqual([]);
+        expect(shutdownRequest).not.toHaveBeenCalled();
+        expect(serveCommand).not.toHaveBeenCalled();
+      } finally {
+        server.close();
+      }
+    });
+
+    it('restarts the service and a manual foreground server each their own way', async () => {
+      // The Windows case: the running task and a manual server share the
+      // foreground launch mode. Only the manual one is stopped and served.
+      const manual = { ...serviceInstance, pid: 999999, port: 1 };
+      const { calls, serveCommand, error } = await runUpdate({
+        serviceVersionReached: true,
+        instances: [manual, serviceInstance],
+      });
+
+      expect(error).toBeNull();
+      expect(calls).toEqual(['install', 'restart 4242', 'wait 9.9.9']);
+      expect(serveCommand).toHaveBeenCalledTimes(1);
+      expect(serveCommand.mock.calls[0][0]).toMatchObject({ port: 1 });
+    });
+
+    it('starts a daemon instance again itself', async () => {
+      // Nothing outside the CLI restarts a daemon, so the update still brings
+      // it back after the install. Port 1 and a pid past any real range keep
+      // the shutdown attempt from touching this machine.
+      const daemon = {
+        pid: 999999,
+        port: 1,
+        pidFilePath: '/fake/pid',
+        instanceFilePath: '/fake/instance',
+        launchMode: 'daemon',
+      };
+      const { calls, serveCommand, error } = await runUpdate({
+        serviceVersionReached: true,
+        instances: [daemon],
+        serviceInstance: null,
+      });
+
+      expect(error).toBeNull();
+      expect(calls).toEqual(['install']);
+      expect(serveCommand).toHaveBeenCalledTimes(1);
+      expect(serveCommand.mock.calls[0][0]).toMatchObject({ port: 1, explicitPort: true });
+    });
+
+    it('starts a daemon instance again with the launch settings it was started with', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-update-instance-'));
+      const instanceFilePath = path.join(dir, 'openchamber-1.json');
+      fs.writeFileSync(instanceFilePath, JSON.stringify({ port: 1, launchMode: 'daemon', apiOnly: true, launchEnv: { OPENCHAMBER_NODE_BINARY: '/opt/node22/bin/node' } }));
+      try {
+        const previous = process.env.OPENCHAMBER_NODE_BINARY;
+        process.env.OPENCHAMBER_NODE_BINARY = '/from/the/updating/shell';
+        const { serveCommand, error, servedNodeBinaries } = await runUpdate({
+          serviceVersionReached: true,
+          instances: [{ pid: 999999, port: 1, pidFilePath: '/fake/pid', instanceFilePath, launchMode: 'daemon' }],
+          serviceInstance: null,
+        });
+        expect(error).toBeNull();
+        expect(serveCommand.mock.calls[0][0]).toMatchObject({ port: 1, apiOnly: true });
+        expect(servedNodeBinaries).toEqual(['/opt/node22/bin/node']);
+        expect(process.env.OPENCHAMBER_NODE_BINARY).toBe('/from/the/updating/shell');
+        if (previous === undefined) delete process.env.OPENCHAMBER_NODE_BINARY;
+        else process.env.OPENCHAMBER_NODE_BINARY = previous;
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('brings the stopped instances back on the installed version when the install fails', async () => {
+      const daemon = {
+        pid: 999999,
+        port: 1,
+        pidFilePath: '/fake/pid',
+        instanceFilePath: '/fake/instance',
+        launchMode: 'daemon',
+      };
+      const { calls, serveCommand, error } = await runUpdate({
+        serviceVersionReached: true,
+        instances: [daemon, serviceInstance],
+        installResult: { success: false, exitCode: 1, error: 'Package manager exited with code 1' },
+      });
+
+      expect(error?.message).toBe('Package manager exited with code 1. OpenChamber 1.0.0 is still running.');
+      expect(serveCommand).toHaveBeenCalledTimes(1);
+      expect(serveCommand.mock.calls[0][0]).toMatchObject({ port: 1, explicitPort: true });
+      // The service was never stopped, so it is not restarted either.
+      expect(calls).toEqual(['install']);
+    });
+
+    it('keeps the install failure in the message when an instance does not start again', async () => {
+      const daemon = (port) => ({ pid: 999999, port, pidFilePath: '/fake/pid', instanceFilePath: '/fake/instance', launchMode: 'daemon' });
+      const serveCommand = vi.fn(async ({ port }) => {
+        if (port === 1) throw new Error('Port 1 is already in use');
+      });
+      const { error } = await runUpdate({
+        serviceVersionReached: true,
+        instances: [daemon(1), daemon(2)],
+        serviceInstance: null,
+        serveCommand,
+        installResult: { success: false, exitCode: 1, error: 'Package manager exited with code 1' },
+      });
+
+      expect(error?.message).toBe('Package manager exited with code 1. OpenChamber 1.0.0 is still installed, but did not start again on port 1. Run openchamber serve to start it.');
+      expect(serveCommand).toHaveBeenCalledTimes(2);
+    });
+
+    it('starts a foreground instance itself when no service owns it', async () => {
+      // A manual `serve --foreground` has no manager behind it; treating it as
+      // the service would stop it and never bring it back.
+      const manual = { ...serviceInstance, pid: 999999, port: 1 };
+      const { calls, serveCommand, error } = await runUpdate({
+        serviceVersionReached: true,
+        instances: [manual],
+        serviceInstance: null,
+      });
+
+      expect(error).toBeNull();
+      expect(calls).toEqual(['install']);
+      expect(serveCommand).toHaveBeenCalledTimes(1);
     });
   });
 

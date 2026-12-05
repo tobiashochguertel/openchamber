@@ -17,6 +17,7 @@ import {
 } from '@/components/sections/shared/SettingsSection';
 import { SnippetAliasesField } from './SnippetAliasesField';
 import type { Snippet } from '@/types/snippet';
+import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 
 interface SnippetForm {
   name: string;
@@ -34,8 +35,6 @@ const sameForm = (a: SnippetForm, b: SnippetForm): boolean => (
   && a.aliases.join('\n') === b.aliases.join('\n')
 );
 
-// Each draft is its own editor, also when a discarded one is followed by a
-// new draft under the same free name.
 const draftKeys = new WeakMap<SnippetDraft, number>();
 let lastDraftKey = 0;
 const draftKey = (draft: SnippetDraft): number => {
@@ -79,8 +78,6 @@ export const SnippetsPage: React.FC = () => {
     );
   }
 
-  // The form starts over only when another snippet or draft opens; a list
-  // reload for the same file keeps the edits in progress.
   const initial: SnippetForm = selectedSnippet
     ? {
       name: selectedSnippet.name,
@@ -134,7 +131,6 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
   const [preview, setPreview] = React.useState<PreviewState>({ status: 'loading' });
 
   const isChanged = !sameForm(form, initial);
-  // A new draft saves as it is; only real edits ask before being dropped.
   const canSave = !isSaving && (isNew || isChanged);
 
   React.useEffect(() => {
@@ -188,11 +184,7 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
         return;
       }
       toast.success(t('settings.snippets.page.toast.saved'));
-      // The saved fields are the new baseline; a rename or a move reopens the
-      // snippet under its new file (the store moves the selection).
       setInitial(form);
-      // A new snippet opens once saved, unless the user went on to another
-      // one while the save was in flight.
       if (isNew && useSnippetsStore.getState().snippetDraft === draft) {
         setSnippetDraft(null);
         setSelectedSnippet(name);
@@ -209,7 +201,7 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
       showSaveStatus={false}
       fillHeight
     >
-      <SettingsSection divider={false} contentClassName="space-y-4">
+      <SettingsSection contentClassName="space-y-4">
         <SettingsStackedField label={t('snippets.field.name')}>
           <div className="flex w-full max-w-sm min-w-0 items-center gap-2">
             <Input
@@ -275,7 +267,7 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
             className="font-mono typography-meta"
           />
         ) : (
-          <div className="oc-tile flex min-h-[240px] flex-1 flex-col overflow-auto rounded-[var(--radius-xl)] px-3 py-2.5">
+          <ScrollableOverlay outerClassName="oc-tile min-h-[240px] flex-1 rounded-[var(--radius-xl)]" className="flex flex-col px-3 py-2.5">
             {preview.status === 'ready' && preview.text ? (
               <pre className="whitespace-pre-wrap break-words font-mono typography-meta text-foreground">{preview.text}</pre>
             ) : (
@@ -285,7 +277,7 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
                   : preview.status === 'ready' ? t('settings.snippets.page.preview.empty') : null}
               </p>
             )}
-          </div>
+          </ScrollableOverlay>
         )}
         <div className="pt-3">
           <Button onClick={handleSave} disabled={!canSave} size="xs" className="!font-normal">

@@ -15,6 +15,7 @@ import { Icon } from "@/components/icon/Icon";
 import { getConflictDetails, type MergeConflictDetails } from '@/lib/gitApi';
 import { loadMagicPrompts } from '@/lib/magicPrompts';
 import { useI18n } from '@/lib/i18n';
+import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 
 interface ConflictDialogProps {
   open: boolean;
@@ -47,7 +48,6 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
   const [conflictDetails, setConflictDetails] = React.useState<MergeConflictDetails | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
 
-  // Fetch conflict details when dialog opens
   React.useEffect(() => {
     if (!open || !directory) return;
 
@@ -109,8 +109,6 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
     return { visibleText, instructionsText, payloadText };
   }, [conflictDetails, directory, operation]);
 
-  // The context, null without conflict details, or undefined when the magic
-  // prompts could not be read: that failure is shown here and the dialog stays.
   const prepareConflictContext = async () => {
     try {
       return await buildConflictContext();
@@ -143,7 +141,6 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
       return;
     }
 
-    // Set the visible text in the input and the synthetic parts for when user sends
     setPendingInputText(context.visibleText, 'replace');
     setPendingSyntheticParts([
       { text: context.instructionsText, synthetic: true },
@@ -163,7 +160,6 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
       return;
     }
 
-    // Open new session with the conflict context as initial prompt + synthetic parts
     openNewSessionDraft({
       directoryOverride: directory,
       initialPrompt: context.visibleText,
@@ -215,7 +211,7 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
                   {displayFiles.length}
                 </span>
               </div>
-              <div className="bg-[var(--surface-elevated)] rounded-lg p-3 max-h-40 overflow-y-auto overflow-x-hidden">
+              <ScrollableOverlay outerClassName="max-h-40 rounded-lg bg-[var(--surface-elevated)]" className="p-3" disableHorizontal>
                 <ul className="space-y-1">
                   {displayFiles.map((file) => (
                     <li
@@ -227,16 +223,16 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
                     </li>
                   ))}
                 </ul>
-              </div>
+              </ScrollableOverlay>
             </div>
           )}
 
           {conflictDetails?.headInfo && (
             <div className="space-y-1 overflow-hidden">
               <p className="typography-meta text-muted-foreground">{t('gitView.conflict.headInfo')}</p>
-              <div className="typography-micro text-foreground font-mono bg-[var(--surface-elevated)] rounded-lg p-3 max-h-24 overflow-y-auto break-words whitespace-pre-wrap">
+              <ScrollableOverlay outerClassName="max-h-24 rounded-lg bg-[var(--surface-elevated)]" className="typography-micro text-foreground font-mono p-3 break-words whitespace-pre-wrap" disableHorizontal>
                 {conflictDetails.headInfo}
-              </div>
+              </ScrollableOverlay>
             </div>
           )}
 

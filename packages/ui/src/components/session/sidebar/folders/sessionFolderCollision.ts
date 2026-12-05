@@ -1,13 +1,14 @@
 import { closestCenter, pointerWithin, rectIntersection, type CollisionDetection } from '@dnd-kit/core';
 
-/**
- * A session lands in the folder under the pointer, and nowhere when the
- * pointer is over no folder; a keyboard drag has no pointer and lands in the
- * folder its row was moved onto. Other drags (the project header sort) keep
- * the nearest target.
- */
 export const sessionFolderCollision: CollisionDetection = (args) => {
-  if (args.active.data.current?.type !== 'session') return closestCenter(args);
+  const active = args.active.data.current;
+  if (active?.type !== 'session') {
+    const sortGroup = active?.sortGroup;
+    return closestCenter(sortGroup === undefined ? args : {
+      ...args,
+      droppableContainers: args.droppableContainers.filter((container) => container.data.current?.sortGroup === sortGroup),
+    });
+  }
   const folderArgs = {
     ...args,
     droppableContainers: args.droppableContainers.filter((container) => container.data.current?.type === 'folder'),

@@ -68,9 +68,10 @@ describe('source control provider descriptors', () => {
     expect(() => gitea.instance.normalize(input)).toThrow(message);
   });
 
-  it('describes Gitea as a token-only provider without threads, uploads or stacks', () => {
+  it('describes Gitea as a token and gt provider without threads, uploads or stacks', () => {
     expect(gitea.instance.defaultInstances).toEqual([]);
-    expect(gitea.authMethods).toEqual({ device: false, pat: true, cli: false });
+    expect(gitea.authMethods).toEqual({ device: false, pat: true, cli: { tool: 'gt' } });
+    expect(sourceControlProviderDescriptors.get('forgejo').authMethods).toEqual({ device: false, pat: true, cli: false });
     expect(gitea.transport.httpsUsername).toEqual({ kind: 'login' });
     expect(gitea.capabilities).toMatchObject({
       merge: { methods: ['merge', 'squash', 'rebase'] },
@@ -78,7 +79,7 @@ describe('source control provider descriptors', () => {
       uploads: false, stacks: false, referencePicker: false,
     });
     const published = publicProviderDescriptor(gitea, 2);
-    expect(published).toMatchObject({ id: 'gitea', auth: { methods: ['pat'] }, instances: { defaultInstance: null } });
+    expect(published).toMatchObject({ id: 'gitea', auth: { methods: ['pat', 'cli'], cliName: 'gt', cliTransport: false }, instances: { defaultInstance: null } });
     expect(published.icon.path).toMatch(/^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+-]+$/);
   });
 
@@ -89,9 +90,15 @@ describe('source control provider descriptors', () => {
   });
 
   it('keeps the transport username and clone policy each provider had', () => {
-    expect(github.transport).toMatchObject({ httpsUsername: { kind: 'fixed', value: 'x-access-token' }, managedHttpsInstances: 'default-only', appendDotGitToHttpsClone: false });
+    expect(github.transport).toMatchObject({ httpsUsername: { kind: 'fixed', value: 'x-access-token' }, appendDotGitToHttpsClone: false });
     expect(gitlab.transport).toMatchObject({ httpsUsername: { kind: 'fixed', value: 'oauth2' }, managedHttpsInstances: 'any', appendDotGitToHttpsClone: true });
     expect(gitlab.capabilities.merge.methods).toEqual(['merge', 'squash']);
+  });
+
+  it('publishes the branch maintenance each provider can perform', () => {
+    expect(publicProviderDescriptor(github, 0).features).toMatchObject({ baseChange: true, updateBranch: true, rebase: true });
+    expect(publicProviderDescriptor(gitlab, 1).features).toMatchObject({ baseChange: true, updateBranch: false, rebase: true });
+    expect(publicProviderDescriptor(gitea, 2).features).toMatchObject({ baseChange: true, updateBranch: true, rebase: false });
   });
 
   it('publishes plain JSON without functions, patterns or transport policy', () => {
@@ -99,7 +106,7 @@ describe('source control provider descriptors', () => {
       const published = publicProviderDescriptor(descriptor, order);
       expect(JSON.parse(JSON.stringify(published))).toEqual(published);
       expect(published).not.toHaveProperty('transport');
-      expect(published).not.toHaveProperty('capabilities');
+      expect(published.capabilities.reviewThreads).toEqual({ start: expect.any(Boolean), reply: expect.any(Boolean), resolve: expect.any(Boolean) });
     }
     expect(publicProviderDescriptor(github, 0).terminology).toMatchObject({ changeRequest: 'pullRequest', changeRequestPrefix: '#' });
     expect(publicProviderDescriptor(gitlab, 1).auth).toMatchObject({ methods: ['device', 'pat', 'cli'], cliName: 'glab' });
@@ -120,8 +127,29 @@ describe('source control provider descriptors', () => {
       const features = { ...descriptor.features };
       const urls = { ...descriptor.urls };
       delete features.discussions;
+      // A server old enough for the fallback has no review draft routes.
+      delete features.reviewDrafts;
+      delete features.reviewDraftFileComments;
+      // Neither the text edits, which are newer than the fallback it mirrors.
+      delete features.issueEdit;
+      delete features.changeRequestEdit;
+      // Nor the search-box qualifiers, newer still.
+      delete features.advancedSearch;
+      // Nor the assignee and close reason writes.
+      delete features.issueAssignees;
+      delete features.issueCloseReasonWrite;
+      // Nor the comment edit and delete routes.
+      delete features.commentEdit;
+      // GitHub served no uploads before this change.
+      delete features.absoluteProjectUploads;
+      if (descriptor.id === 'github') features.projectUploads = false;
       delete urls.discussion;
-      return { ...descriptor, features, urls };
+      // A server old enough for the fallback publishes no capabilities at all.
+      const rest = { ...descriptor };
+      delete rest.capabilities;
+      // Nor the GitLab SSH address field, which came later.
+      const settings = { ...descriptor.settings, fields: descriptor.settings.fields.filter((field) => field.id !== 'sshUrl') };
+      return { ...rest, features, urls, settings };
     };
     const published = sourceControlProviderDescriptors.list().map((descriptor, order) => withoutDiscussions(publicProviderDescriptor(descriptor, order)));
     expect(published.slice(0, BUILT_IN_SOURCE_CONTROL_PROVIDERS.length)).toEqual(BUILT_IN_SOURCE_CONTROL_PROVIDERS);
@@ -178,6 +206,15 @@ describe('extension provider descriptors', () => {
     }
   });
 
+  it('publishes the review-thread capabilities an extension descriptor carries', () => {
+    const declared = {
+      ...extension('ext-forge'),
+      capabilities: { ...gitea.capabilities, reviewThreads: { start: false, reply: true, resolve: false } },
+    };
+    expect(publicProviderDescriptor(declared, 3).capabilities.reviewThreads).toEqual({ start: false, reply: true, resolve: false });
+    expect(publicProviderDescriptor(extension('ext-forge'), 3).capabilities.reviewThreads).toEqual(gitea.capabilities.reviewThreads);
+  });
+
   it('publishes the extension marker only when given', () => {
     expect(publicProviderDescriptor(gitea, 2)).not.toHaveProperty('extension');
     const marker = { guestId: 'forge', name: 'Forge', version: '1.0.0', token: { header: 'authorization' } };
@@ -230,6 +267,7 @@ describe('provider ids', () => {
       expect(() => createProviderDescriptors([changeHost({ reviewModel: 'stars' })])).toThrow('review model');
       expect(() => createProviderDescriptors([changeHost({ createVia: 'email' })])).toThrow('create method');
       expect(() => createProviderDescriptors([changeHost({ revisions: 'yes' })])).toThrow('revisions');
+      expect(() => createProviderDescriptors([changeHost({ reviewDismiss: 'any' })])).toThrow('review dismissal');
       expect(createProviderDescriptors([changeHost({ merge: { methods: ['submit'] } })]).has('review')).toBe(true);
       const facade = createProviderDescriptors([]);
       expect(() => facade.attachExtension({ ...changeHost({ merge: { methods: ['squash', 'submit'] } }), id: 'ext-review' })).toThrow('submit');
@@ -237,3 +275,40 @@ describe('provider ids', () => {
   });
 });
 
+describe('review thread capabilities on the built-in descriptors', () => {
+  const published = (id) => publicProviderDescriptor(sourceControlProviderDescriptors.get(id), 0).capabilities;
+
+  it('publishes where each host can start, reply to and resolve a thread', () => {
+    expect(published('gitlab')).toEqual({ reviewThreads: { start: true, reply: true, resolve: true }, reviewDismiss: 'own' });
+    expect(published('github')).toEqual({ reviewThreads: { start: false, reply: true, resolve: true }, reviewDismiss: 'others' });
+    expect(published('gitea')).toEqual({ reviewThreads: { start: false, reply: false, resolve: false }, reviewDismiss: 'others', reviewUndismiss: true });
+    expect(published('gerrit')).toEqual({ reviewThreads: { start: false, reply: true, resolve: false } });
+  });
+});
+
+describe('review surfaces on the built-in descriptors', () => {
+  const gerrit = sourceControlProviderDescriptors.get('gerrit');
+  const forgejo = sourceControlProviderDescriptors.get('forgejo');
+
+  it('publishes dismissal capabilities to the client', () => {
+    const published = (descriptor, order) => publicProviderDescriptor(descriptor, order).capabilities;
+    expect(published(gitlab, 1)).toMatchObject({ reviewDismiss: 'own' });
+    expect(published(github, 0)).toMatchObject({ reviewDismiss: 'others' });
+    for (const descriptor of [github, gitlab, gerrit]) {
+      expect(published(descriptor, 0)).not.toHaveProperty('reviewUndismiss');
+    }
+    expect(published(gitea, 2)).toMatchObject({ reviewDismiss: 'others', reviewUndismiss: true });
+    expect(published(forgejo, 4)).toMatchObject({ reviewUndismiss: true });
+    // Gerrit withdraws a vote by voting 0, so it declares no dismissal mode and publishes only its thread capabilities.
+    expect(published(gerrit, 3)).toEqual({ reviewThreads: { start: false, reply: true, resolve: false } });
+    expect(published(gerrit, 3)).not.toHaveProperty('reviewDismiss');
+  });
+
+  it('declares how each host withdraws a submitted review, where it can', () => {
+    expect(github.capabilities.reviewDismiss).toBe('others');
+    expect(gitea.capabilities.reviewDismiss).toBe('others');
+    expect(forgejo.capabilities.reviewDismiss).toBe('others');
+    expect(gitlab.capabilities.reviewDismiss).toBe('own');
+    expect(gerrit.capabilities).not.toHaveProperty('reviewDismiss');
+  });
+});

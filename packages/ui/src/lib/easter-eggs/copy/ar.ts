@@ -1,7 +1,5 @@
 import type { EasterEggCopy } from './types';
 
-// The commit counts that get a line start at ten, so the zero, one and two
-// plural forms never show and are left out.
 export const copy: EasterEggCopy = {
   draftTitle: {
     everyday: [
@@ -39,7 +37,6 @@ export const copy: EasterEggCopy = {
     newYearsDay: ['بداية نظيفة للعام.'],
   },
   push: {
-    // Friday evening is already the weekend in much of the Arabic-speaking world.
     fridayEvening: [],
     smallHours: [
       { title: 'تم الدفع في {time}.', description: 'الراحة مستحقة تمامًا.' },
@@ -49,6 +46,20 @@ export const copy: EasterEggCopy = {
       { title: '{time}، تم الدفع.', description: 'الشيفرة في أمان. يمكن التقاط الأنفاس الآن.' },
     ],
   },
+  thinking: [
+    'يحدق في السقف',
+    'يستشير البطة المطاطية',
+    'يزن كل كلمة',
+    'يحدث نفسه',
+    'يطبخ فكرة على نار هادئة',
+    'يحك رأسه',
+    'يفتش في أدراج الذاكرة',
+    'يبحث عن طرف الخيط',
+    'يقلب الفكرة على كل وجه',
+    'يعقد اجتماعا مع أفكاره',
+    'يفكر إن كان يبالغ في التفكير',
+    'يغلي محيطا كاملا',
+  ],
   netDeletionCommit: [
     { title: { few: 'تقاعدت {count} أسطر.', many: 'تقاعد {count} سطرًا.', other: 'تقاعد {count} سطر.' }, description: 'لقد أدّت عملها جيدًا.' },
     { title: { few: '−{count} أسطر.', many: '−{count} سطرًا.', other: '−{count} سطر.' }, description: 'أندر أنواع الإيداعات.' },

@@ -1,4 +1,4 @@
-import { afterAll, expect, spyOn, test } from 'bun:test';
+import { afterAll, beforeEach, expect, spyOn, test } from 'bun:test';
 import { plugin } from 'bun';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -13,8 +13,8 @@ Object.assign(globalThis, {
   localStorage: browser.localStorage, sessionStorage: browser.sessionStorage,
   ...Object.fromEntries(([
     'Window', 'Node', 'Text', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement',
-    'HTMLFormElement', 'Range', 'Selection', 'DocumentFragment', 'Event', 'KeyboardEvent',
-    'MouseEvent', 'FocusEvent', 'InputEvent', 'CustomEvent', 'MutationObserver',
+    'HTMLFormElement', 'Range', 'Selection', 'DocumentFragment', 'Event', 'KeyboardEvent', 'CompositionEvent',
+    'MouseEvent', 'PointerEvent', 'FocusEvent', 'InputEvent', 'CustomEvent', 'MutationObserver',
     'ResizeObserver', 'IntersectionObserver', 'HTMLDivElement', 'HTMLSpanElement',
     'SVGElement', 'ShadowRoot', 'CSSStyleSheet', 'DOMParser',
   ] satisfies (keyof Window)[]).map((name) => [name, browser[name]])),
@@ -24,6 +24,30 @@ Object.assign(globalThis, {
   cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
   customElements: browser.customElements, IS_REACT_ACT_ENVIRONMENT: true,
 });
+
+// Timers and frames run on this clock, and only settle() moves it. A test spends no wall time waiting
+// for the picker's debounce, and a slow machine cannot fire that debounce in the middle of typing.
+// Zero-delay timers stay real: they are how the code yields, and settle() yields to them.
+let clockNow = 0;
+let lastClockId = 0;
+const clockTimers = new Map<number, { due: number; run: () => void }>();
+const onClock = (delay: number, run: () => void) => {
+  clockTimers.set(--lastClockId, { due: clockNow + delay, run });
+  return lastClockId;
+};
+const moveTimersToClock = <Id,>(owner: typeof globalThis | Window, realSetTimeout: (run: () => void) => Id, realClearTimeout: (id: never) => void) => Object.assign(owner, {
+  setTimeout: (callback: (...args: unknown[]) => void, delay = 0, ...args: unknown[]) => {
+    const run = () => callback(...args);
+    return delay > 0 ? onClock(delay, run) : realSetTimeout(run);
+  },
+  clearTimeout: (id: never) => {
+    if (!clockTimers.delete(id)) realClearTimeout(id);
+  },
+  requestAnimationFrame: (callback: (time: number) => void) => onClock(16, () => callback(clockNow)),
+  cancelAnimationFrame: (id: number) => { clockTimers.delete(id); },
+});
+moveTimersToClock(globalThis, globalThis.setTimeout.bind(globalThis), globalThis.clearTimeout.bind(globalThis));
+moveTimersToClock(browser, browser.setTimeout.bind(browser), browser.clearTimeout.bind(browser));
 
 const DIRECTORY = '/mention-fixture';
 const skillRequests: string[] = [];
@@ -48,8 +72,15 @@ const responseFor = (input: RequestInfo | URL) => {
     data: liveSessions.map((record) => ({ ...record, location: { directory: record.directory } })),
     cursor: {},
   });
+  // A send reads the composer's session from the server before it switches the model.
+  const composerSession = /^\/api\/session\/(ses_composer_\d+)$/.exec(path)?.[1];
+  if (composerSession) return Response.json({
+    location,
+    data: { ...session(composerSession, 'Composer session'), model: { providerID: 'provider', id: 'model' }, location: { directory: DIRECTORY } },
+  });
   if (path === '/api/config') return Response.json([]);
   if (path === '/api/project') return Response.json([]);
+  if (path === '/api/plugin') return Response.json({ location, data: [{ source: { type: 'builtin' }, features: {}, state: { status: 'active' } }] });
   if (path.endsWith('/vcs')) return Response.json({ data: { branch: { current: 'main', default: 'main' } } });
   if (path.endsWith('/session-warming')) return Response.json({ revision: 0, enabled: false, minutes: 60, sessions: [] });
   return Response.json({ location, data: [] });
@@ -60,7 +91,6 @@ spyOn(globalThis, 'fetch').mockImplementation(async (input) => responseFor(input
 plugin({
   name: 'composer-mentions-vite-modules',
   setup(build) {
-    build.onLoad({ filter: /markdown-shiki\.worker\.ts\?worker&url$/ }, () => ({ contents: 'export default "";', loader: 'js' }));
     build.onLoad({ filter: /useProviderLogo\.ts$/ }, ({ path }) => {
       const directory = resolve(dirname(path), '../assets/provider-logos');
       const logos = Object.fromEntries(readdirSync(directory).filter((name) => name.endsWith('.svg')).map((name) => [
@@ -94,6 +124,7 @@ const { useSkillsStore, invalidateSkillsLoadCache } = await import('@/stores/use
 const { ChatColumnSessionContext, ChatColumnActionsContext } = await import('../chatColumnSession');
 const { getSyncChildStores } = await import('@/sync/sync-refs');
 const { rememberEffort } = await import('@/lib/modelEfforts');
+const { useSelectionStore } = await import('@/sync/selection-store');
 const { useUIStore } = await import('@/stores/useUIStore');
 const { useMessageQueueStore, getMessageQueueKey } = await import('@/stores/messageQueueStore');
 const attachmentInput = await import('@/sync/input-store');
@@ -110,10 +141,24 @@ const session = (id: string, title: string, archived = false): Session => ({
 const review = session('ses_coder_review', 'coder review');
 const overlap = session('ses_title_match', '清理zencoder/skills废弃文件夹', true);
 
-const settle = async () => act(async () => {
-  // The real picker debounces its external file search by 180ms and animates exit.
-  await new Promise((resolve) => setTimeout(resolve, 260));
-});
+const yieldToEventLoop = () => new Promise((resolve) => setTimeout(resolve, 0));
+// Moves the clock past the picker's 180ms debounce, flushing React after each timer so that a timer
+// or frame scheduled by its result still runs inside the same 260ms.
+const settle = async () => {
+  await act(yieldToEventLoop);
+  const end = clockNow + 260;
+  for (;;) {
+    const next = [...clockTimers].filter(([, timer]) => timer.due <= end).sort(([, a], [, b]) => a.due - b.due)[0];
+    if (!next) break;
+    await act(async () => {
+      clockTimers.delete(next[0]);
+      clockNow = next[1].due;
+      next[1].run();
+      await yieldToEventLoop();
+    });
+  }
+  clockNow = end;
+};
 
 type Composer = {
   sessionId: string;
@@ -125,8 +170,20 @@ type Composer = {
   choose: (text: string) => Promise<void>;
 };
 
+type ComposerOptions = { startDirectory: string | null; pinned?: boolean; column?: boolean };
+
+// Bun starts the next test when one times out, but the timed-out body keeps running. Its act() would
+// overlap the next test's, and React then stops rendering inside act() for the rest of the file, so
+// one timeout fails every later test with "did not mount". The next test waits for that body.
+let lastComposer: Promise<void> = Promise.resolve();
+beforeEach(() => lastComposer.catch(() => {}));
+const withComposer = (run: (composer: Composer) => Promise<void>, options?: ComposerOptions) => {
+  lastComposer = mountComposer(run, options);
+  return lastComposer;
+};
+
 let composerCount = 0;
-const withComposer = async (run: (composer: Composer) => Promise<void>, options?: { startDirectory: string | null; pinned?: boolean; column?: boolean }) => {
+const mountComposer = async (run: (composer: Composer) => Promise<void>, options?: ComposerOptions) => {
   useProjectsStore.setState({ projects: [{ id: 'project', path: DIRECTORY }] });
   const sessionId = `ses_composer_${++composerCount}`;
   useDirectoryStore.setState({ currentDirectory: DIRECTORY });
@@ -200,9 +257,15 @@ const withComposer = async (run: (composer: Composer) => Promise<void>, options?
 
 afterAll(() => browser.close());
 
+// The client decides the model and agent writes inside its send order; the stub does the same and keeps the result on the call.
+const sendResolvingSelection = async (params: Parameters<typeof opencodeClient.sendMessage>[0]) => {
+  Object.assign(params, await params.resolveSelection?.());
+  return 'msg';
+};
+
 test('a picker choice during attachment preparation survives the composer send', async () => {
   const originalFetch = globalThis.fetch;
-  const send = spyOn(opencodeClient, 'sendMessage').mockResolvedValue('msg');
+  const send = spyOn(opencodeClient, 'sendMessage').mockImplementation(sendResolvingSelection);
   // FileReader is browser-owned; the mention read and composer submit stay real.
   const prepare = spyOn(attachmentInput, 'prepareLocalAttachments').mockImplementation(async (file) => [{
     id: 'shot', file, filename: file.name, mimeType: 'image/png', size: file.size,
@@ -224,8 +287,10 @@ test('a picker choice during attachment preparation survives the composer send',
       await type('@shot');
       await choose('shot.png');
       await act(async () => {
+        // What the effort picker does: the level is this session's pick.
         useConfigStore.setState({ currentVariant: 'low' });
         rememberEffort('provider', 'model', 'low');
+        useSelectionStore.getState().pickSessionModel(useSessionUIStore.getState().currentSessionId!, 'provider', 'model');
       });
       await act(async () => {
         container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -246,7 +311,7 @@ test('a picker choice during attachment preparation survives the composer send',
 });
 
 test('the queued row Send preserves the newer remembered effort', async () => {
-  const send = spyOn(opencodeClient, 'sendMessage').mockResolvedValue('msg');
+  const send = spyOn(opencodeClient, 'sendMessage').mockImplementation(sendResolvingSelection);
   const queued = { id: 'queued-effort', content: 'queued low', text: 'queued low', createdAt: 1, sendConfig: { providerID: 'provider', modelID: 'model', variant: 'low' } };
   const take = spyOn(useMessageQueueStore.getState(), 'takeForSend').mockResolvedValue([queued]);
   try {
@@ -276,7 +341,7 @@ test('the queued row Send preserves the newer remembered effort', async () => {
 test('hand-typed @coder review keeps the session selectable even after coder becomes a chip', async () => {
   await withComposer(async ({ container, view, type, rows, choose }) => {
     await type('@coder ');
-    expect(container.querySelector('[title="@coder"]')).not.toBeNull();
+    expect(container.querySelector('[data-mention-name="coder"]')).not.toBeNull();
     await type('review');
     expect(view.state.doc.toString()).toBe('@coder review');
     expect(rows().some((row) => row.textContent?.includes(review.title))).toBe(true);
@@ -292,7 +357,7 @@ test('Enter completes an agent query before the next frame and later s/k cannot 
     await type('@cod');
     await key('Enter');
     expect(view.state.doc.toString()).toBe('@coder ');
-    expect(container.querySelector('[title="@coder"]')).not.toBeNull();
+    expect(container.querySelector('[data-mention-name="coder"]')).not.toBeNull();
     expect(rows().length).toBe(0);
     await type('s');
     expect(rows().length).toBe(0);
@@ -320,6 +385,28 @@ test('click completion survives Escape and ordinary text while fresh @ and refer
     await settle();
     expect(view.state.doc.toString()).toBe('@code sk @cod');
     expect(rows().some((row) => row.textContent?.startsWith('@coder'))).toBe(true);
+  });
+});
+
+// #7000: a keyboard that composes the typed word is still composing when a command row's touch pick runs.
+test('a command tapped while the keyboard still composes the typed word replaces it', async () => {
+  await withComposer(async ({ view, type, rows }) => {
+    await type('/summ');
+    view.focus();
+    await act(async () => view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
+    expect(view.compositionStarted).toBe(true);
+    const row = rows().find((row) => row.textContent?.includes('/summary'));
+    for (const name of ['pointerdown', 'pointerup']) {
+      await act(async () => row!.dispatchEvent(new PointerEvent(name, { pointerType: 'touch', bubbles: true, cancelable: true })));
+    }
+    await settle();
+    expect(view.state.doc.toString()).toBe('/summary ');
+    expect(view.state.selection.main.head).toBe('/summary '.length);
+    expect(rows().length).toBe(0);
+    await act(async () => view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })));
+    await settle();
+    await type('arg');
+    expect(view.state.doc.toString()).toBe('/summary arg');
   });
 });
 
@@ -351,11 +438,11 @@ const fileScenario = async (relativePath: string, directory: boolean, selectWith
       await key('Enter');
     } else await choose(name);
     expect(view.state.doc.toString()).toBe(`@${relativePath} `);
-    expect(container.querySelector(`[title="@${relativePath}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-mention-name="${relativePath}"]`)).not.toBeNull();
     expect(rows().length).toBe(0);
     await type('sk');
     expect(view.state.doc.toString()).toBe(`@${relativePath} sk`);
-    expect(container.querySelector(`[title="@${relativePath}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-mention-name="${relativePath}"]`)).not.toBeNull();
     expect(rows().length).toBe(0);
   });
 };
@@ -370,6 +457,32 @@ test('Enter on a directory completes its query without changing the reference', 
 
 test('a selected path containing spaces stays one reference after continuing prose', async () => {
   await fileScenario('design notes/overview.md', false, false);
+});
+
+test('file chips use the latest confirmed paths after draft persistence', async () => {
+  await withComposer(async ({ container, view, type, choose }) => {
+    useFileSearchStore.setState({ searchFiles: async (_directory, _query, _limit, options) => (
+      options?.type === 'directory' ? [] : [
+        { name: 'file name.png', path: `${DIRECTORY}/docs/file name.png`, relativePath: 'docs/file name.png' },
+        { name: 'other file.png', path: `${DIRECTORY}/other file.png`, relativePath: 'other file.png' },
+      ]
+    ) });
+    await type('Please ');
+    // Advance the controlled clock past the draft's 500ms persistence debounce.
+    await settle();
+    await type('@file');
+    await choose('docs/file name.png');
+    await type('inspect');
+    expect(container.querySelector('[title^="@docs/file name.png"]')?.textContent).toBe('file name.png');
+    expect(container.querySelector('[title^="@docs/file\n"]')).toBeNull();
+
+    await settle();
+    await type(' and @other');
+    await choose('other file.png');
+    await type('too');
+    expect(container.querySelector('[title^="@other file.png"]')?.textContent).toBe('other file.png');
+    expect(view.state.doc.toString()).toBe('Please @docs/file name.png inspect and @other file.png too');
+  });
 });
 
 test('completion follows text inserted before it and is removed with the reference', async () => {
@@ -407,7 +520,7 @@ test('switching same-text composer documents clears completion without auto-open
   });
 });
 
-test('a pending worktree draft does no discovery, then commands, skills and files use its start folder', async () => {
+const withPendingDraft = async (run: (composer: Composer, discovery: { commandDirectories: () => (string | null | undefined)[]; searches: string[] }) => Promise<void>) => {
   const commands = spyOn(opencodeClient, 'listCommands').mockImplementation(async () => [{ name: 'folder-command', description: 'Fixture command' }]);
   invalidateCommandsLoadCache();
   invalidateSkillsLoadCache(DIRECTORY);
@@ -417,43 +530,53 @@ test('a pending worktree draft does no discovery, then commands, skills and file
   skillRequests.length = 0;
   const searches: string[] = [];
   try {
-    await withComposer(async ({ view, type, key, rows }) => {
+    await withComposer(async (composer) => {
       expect(useSessionUIStore.getState().currentSessionId).toBeNull();
       expect(useSessionUIStore.getState().newSessionDraft.worktreeStartDirectory).toEqual({ worktreeRoot: DIRECTORY, directory: null });
       useFileSearchStore.setState({ searchFiles: async (directory) => { searches.push(directory); return []; } });
-      await type('/folder');
-      expect(rows().some((row) => row.textContent?.includes('folder-command'))).toBe(false);
-      await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } }));
-      await type('$root');
-      expect(rows().some((row) => row.textContent?.includes('root-skill'))).toBe(false);
-      await key('Escape');
-      await type(' @file');
-      expect(searches).toEqual([]);
-      expect(commands.mock.calls).toEqual([]);
-      expect(skillRequests).toEqual([]);
-      await key('Escape');
-      await act(async () => {
-        const draft = useSessionUIStore.getState().newSessionDraft;
-        useSessionUIStore.getState().setDraftWorktreeStartDirectory(draft.draftId, DIRECTORY, `${DIRECTORY}/ai`);
-      });
-      await settle();
-      expect(commands.mock.calls.map(([directory]) => directory)).toEqual([`${DIRECTORY}/ai`]);
-      expect(skillRequests).toEqual([`${DIRECTORY}/ai`]);
-      await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } }));
-      await type('/folder');
-      expect(rows().some((row) => row.textContent?.includes('folder-command'))).toBe(true);
-      await key('Escape');
-      await type(' @file');
-      expect(searches.length).toBeGreaterThan(0);
-      expect(new Set(searches)).toEqual(new Set([`${DIRECTORY}/ai`]));
-      await key('Escape');
-      await type(' $folder');
-      expect(rows().some((row) => row.textContent?.includes('folder-skill'))).toBe(true);
-      expect(rows().some((row) => row.textContent?.includes('root-skill'))).toBe(false);
+      await run(composer, { commandDirectories: () => commands.mock.calls.map(([directory]) => directory), searches });
     }, { startDirectory: null });
   } finally {
     commands.mockRestore();
   }
+};
+
+test('a pending worktree draft does no discovery', async () => {
+  await withPendingDraft(async ({ view, type, key, rows }, { commandDirectories, searches }) => {
+    await type('/folder');
+    expect(rows().some((row) => row.textContent?.includes('folder-command'))).toBe(false);
+    await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } }));
+    await type('$root');
+    expect(rows().some((row) => row.textContent?.includes('root-skill'))).toBe(false);
+    await key('Escape');
+    await type(' @file');
+    expect(searches).toEqual([]);
+    expect(commandDirectories()).toEqual([]);
+    expect(skillRequests).toEqual([]);
+  });
+});
+
+test('once a pending worktree draft has its start folder, commands, skills and files use it', async () => {
+  await withPendingDraft(async ({ view, type, key, rows }, { commandDirectories, searches }) => {
+    await act(async () => {
+      const draft = useSessionUIStore.getState().newSessionDraft;
+      useSessionUIStore.getState().setDraftWorktreeStartDirectory(draft.draftId, DIRECTORY, `${DIRECTORY}/ai`);
+    });
+    await settle();
+    expect(commandDirectories()).toEqual([`${DIRECTORY}/ai`]);
+    expect(skillRequests).toEqual([`${DIRECTORY}/ai`]);
+    await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' } }));
+    await type('/folder');
+    expect(rows().some((row) => row.textContent?.includes('folder-command'))).toBe(true);
+    await key('Escape');
+    await type(' @file');
+    expect(searches.length).toBeGreaterThan(0);
+    expect(new Set(searches)).toEqual(new Set([`${DIRECTORY}/ai`]));
+    await key('Escape');
+    await type(' $folder');
+    expect(rows().some((row) => row.textContent?.includes('folder-skill'))).toBe(true);
+    expect(rows().some((row) => row.textContent?.includes('root-skill'))).toBe(false);
+  });
 });
 
 for (const pinned of [false, true]) {

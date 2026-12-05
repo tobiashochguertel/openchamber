@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { execGit } from './bridge-git-process-runtime';
+import { isPathInside } from './pathUtils';
 
 const MAX_FILE_ATTACH_SIZE_BYTES = 20 * 1024 * 1024;
 
@@ -112,12 +113,6 @@ export const readUriAsAttachment = async (
   } catch (error) {
     return { skipped: { name, reason: error instanceof Error ? error.message : 'Failed to read file' } };
   }
-};
-
-const isPathInside = (candidatePath: string, parentPath: string): boolean => {
-  const normalizedCandidate = path.resolve(candidatePath);
-  const normalizedParent = path.resolve(parentPath);
-  return normalizedCandidate === normalizedParent || normalizedCandidate.startsWith(`${normalizedParent}${path.sep}`);
 };
 
 export const normalizeFsPath = (value: string) => value.replace(/\\/g, '/');
@@ -295,6 +290,7 @@ const searchFilesystemFiles = async (
   includeHidden: boolean,
   respectGitignore: boolean,
   timeBudgetMs?: number,
+  signal?: AbortSignal,
 ) => {
   const normalizedQuery = (query || '').trim().toLowerCase();
   const matchAll = normalizedQuery.length === 0;
@@ -304,11 +300,6 @@ const searchFilesystemFiles = async (
   const rootUri = vscode.Uri.file(rootPath);
   const queue: vscode.Uri[] = [rootUri];
   const visited = new Set<string>([normalizeFsPath(rootUri.fsPath)]);
-  // An empty query stops at `limit` candidates: any file serves. A query
-  // must keep walking until the tree or the default-search ceiling is
-  // reached: weak shallow matches otherwise exhaust a candidate budget
-  // before exact deeper matches are ever visited. Mirrors the web server's
-  // `search.js` ceiling; keep the two in agreement.
   const candidates: Array<{ name: string; path: string; relativePath: string; extension?: string; score: number }> = [];
   let inspectedFiles = 0;
   const reachedSearchStop = () => (matchAll
@@ -317,6 +308,7 @@ const searchFilesystemFiles = async (
   const MAX_CONCURRENCY = 10;
 
   while (queue.length > 0 && !reachedSearchStop()) {
+    signal?.throwIfAborted();
     if (deadline && Date.now() > deadline) {
       if (workspaceSearch) throw new Error('File search exceeded its time limit');
       break;
@@ -330,6 +322,7 @@ const searchFilesystemFiles = async (
     );
 
     for (let index = 0; index < batch.length; index += 1) {
+      signal?.throwIfAborted();
       if (deadline && Date.now() > deadline) {
         if (workspaceSearch) throw new Error('File search exceeded its time limit');
         break;
@@ -435,6 +428,7 @@ export const searchDirectory = async (
   limit = 60,
   includeHidden = false,
   respectGitignore = true,
+  signal?: AbortSignal,
 ) => {
   const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
   const rootPath = directory
@@ -444,7 +438,7 @@ export const searchDirectory = async (
 
   const sanitizedQuery = query?.trim() || '';
   if (includeHidden || !respectGitignore) {
-    return searchFilesystemFiles(rootPath, sanitizedQuery, limit, includeHidden, respectGitignore, 30_000);
+    return searchFilesystemFiles(rootPath, sanitizedQuery, limit, includeHidden, respectGitignore, 30_000, signal);
   }
   if (!sanitizedQuery) {
     return searchFilesystemFiles(rootPath, '', limit, includeHidden, respectGitignore);

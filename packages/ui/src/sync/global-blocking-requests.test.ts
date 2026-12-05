@@ -5,11 +5,14 @@ import {
   applyWaitingPageEvent,
   resetGlobalBlockingRequests,
   readHostBlockingRequestsSnapshot,
+  settledPageKeys,
   useGlobalBlockingRequestsStore,
   type BlockingFormRequest,
   type BlockingPermissionRequest,
 } from './global-blocking-requests';
 import type { HostSessionStatusSnapshot } from '@/lib/opencode/session-status';
+import { setSessionParentResolver } from './global-session-status';
+import { resetSessionOrdering, useSessionOrderingStore } from './session-ordering';
 
 /** A host status read whose pending map is `pending`, as the poller and mobile sheet receive it. */
 const hostSnapshot = (pending: NonNullable<HostSessionStatusSnapshot['pending']>) =>
@@ -55,6 +58,21 @@ describe('global blocking requests index', () => {
   test('seeds waiting pages from the host', async () => {
     await readHostBlockingRequestsSnapshot(hostSnapshot({ s1: { permissions: [], forms: [], pages: [{ id: 'call_1', sessionID: 's1', title: 'Pick' }] } }), () => '/other');
     expect(bySession().get('s1')?.pages.map((page) => page.id)).toEqual(['call_1']);
+  });
+
+  test('reports a page the host snapshot settled after its end event was missed, and only that one', async () => {
+    const waiting = (sessionID: string, id: string) => ({ type: 'openchamber.page-waiting' as const, properties: { sessionID, directory: '/repo', page: { id, title: 'Pick' } } });
+    applyWaitingPageEvent(waiting('s1', 'call_1'), () => null);
+    applyWaitingPageEvent(waiting('s1', 'call_2'), () => null);
+    applyWaitingPageEvent(waiting('s2', 'call_3'), () => null);
+    const before = bySession();
+
+    await readHostBlockingRequestsSnapshot(hostSnapshot({
+      s1: { permissions: [], forms: [], pages: [{ id: 'call_2', sessionID: 's1', title: 'Pick' }] },
+      s2: { permissions: [], forms: [], pages: [{ id: 'call_3', sessionID: 's2', title: 'Pick' }] },
+    }), () => '/repo');
+
+    expect(settledPageKeys(before, bySession())).toEqual(['s1:call_1']);
   });
 
   test('tracks asks per session and settles them by request id', () => {
@@ -109,20 +127,74 @@ describe('global blocking requests index', () => {
     expect(bySession()).toBe(withForm);
   });
 
-  test('seeding adds only sessions without live entries and never clears', async () => {
+  test('seeding fills missing requests, keeps live entries, never resurrects a settled one and never clears', async () => {
     applyGlobalBlockingRequestEvents('/far', [permissionAsked(permission('p1', 's1'))]);
     applyGlobalBlockingRequestEvents('/far', [{ type: 'permission.replied', properties: { sessionID: 's1', requestID: 'p1' } }]);
 
     await readHostBlockingRequestsSnapshot(hostSnapshot({
+      s1: { permissions: [permission('p1', 's1')], forms: [], pages: [] },
       s2: { permissions: [permission('p2', 's2')], forms: [], pages: [] },
       s3: { permissions: [], forms: [], pages: [] },
     }), () => '/other');
     expect([...bySession().keys()]).toEqual(['s2']);
 
-    // A later seed cannot resurrect a settled request or override a live entry.
+    // A later seed adds what the entry lacks and keeps the entry's own requests and directory.
     await readHostBlockingRequestsSnapshot(hostSnapshot({ s2: { permissions: [permission('p9', 's2')], forms: [], pages: [] } }), () => '/elsewhere');
-    expect(bySession().get('s2')?.permissions.map((p) => p.id)).toEqual(['p2']);
+    expect(bySession().get('s2')?.permissions.map((p) => p.id)).toEqual(['p2', 'p9']);
+    expect(bySession().get('s2')?.directory).toBe('/other');
     await readHostBlockingRequestsSnapshot(hostSnapshot({}), () => '/other');
-    expect(bySession().has('s2')).toBe(true);
+    expect(bySession().get('s2')?.permissions.map((p) => p.id)).toEqual(['p2', 'p9']);
+  });
+
+  test('a partial entry still takes the missing form and permission from the host, minus one settled during the read', async () => {
+    applyGlobalBlockingRequestEvents('/far', [formCreated(form('q1', 's1'))]);
+    await readHostBlockingRequestsSnapshot(async () => {
+      applyGlobalBlockingRequestEvents('/far', [{ type: 'form.settled', properties: { sessionID: 's1', formID: 'q3' } }]);
+      return {
+        sessions: {},
+        pending: { s1: { permissions: [permission('p1', 's1')], forms: [form('q1', 's1'), form('q2', 's1'), form('q3', 's1')], pages: [] } },
+        serverTime: 1,
+      };
+    }, () => '/far');
+
+    expect(bySession().get('s1')?.permissions.map((p) => p.id)).toEqual(['p1']);
+    expect(bySession().get('s1')?.forms.map((f) => f.id)).toEqual(['q1', 'q2']);
+  });
+
+  test('new live requests promote the session and its parent in ordering, while duplicates and seeds do not', async () => {
+    resetSessionOrdering();
+    setSessionParentResolver((id) => (id === 'child' ? 'parent' : undefined));
+    try {
+      await readHostBlockingRequestsSnapshot(hostSnapshot({
+        seeded: { permissions: [permission('p0', 'seeded')], forms: [], pages: [] },
+      }), () => '/repo');
+      expect(useSessionOrderingStore.getState().rankById.has('seeded')).toBe(false);
+
+      applyGlobalBlockingRequestEvents('/repo', [permissionAsked(permission('p1', 'child'))]);
+      const childRank = useSessionOrderingStore.getState().rankById.get('child') ?? 0;
+      const parentRank = useSessionOrderingStore.getState().rankById.get('parent') ?? 0;
+      expect(childRank).toBeGreaterThan(0);
+      expect(parentRank).toBeGreaterThan(0);
+
+      // Re-sending the same permission does not re-promote.
+      applyGlobalBlockingRequestEvents('/repo', [permissionAsked(permission('p1', 'child'))]);
+      expect(useSessionOrderingStore.getState().rankById.get('parent')).toBe(parentRank);
+
+      // A new form on another session promotes it above parent.
+      applyGlobalBlockingRequestEvents('/repo', [formCreated(form('q1', 'other'))]);
+      expect(useSessionOrderingStore.getState().rankById.get('other') ?? 0).toBeGreaterThan(parentRank);
+
+      // In a single batch A, B, A (all distinct requests), A keeps the newest rank above B.
+      applyGlobalBlockingRequestEvents('/repo', [
+        permissionAsked(permission('p2', 'a')),
+        permissionAsked(permission('p3', 'b')),
+        formCreated(form('q2', 'a')),
+      ]);
+      const rankA = useSessionOrderingStore.getState().rankById.get('a') ?? 0;
+      const rankB = useSessionOrderingStore.getState().rankById.get('b') ?? 0;
+      expect(rankA).toBeGreaterThan(rankB);
+    } finally {
+      setSessionParentResolver(() => undefined);
+    }
   });
 });

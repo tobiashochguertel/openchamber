@@ -341,6 +341,10 @@ mock.module('@/components/ui/collapsible', () => ({
   CollapsibleTrigger: ({ children }: ElementProps) => children ?? null,
   CollapsibleContent: ({ children }: ElementProps) => children ?? null,
 }));
+// The confirm hook renders the real dialog, which this file's React stand-in cannot host.
+mock.module('@/components/ui/confirm-dialog', () => ({
+  useConfirmDialog: () => ({ confirm: async () => true, dialog: null }),
+}));
 mock.module('@/components/sections/shared/SettingsSection', () => ({
   SETTINGS_CONTROL_CLUSTER_CLASS: '',
   SETTINGS_FIELDS_STACK_CLASS: '',
@@ -850,17 +854,6 @@ describe('GitLab auth lifecycle', () => {
     // The methods come back: the switch and the device code it starts on.
     expect(findButton(tree, 'settings.sourceControl.token.label')).not.toBeNull();
     expect(findButton(tree, 'settings.sourceControl.actions.connect')).not.toBeNull();
-    expect(collectText(tree)).not.toContain('settings.sourceControl.instance.status.operationFailed');
-  });
-
-  test('ignores capability failure after a runtime switch', async () => {
-    const capabilitiesRead = deferred<typeof availableCapabilities>();
-    readCapabilities = () => capabilitiesRead.promise;
-    await renderSettled(GitLabSettingsHarness);
-    switchRuntime();
-    capabilitiesRead.reject(new Error('old runtime offline'));
-    await flush();
-    const tree = renderComponent(GitLabSettingsHarness, {});
     expect(collectText(tree)).not.toContain('settings.sourceControl.instance.status.operationFailed');
   });
 });

@@ -1,8 +1,9 @@
 import type { QuotaProviderId } from '@/types';
 
-interface QuotaProviderMeta {
+export interface QuotaProviderMeta {
   id: QuotaProviderId;
   name: string;
+  providers?: string[];
 }
 
 export const QUOTA_PROVIDERS: QuotaProviderMeta[] = [
@@ -11,8 +12,6 @@ export const QUOTA_PROVIDERS: QuotaProviderMeta[] = [
   { id: 'codex', name: 'Codex' },
   { id: 'cursor', name: 'Cursor' },
   { id: 'github-copilot', name: 'GitHub Copilot' },
-  { id: 'google', name: 'Google' },
-  { id: 'antigravity', name: 'Antigravity' },
   { id: 'kimi-for-coding', name: 'Kimi for Coding' },
   { id: 'nano-gpt', name: 'NanoGPT' },
   { id: 'openrouter', name: 'OpenRouter' },
@@ -32,4 +31,5 @@ export const QUOTA_PROVIDERS: QuotaProviderMeta[] = [
   { id: 'kilo', name: 'Kilo Code' },
   { id: 'zenmux', name: 'ZenMux' },
   { id: 'xai', name: 'xAI' },
+  { id: 'mistral', name: 'Mistral' },
 ];

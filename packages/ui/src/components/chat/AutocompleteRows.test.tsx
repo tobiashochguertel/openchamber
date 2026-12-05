@@ -1,10 +1,18 @@
 import React, { act } from 'react';
 import type { Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, spyOn, test, vi } from 'bun:test';
 import { Window, type HTMLElement as HappyHTMLElement } from 'happy-dom';
 import { OpenCode } from '@opencode/client';
 
 import type { CommandAutocompleteHandle } from './CommandAutocomplete';
+
+declare module 'bun:test' {
+  export const vi: {
+    useFakeTimers(): void;
+    useRealTimers(): void;
+    runAllTimers(): void;
+  };
+}
 
 let CommandAutocomplete: typeof import('./CommandAutocomplete')['CommandAutocomplete'];
 let SkillAutocomplete: typeof import('./SkillAutocomplete')['SkillAutocomplete'];
@@ -126,14 +134,27 @@ for (const kind of ['command', 'skill'] as const) {
     expect(Array.from(item.querySelectorAll('.uppercase')).map((badge) => badge.textContent)).toEqual(['project']);
     expect(item.querySelector('.font-normal')?.textContent).toBe('First details');
 
-    await act(async () => {
-      item.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 30, clientY: 30 }));
-      await new Promise((resolve) => setTimeout(resolve, 260));
-    });
-    await press('ArrowDown');
-    expect(details()).toBeNull();
-    await press('Enter');
-    expect(selections).toEqual(['oc-scroll']);
+    const originalSetTimeout = dom.setTimeout;
+    const originalClearTimeout = dom.clearTimeout;
+    vi.useFakeTimers();
+    dom.setTimeout = globalThis.setTimeout;
+    dom.clearTimeout = globalThis.clearTimeout;
+    try {
+      await act(async () => {
+        item.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 30, clientY: 30 }));
+      });
+      // Exhaust pending hover timers before checking that no tooltip can open.
+      await act(async () => { vi.runAllTimers(); });
+      await press('ArrowDown');
+      await act(async () => { vi.runAllTimers(); });
+      expect(details()).toBeNull();
+      await press('Enter');
+      expect(selections).toEqual(['oc-scroll']);
+    } finally {
+      dom.setTimeout = originalSetTimeout;
+      dom.clearTimeout = originalClearTimeout;
+      vi.useRealTimers();
+    }
   });
 
   test(`${kind}: a list placed below the caret keeps the height its placement gave it`, async () => {
@@ -161,3 +182,21 @@ for (const kind of ['command', 'skill'] as const) {
     expect(host.querySelector<HTMLElement>('.oc-glass-popover')?.style.maxHeight).toBe('120px');
   });
 }
+
+test('skill: loads in one row until the project\'s skills are read, then says there are none at the same height', async () => {
+  const { useSkillsStore } = await import('@/stores/useSkillsStore');
+  useSkillsStore.setState({ skillsByDirectory: {} });
+  const picker = <SyncProvider sdk={sdk} directory=""><I18nProvider><SkillAutocomplete searchQuery="" onClose={() => undefined} onSkillSelect={() => undefined} /></I18nProvider></SyncProvider>;
+  await act(async () => root.render(picker));
+  const loadingRow = host.querySelector('[data-spinner]')?.closest('div');
+  expect(loadingRow).not.toBeNull();
+  expect(host.textContent).not.toContain('No skills found');
+
+  await act(async () => useSkillsStore.setState({ skillsByDirectory: { [directory]: [] } }));
+  expect(host.querySelector('[data-spinner]')).toBeNull();
+  const emptyRow = Array.from(host.querySelectorAll('div')).filter((node) => node.textContent === 'No skills found').pop();
+  // The same box, so the popup keeps its height between the two.
+  expect(emptyRow?.className.split(' ').filter((name) => name.startsWith('p'))).toEqual(
+    loadingRow?.className.split(' ').filter((name) => name.startsWith('p')),
+  );
+});

@@ -7,8 +7,13 @@
     bun2nix.inputs.nixpkgs.follows = "nixpkgs";
     # OpenCode CLI, pinned to the tag matching OpenChamber's OpenCode 2.x
     # requirement. Keep in sync with packages/electron/package.json
-    # (opencodeCli.version) and the @opencode/client pin. Bump all together.
-    opencode.url = "github:anomalyco/opencode/v2.2.1";
+    # (devDependencies."@opencode/server", the OpenCode the release desktop
+    # bundles) and the @opencode/client pin. Bump all together.
+    # OpenCode 2.3.0 targets Bun 1.4.4. Built with nixpkgs' Bun 1.4.2 it
+    # compiles, then exits on start with "Export named 'extension' not found
+    # in module 'ws'" (its ws workaround, anomalyco/opencode#61518), so keep
+    # nixpkgs on Bun 1.4.4 or newer.
+    opencode.url = "github:anomalyco/opencode/v2.4.4";
   };
 
   outputs =
@@ -26,7 +31,7 @@
       ];
       version = (builtins.fromJSON (builtins.readFile ./package.json)).version;
       opencodeCliVersion =
-        (builtins.fromJSON (builtins.readFile ./packages/electron/package.json)).opencodeCli.version;
+        (builtins.fromJSON (builtins.readFile ./packages/electron/package.json)).devDependencies."@opencode/server";
       opencodeTag =
         ((builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.opencode).original.ref or "no-tag";
     in
@@ -40,14 +45,14 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           # The desktop's Electron: the major is read from packages/electron
-          # devDependencies ("electron": "^44.9.0") at eval time, the same
-          # file that pins the bundled CLI, so an upstream bump fails
+          # devDependencies ("electron": "^45.0.0") at eval time, the same
+          # file that pins the bundled OpenCode, so an upstream bump fails
           # evaluation with the next step named instead of reaching the
           # runtime as a startup crash (2.4.0 shipped while the flake still
           # built electron_43, and every desktop launch died on "setZoomMode
           # is not a function"). Only the major is asserted: nixpkgs' minor
-          # is allowed to trail the caret range, the 44.x headers still carry
-          # every 44.0 API the app's code uses, and they drive the node-pty
+          # is allowed to trail the caret range, the same-major headers carry
+          # the major's APIs the app's code uses, and they drive the node-pty
           # rebuild either way.
           electronSpec =
             (builtins.fromJSON (builtins.readFile ./packages/electron/package.json)).devDependencies.electron;
@@ -57,12 +62,26 @@
               or (throw "packages/electron pins electron ${electronSpec}, but nixpkgs has no electron_${electronMajor}. Pin an older electron in packages/electron or wait for nixpkgs-unstable to carry the major.");
           opencode-cli =
             nixpkgs.lib.throwIf (opencodeTag != "v${opencodeCliVersion}")
-              "flake pins opencode ${opencodeTag}, but packages/electron pins opencode CLI ${opencodeCliVersion}; update the opencode input URL and run nix flake update opencode"
+              "flake pins opencode ${opencodeTag}, but packages/electron pins @opencode/server ${opencodeCliVersion}; update the opencode input URL and run nix flake update opencode"
               (
                 (pkgs.callPackage "${opencode}/nix/opencode.nix" {
                   node_modules = pkgs.callPackage "${opencode}/nix/node_modules.nix" {
                     rev = opencode.rev or "dirty";
-                    hash = (builtins.fromJSON (builtins.readFile "${opencode}/nix/hashes.json")).nodeModules.${system};
+                    # A tag can carry stale hashes: OpenCode's bot refreshes
+                    # nix/hashes.json on dev after the release, and v2.2.5
+                    # through v2.3.2 all changed dependencies after the last
+                    # refresh. Keyed by tag and system; a missing entry falls
+                    # back to upstream's. The hash also follows nixpkgs' Bun,
+                    # so a nixpkgs update in flake.lock can change it.
+                    hash =
+                      {
+                        "v2.4.4" = {
+                          aarch64-darwin = "sha256-LZGpF9q4xyk56xQXEQ8jatf7ExWsQstLlahAm+r1atE=";
+                          aarch64-linux = "sha256-nFQnXEX9xGiipXzWkFLSi3VNU8o/uw53wE93olovbME=";
+                          x86_64-linux = "sha256-9UT1bxXzWyavSQuQed8P7jBGd21qIPQYIA7fnn2K2jI=";
+                        };
+                      }.${opencodeTag}.${system}
+                        or (builtins.fromJSON (builtins.readFile "${opencode}/nix/hashes.json")).nodeModules.${system};
                   };
                 }).overrideAttrs
                   (old: {
@@ -89,6 +108,7 @@
           };
           openchamber-desktop = pkgs.callPackage ./nix/gui.nix {
             inherit self version;
+            notifier = if pkgs.stdenv.hostPlatform.isLinux then pkgs.callPackage ./nix/notifier.nix { inherit self version; } else null;
             opencodeCli = opencode-cli;
             src = openchamber.passthru.src;
             openchamberCore = openchamber.passthru.core;
@@ -96,10 +116,13 @@
           };
           gui = openchamber-desktop;
           default = openchamber;
+        }
+        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          openchamber-notifier = pkgs.callPackage ./nix/notifier.nix { inherit self version; };
         })
         // {
-          # The pinned OpenCode CLI that OpenChamber bundles, exposed on its
-          # own so hosts can use the same 2.x build as the system opencode.
+          # The pinned OpenCode CLI that OpenChamber's Nix packages run, exposed
+          # on its own so hosts can use the same 2.x build as the system opencode.
           opencode-cli = opencode-cli;
         }
       );

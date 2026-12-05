@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
+import { useUIStore } from '@/stores/useUIStore';
 import type { WorkflowRun } from './model';
 import { createWorkflowRunsStore } from './store';
 
@@ -15,6 +16,8 @@ const run = (overrides: Partial<WorkflowRun> = {}): WorkflowRun => ({
   currentPhase: null,
   phases: ['Audit'],
   agents: [],
+  steps: [],
+  questions: [],
   logs: [],
   ...overrides,
 });
@@ -65,6 +68,25 @@ describe('workflow runs store', () => {
     expect(state.byDirectory['/repo']).toBe('ready');
     expect(state.bySession.ses_a?.runs.map((entry) => entry.id)).toEqual(['wf_a']);
     expect(state.bySession.ses_b?.runs.map((entry) => entry.id)).toEqual(['wf_b']);
+  });
+
+  test('a directory read made after an event replaces that run, so a run without a session catches up after a reconnect', async () => {
+    let state: WorkflowRun['state'] = 'waiting';
+    const store = createWorkflowRunsStore(async () => [], async () => [run({ parentSessionId: null, state })]);
+    store.getState().apply(run({ parentSessionId: null, state: 'waiting' }));
+    state = 'completed';
+    await store.getState().loadDirectory(['/repo']);
+    expect(store.getState().bySession['']?.runs.map((entry) => entry.state)).toEqual(['completed']);
+  });
+
+  test('drops a directory read that was on its way when the runs were reset for another server', async () => {
+    const reply = deferred<WorkflowRun[]>();
+    const store = createWorkflowRunsStore(async () => [], () => reply.promise);
+    const loading = store.getState().loadDirectory(['/repo']);
+    store.getState().reset();
+    reply.resolve([run({ parentSessionId: null, state: 'waiting' })]);
+    await loading;
+    expect(store.getState().bySession['']).toBeUndefined();
   });
 
   test('keeps a run an event changed while a read was on its way', async () => {
@@ -119,6 +141,7 @@ describe('workflow runs store', () => {
   });
 
   test('reads again the sessions a surface asked about, after a gap in events', async () => {
+    useUIStore.setState({ agentWorkflowFeatureAvailable: true, agentWorkflowToolEnabled: true });
     let reads = 0;
     const store = createWorkflowRunsStore(async (sessionId) => {
       reads += 1;
@@ -132,5 +155,22 @@ describe('workflow runs store', () => {
 
     expect(reads).toBe(2);
     expect(store.getState().bySession.ses_parent?.runs.map((entry) => entry.state)).toEqual(['completed']);
+  });
+
+  test('after a gap while workflows are off, marks the lists unread instead of reading them', async () => {
+    let reads = 0;
+    const store = createWorkflowRunsStore(async (sessionId) => {
+      reads += 1;
+      return [run({ parentSessionId: sessionId })];
+    });
+    useUIStore.setState({ agentWorkflowFeatureAvailable: true, agentWorkflowToolEnabled: true });
+    await store.getState().load('ses_parent');
+    useUIStore.setState({ agentWorkflowToolEnabled: false });
+    store.getState().reloadLoaded();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(reads).toBe(1);
+    // The surfaces read it again once workflows are turned on.
+    expect(store.getState().bySession.ses_parent?.status).toBe('idle');
   });
 });

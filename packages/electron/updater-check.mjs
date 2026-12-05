@@ -6,15 +6,35 @@ const isMissingUpdateFeedError = (error) => {
   return MISSING_UPDATE_FEED_RE.test(message);
 };
 
-export const checkForDesktopUpdate = async ({ autoUpdater, currentVersion, pendingUpdate, compareVersions }) => {
+const NETWORK_ERROR_RE = /net::(ERR_[A-Z_]+)|\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH)\b/;
+
+export const describeCheckFailure = (error) => {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  const status = Number(error?.statusCode ?? /^(?:HttpError:\s*)?(\d{3})\b/.exec(message)?.[1]);
+  if (Number.isInteger(status) && status >= 400) return `HTTP ${status}`;
+  const network = NETWORK_ERROR_RE.exec(message);
+  if (network) return network[1] ?? network[2];
+  return message.split('\n')[0].trim().slice(0, 200) || 'unknown error';
+};
+
+const releaseNumbers = (version) => String(version ?? '').replace(/^v/, '').split('-')[0].split('.')
+  .map((part) => Number.parseInt(part, 10) || 0);
+
+export const isDowngrade = (nextVersion, currentVersion) => {
+  const next = releaseNumbers(nextVersion);
+  const current = releaseNumbers(currentVersion);
+  for (let index = 0; index < 3; index += 1) {
+    if ((next[index] || 0) !== (current[index] || 0)) return (next[index] || 0) < (current[index] || 0);
+  }
+  return false;
+};
+
+export const checkForDesktopUpdate = async ({ autoUpdater, currentVersion, pendingUpdate, missingFeedIsError = false }) => {
   let updateResult;
   try {
     updateResult = await autoUpdater.checkForUpdates();
   } catch (error) {
-    // Before the first Linux (or platform) release publishes its feed, electron-updater
-    // returns 404 for latest-*.yml. With no pending package, keep the first-release
-    // "no update" behavior. A failed feed must preserve an existing package.
-    if (isMissingUpdateFeedError(error) && !pendingUpdate) {
+    if (isMissingUpdateFeedError(error) && !pendingUpdate && !missingFeedIsError) {
       return {
         available: false,
         updateInfo: null,
@@ -23,18 +43,15 @@ export const checkForDesktopUpdate = async ({ autoUpdater, currentVersion, pendi
         pendingUpdate: null,
       };
     }
-    const detail = error instanceof Error && error.message ? `: ${error.message}` : '';
-    throw new Error(`Unable to check for updates${detail}. Check your network connection and try again.`, { cause: error });
+    throw new Error(`Unable to check for updates (${describeCheckFailure(error)})`, { cause: error });
   }
 
   const updateInfo = updateResult?.updateInfo;
-  const nextVersion =
-    (typeof updateInfo?.version === 'string' && updateInfo.version) ||
-    currentVersion;
-  const available = compareVersions(nextVersion, currentVersion) > 0;
-  // A check must not drop the payload state of the version already on disk:
-  // desktop_restart installs only while `downloaded` is set, so replacing this
-  // object after a download turns "Restart to Update" into a plain restart.
+  const available = updateResult?.isUpdateAvailable === true
+    && typeof updateInfo?.version === 'string'
+    && updateInfo.version.length > 0;
+  const nextVersion = available ? updateInfo.version : currentVersion;
+  const downgrade = available && isDowngrade(nextVersion, currentVersion);
   const sameVersion = pendingUpdate?.version === nextVersion;
   return {
     available,
@@ -46,6 +63,7 @@ export const checkForDesktopUpdate = async ({ autoUpdater, currentVersion, pendi
           ...(sameVersion ? pendingUpdate : {}),
           version: nextVersion,
           electronUpdate: updateResult,
+          downgrade,
         }
       : null,
   };
@@ -71,7 +89,6 @@ export const downloadPendingDesktopUpdate = async ({ autoUpdater, state }) => {
   }
   if (pendingUpdate.downloaded) return;
 
-  // The promise also resolves for cached payloads, which may emit no event.
   state.updateDownloadPromise = Promise.resolve(autoUpdater.downloadUpdate()).then((files) => {
     markDesktopUpdateDownloaded(state.pendingUpdate, {
       version: pendingUpdate.version,
