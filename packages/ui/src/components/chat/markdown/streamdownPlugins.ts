@@ -1,18 +1,37 @@
 import { cjk } from '@streamdown/cjk';
 import { createMathPlugin } from '@streamdown/math';
-import { defaultRehypePlugins, defaultRemarkPlugins, type MathPlugin, type StreamdownProps } from 'streamdown';
-import type { Processor } from 'unified';
+import { defaultRehypePlugins, defaultRemarkPlugins, type CjkPlugin, type MathPlugin, type StreamdownProps } from 'streamdown';
+import type { Pluggable, Plugin, Processor } from 'unified';
 import type { Root, RootContent } from 'mdast';
 import rehypeSanitize from 'rehype-sanitize';
+import { remarkAlerts, MARKDOWN_ALERT_KINDS } from './remarkAlerts';
 import { remarkDisclosures } from './remarkDisclosures';
 import { remarkMathCompatibility } from './remarkMathCompatibility';
 import { rehypeMarkdownPolicy, rehypeRestoreMarkdownLinks } from './rehypeMarkdownPolicy';
+import { rehypeTextDirection } from './rehypeTextDirection';
 import { isInvisibleText } from '@/lib/invisibleText';
 
-export const markdownCjk = cjk;
+// external: https://github.com/micromark/micromark#syntax-extensions GFM and CJK registrations merge, so both must disable single tildes.
+const strictTildes = { singleTilde: false } as const;
+const gfmEntry = defaultRemarkPlugins.gfm as [Plugin, Record<string, unknown>];
+const defaultRemarkPluginList: Pluggable[] = [
+  [gfmEntry[0], strictTildes],
+  ...Object.values(defaultRemarkPlugins).filter((plugin) => plugin !== defaultRemarkPlugins.gfm),
+];
+
+// external: https://www.npmjs.com/package/@streamdown/cjk/v/1.0.4 The pinned CJK plugin appends strikethrough last.
+const cjkStrikethrough = cjk.remarkPluginsAfter.at(-1) as Plugin;
+const markdownCjk: CjkPlugin = {
+  ...cjk,
+  remarkPluginsAfter: [...cjk.remarkPluginsAfter.slice(0, -1), [cjkStrikethrough, strictTildes]],
+};
+
+export function getMarkdownCjk(singleTilde = false): CjkPlugin {
+  return singleTilde ? cjk : markdownCjk;
+}
+
 const officialMath = createMathPlugin({ singleDollarTextMath: false });
-// Streamdown appends math's remark plugin after the configured remark plugins.
-// Keeping the compatibility transformer here makes it run after remark-math.
+// external: https://github.com/vercel/streamdown Streamdown appends the math remark plugin after configured remark plugins; compatibility runs inside it after remark-math.
 export const markdownMath: MathPlugin = {
   ...officialMath,
   remarkPlugin: function markdownMathSyntax(this: Processor) {
@@ -26,8 +45,9 @@ const schema: NonNullable<Parameters<typeof rehypeSanitize>[0]> = {
   strip: ['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'form'],
   attributes: {
     '*': ['align', 'alt', 'checked', 'colSpan', 'height', 'media', 'open', 'rowSpan', 'start', 'title', 'width'],
-    a: ['href', 'id', 'ariaDescribedBy', 'ariaLabel', 'dataFootnoteRef', 'dataFootnoteBackref', 'dataOcLinkSource'],
-    code: [['className', /^language-[\w#+.-]+$/, 'math-inline', 'math-display'], 'metastring'],
+    a: ['href', 'id', 'ariaDescribedBy', 'ariaLabel', 'dataFootnoteRef', 'dataFootnoteBackref', 'dataOcLinkSource', 'dataOcReference', 'dataOcGuestLink'],
+    // external: https://docs.gitlab.com/user/project/merge_requests/reviews/suggestions/ Suggestion fence languages can include colon-delimited line ranges.
+    code: [['className', /^language-[\w#+.:-]+$/, 'math-inline', 'math-display'], 'metastring'],
     img: ['src', 'srcSet', 'alt', 'dataOcMediaSource'],
     source: ['src', 'srcSet', 'type', 'media', 'dataOcMediaSource'],
     video: ['src', 'controls', 'playsInline', 'preload', 'dataOcMediaSource'],
@@ -37,9 +57,8 @@ const schema: NonNullable<Parameters<typeof rehypeSanitize>[0]> = {
     ol: [['className', 'contains-task-list']],
     section: ['dataFootnotes', ['className', 'footnotes']],
     h2: ['id', ['className', 'sr-only']],
+    blockquote: [['dataOcAlert', ...MARKDOWN_ALERT_KINDS]],
   },
-  // href has already passed the application URL classifier. Media still only
-  // uses HTTP(S)/relative src; local files travel as validated source metadata.
   protocols: { src: ['http', 'https'] },
   clobberPrefix: '',
   required: { input: { type: 'checkbox', disabled: true } },
@@ -71,11 +90,14 @@ function remarkSessionLinks() {
   };
 }
 
-// Static mode parses the whole document without the streaming BlockComponent.
-// Match the original top-level source policy without stripping inline joiners.
+export function remarkLiteralText(this: Processor) {
+  const data = this.data();
+  (data.micromarkExtensions ??= []).push({ disable: { null: ['htmlFlow', 'htmlText', 'characterReference'] } });
+}
+
 function remarkVisibleBlocks() {
   return (tree: Root, file: { value: string | Uint8Array }) => {
-    // Micromark omits a leading BOM before assigning source offsets.
+    // external: https://github.com/micromark/micromark/blob/main/packages/micromark/dev/lib/preprocess.js Micromark omits the initial BOM from source offsets.
     const source = String(file.value).replace(/^\uFEFF/, '');
     tree.children = tree.children.filter((node) => {
       const start = node.position?.start.offset;
@@ -85,19 +107,23 @@ function remarkVisibleBlocks() {
   };
 }
 
-function createOptions(allowRawHtml: boolean, isVSCode: boolean): Pick<StreamdownProps, 'remarkPlugins' | 'rehypePlugins'> {
+function createOptions(allowRawHtml: boolean, isVSCode: boolean, singleTilde: boolean): Pick<StreamdownProps, 'remarkPlugins' | 'rehypePlugins'> {
   return {
-    remarkPlugins: [...Object.values(defaultRemarkPlugins), remarkDisclosures, remarkVisibleBlocks, remarkSessionLinks],
+    remarkPlugins: [...(singleTilde ? Object.values(defaultRemarkPlugins) : defaultRemarkPluginList), remarkDisclosures, remarkAlerts, remarkVisibleBlocks, remarkSessionLinks],
     rehypePlugins: [
       ...(allowRawHtml ? [defaultRehypePlugins.raw] : []),
       [rehypeMarkdownPolicy, { isVSCode }],
       [rehypeSanitize, schema],
       defaultRehypePlugins.harden,
       rehypeRestoreMarkdownLinks,
+      rehypeTextDirection,
     ],
   };
 }
-const policies = [createOptions(false, false), createOptions(false, true), createOptions(true, false), createOptions(true, true)];
-export function getMarkdownProcessingOptions(allowRawHtml: boolean, isVSCode: boolean): Pick<StreamdownProps, 'remarkPlugins' | 'rehypePlugins'> {
-  return policies[(allowRawHtml ? 2 : 0) + (isVSCode ? 1 : 0)];
+const policies = [false, true].flatMap(singleTilde => [
+  createOptions(false, false, singleTilde), createOptions(false, true, singleTilde),
+  createOptions(true, false, singleTilde), createOptions(true, true, singleTilde),
+]);
+export function getMarkdownProcessingOptions(allowRawHtml: boolean, isVSCode: boolean, singleTilde = false): Pick<StreamdownProps, 'remarkPlugins' | 'rehypePlugins'> {
+  return policies[(singleTilde ? 4 : 0) + (allowRawHtml ? 2 : 0) + (isVSCode ? 1 : 0)];
 }

@@ -1,13 +1,13 @@
 import React from 'react';
-import { renderMermaidASCII, renderMermaidSVG } from 'beautiful-mermaid';
+import { createPortal } from 'react-dom';
 import type { CustomRendererProps } from 'streamdown';
-import { Button } from '@/components/ui/button';
-import { Icon } from '@/components/icon/Icon';
+import { ToolbarTooltipButton } from '@/components/ui/action-toolbar';
 import { useI18n } from '@/lib/i18n';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { useUIStore } from '@/stores/useUIStore';
 import { useMarkdownPresentation } from './MarkdownPresentationContext';
 import { createMermaidViewerController, MERMAID_BLOCK_SELECTOR } from './mermaidViewer';
+import { loadedMermaidRenderers, loadMermaidRenderers, type MermaidRenderers } from './mermaidRenderers';
 
 type MermaidResult = { svg?: string; ascii?: string };
 const renderCache = new Map<string, MermaidResult>();
@@ -21,9 +21,8 @@ const screenColors = {
   border: 'var(--interactive-border)',
 };
 
-// Keep the original 100-entry LRU across row remounts and fullscreen previews.
-// CSS variable colors let one geometry result serve every screen theme.
-function renderDiagram(source: string, mode: 'svg' | 'ascii'): MermaidResult {
+function renderDiagram(renderers: MermaidRenderers, source: string, mode: 'svg' | 'ascii'): MermaidResult {
+  const { renderMermaidASCII, renderMermaidSVG } = renderers;
   const key = `${mode}:${source}`;
   const cached = renderCache.get(key);
   if (cached) {
@@ -48,8 +47,6 @@ function renderDiagram(source: string, mode: 'svg' | 'ascii'): MermaidResult {
   return result;
 }
 
-// The viewer mutates viewBox inside this SVG. Unrelated toolbar/context updates
-// must leave that subtree alone; only a new diagram replaces its markup.
 const MermaidSvg = React.memo(function MermaidSvg({ svg, viewer }: { svg: string; viewer: boolean }) {
   return (
     <div
@@ -61,7 +58,7 @@ const MermaidSvg = React.memo(function MermaidSvg({ svg, viewer }: { svg: string
 });
 
 export function MarkdownMermaid({ code, isIncomplete }: CustomRendererProps) {
-  const { theme, purpose, mermaidControls: controls, onShowPopup, allowMermaidWheelEvents } = useMarkdownPresentation();
+  const { theme, purpose, mermaidControls: controls, onShowPopup } = useMarkdownPresentation();
   const mode = useUIStore((state) => state.mermaidRenderingMode);
   const { t } = useI18n();
   const host = React.useRef<HTMLDivElement>(null);
@@ -69,16 +66,22 @@ export function MarkdownMermaid({ code, isIncomplete }: CustomRendererProps) {
   const [copied, setCopied] = React.useState(false);
   const copyTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const source = code.trimEnd();
+  const [renderers, setRenderers] = React.useState(loadedMermaidRenderers);
+  React.useEffect(() => {
+    if (renderers || isIncomplete) return;
+    let cancelled = false;
+    loadMermaidRenderers().then((loaded) => { if (!cancelled) setRenderers(() => loaded); }, () => {});
+    return () => { cancelled = true; };
+  }, [renderers, isIncomplete]);
   const result = React.useMemo(
-    () => isIncomplete ? null : renderDiagram(source, mode),
-    [source, isIncomplete, mode],
+    () => isIncomplete || !renderers ? null : renderDiagram(renderers, source, mode),
+    [renderers, source, isIncomplete, mode],
   );
   const svg = result?.svg;
   const text = result?.ascii || source;
 
   React.useEffect(() => {
     if (!host.current || !svg || purpose) return;
-    // Button visibility does not disable drag, pinch or modified-wheel zoom.
     const active = createMermaidViewerController(host.current);
     controller.current = active;
     return () => {
@@ -91,8 +94,6 @@ export function MarkdownMermaid({ code, isIncomplete }: CustomRendererProps) {
     if (copyTimer.current) clearTimeout(copyTimer.current);
   }, []);
 
-  // Exports need self-contained colors and the original, uncropped geometry.
-  // Resolve only our known palette references; never serialize the panned DOM.
   const exportSvg = () => {
     const colors = {
       'var(--surface-elevated)': theme.colors.surface.elevated,
@@ -145,58 +146,63 @@ export function MarkdownMermaid({ code, isIncomplete }: CustomRendererProps) {
     URL.revokeObjectURL(url);
   };
 
+  const panZoom = controls.showPanZoomControls && Boolean(svg);
+  const canDownload = controls.download && Boolean(svg);
+  const showToolbar = !purpose && (panZoom || controls.copy || canDownload);
+
+  const buttons = (
+    <>
+      {panZoom && (
+        <>
+          <ToolbarTooltipButton label={t('markdownRenderer.mermaid.actions.zoomInTitle')} icon="zoom-in" onClick={() => controller.current?.zoomIn()} />
+          <ToolbarTooltipButton label={t('markdownRenderer.mermaid.actions.zoomOutTitle')} icon="zoom-out" onClick={() => controller.current?.zoomOut()} />
+          <ToolbarTooltipButton label={t('markdownRenderer.mermaid.actions.resetViewTitle')} icon="focus-3" onClick={() => controller.current?.fit()} />
+        </>
+      )}
+      {controls.copy && (
+        <ToolbarTooltipButton
+          label={t(copied ? 'markdownRenderer.code.actions.copiedTitle' : 'markdownRenderer.mermaid.actions.copyTitle')}
+          icon="file-copy"
+          done={copied}
+          onClick={() => { void copy(); }}
+        />
+      )}
+      {canDownload && (
+        <ToolbarTooltipButton label={t('markdownRenderer.mermaid.actions.downloadSvgTitle')} icon="download" onClick={download} />
+      )}
+    </>
+  );
+
   return (
-    <div
-      ref={host}
-      dir="ltr"
-      data-streamdown="mermaid-block"
-      data-oc-mermaid-source={source}
-      data-mermaid-render={svg ? 'svg' : 'ascii'}
-      onClick={preview}
-      onWheelCapture={(event) => {
-        if (!allowMermaidWheelEvents && !event.ctrlKey && !event.metaKey) event.stopPropagation();
-      }}
-    >
-      <div data-streamdown="mermaid-scroll">
-        {svg ? (
-          <div data-streamdown="mermaid-viewport">
-            <MermaidSvg svg={purpose ? exportSvg() : svg} viewer={!purpose} />
-          </div>
-        ) : (
-          <pre data-streamdown="mermaid-ascii">{text}</pre>
-        )}
-      </div>
-      {!purpose && (
+    <div data-streamdown="mermaid-frame" className="group/mermaid">
+      {showToolbar && controls.toolbarSlot ? createPortal(buttons, controls.toolbarSlot) : null}
+      {showToolbar && !controls.toolbarSlot && (
         <div
           data-streamdown="mermaid-toolbar"
           data-export-ignore
-          className="absolute top-1 inset-e-2 flex items-center gap-1"
+          className="flex h-6 items-center justify-end gap-0.5 opacity-0 transition-opacity duration-150 has-[:focus-visible]:opacity-100 group-hover/mermaid:opacity-100 pointer-coarse:opacity-100"
         >
-          {controls.showPanZoomControls && svg && (
-            <>
-              <Button variant="ghost" size="xs" title={t('markdownRenderer.mermaid.actions.zoomInTitle')} onClick={() => controller.current?.zoomIn()}>
-                <Icon name="add" className="size-3.5" />
-              </Button>
-              <Button variant="ghost" size="xs" title={t('markdownRenderer.mermaid.actions.zoomOutTitle')} onClick={() => controller.current?.zoomOut()}>
-                <Icon name="subtract" className="size-3.5" />
-              </Button>
-              <Button variant="ghost" size="xs" title={t('markdownRenderer.mermaid.actions.resetViewTitle')} onClick={() => controller.current?.fit()}>
-                <Icon name="refresh" className="size-3.5" />
-              </Button>
-            </>
-          )}
-          {controls.copy && (
-            <Button variant="ghost" size="xs" title={t(copied ? 'markdownRenderer.code.actions.copiedTitle' : 'markdownRenderer.mermaid.actions.copyTitle')} onClick={copy}>
-              <Icon name={copied ? 'check' : 'file-copy'} className="size-3.5" />
-            </Button>
-          )}
-          {controls.download && svg && (
-            <Button variant="ghost" size="xs" title={t('markdownRenderer.mermaid.actions.downloadSvgTitle')} onClick={download}>
-              <Icon name="download" className="size-3.5" />
-            </Button>
-          )}
+          {buttons}
         </div>
       )}
+      <div
+        ref={host}
+        dir="ltr"
+        data-streamdown="mermaid-block"
+        data-oc-mermaid-source={source}
+        data-mermaid-render={svg ? 'svg' : 'ascii'}
+        onClick={preview}
+      >
+        <div data-streamdown="mermaid-scroll">
+          {svg ? (
+            <div data-streamdown="mermaid-viewport">
+              <MermaidSvg svg={purpose ? exportSvg() : svg} viewer={!purpose} />
+            </div>
+          ) : (
+            <pre data-streamdown="mermaid-ascii">{text}</pre>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -6,9 +6,10 @@ import {
   subscribeBrowserTabLoadRequests,
   wasBrowserTabOpenedWithAddress,
 } from '../lib/browser/devServerWait';
+import { keepFileDraft, readFileDraft, useFileDraftsStore } from '../lib/fileDrafts';
 import { useFilesViewTabsStore } from './useFilesViewTabsStore';
 import { useTerminalStore } from './useTerminalStore';
-import { useUIStore } from './useUIStore';
+import { DEFAULT_CONTEXT_EDITOR_TREE_WIDTH, useUIStore } from './useUIStore';
 
 const getContextPanelTabs = (directory: string) => useUIStore.getState().contextPanelByDirectory[directory]?.tabs ?? [];
 
@@ -16,12 +17,39 @@ const getTerminalTab = (directory: string) => getContextPanelTabs(directory).fin
 const originalPersistOptions = useUIStore.persist.getOptions();
 
 beforeEach(() => {
-  useUIStore.setState({ contextPanelByDirectory: {}, contextRailOrder: [] });
+  useUIStore.setState({ contextPanelByDirectory: {}, contextZoneReturnStack: {}, contextRailOrder: [], contextZoneSizes: {} });
+  useFileDraftsStore.setState({ drafts: {}, pendingClose: null });
   useTerminalStore.getState().clearAll();
 });
 
 describe('useUIStore preview file tabs', () => {
   const fileTabs = () => getContextPanelTabs('/repo').filter((tab) => tab.mode === 'file');
+
+  test('keeps edge spaces in file targets, navigation, and restored tab identity', async () => {
+    const paths = ['/repo/report.md', '/repo/  report.md', '/repo/report.md  '];
+    for (const path of paths) {
+      useUIStore.getState().openContextFile('/repo', path);
+      expect(useUIStore.getState().pendingFileFocusPath).toBe(path);
+    }
+    useUIStore.getState().openContextFileAtLine('/repo', paths[2], 12, 3);
+    useUIStore.getState().openContextPanelTab('/repo', { mode: 'file', targetPath: paths[2], dedupeKey: paths[2] });
+    expect(useUIStore.getState().pendingFileNavigation).toEqual({ path: paths[2], line: 12, column: 3 });
+    expect(fileTabs().map((tab) => tab.targetPath)).toEqual(paths);
+    expect(fileTabs().map((tab) => tab.id)).toEqual(paths.map((path) => `file:${path}`));
+    const state = useUIStore.getState();
+    useUIStore.persist.setOptions({ storage: {
+      getItem: () => ({ state, version: originalPersistOptions.version }),
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    } });
+    try {
+      await useUIStore.persist.rehydrate();
+      expect(fileTabs().map((tab) => tab.targetPath)).toEqual(paths);
+      expect(fileTabs().map((tab) => tab.id)).toEqual(paths.map((path) => `file:${path}`));
+    } finally {
+      useUIStore.persist.setOptions(originalPersistOptions);
+    }
+  });
 
   test('a preview replaces the previous preview in its slot instead of adding a tab', () => {
     const store = useUIStore.getState();
@@ -93,6 +121,35 @@ describe('useUIStore preview file tabs', () => {
       ['/repo/c.ts', true],
     ]);
   });
+
+  test('a preview holding unsaved text stays open as a regular tab when the next preview opens', () => {
+    const store = useUIStore.getState();
+    store.openContextFile('/repo', '/repo/a.ts', { preview: true });
+    useFilesViewTabsStore.getState().addOpenPath('/repo', '/repo/a.ts');
+    keepFileDraft('/repo/a.ts', { draft: 'edited', lineEnding: '\n' });
+
+    store.openContextFile('/repo', '/repo/b.ts', { preview: true });
+
+    expect(fileTabs().map((tab) => [tab.targetPath, tab.preview])).toEqual([
+      ['/repo/a.ts', false],
+      ['/repo/b.ts', true],
+    ]);
+    expect(useFilesViewTabsStore.getState().byRoot['/repo']?.openPaths).toContain('/repo/a.ts');
+    expect(readFileDraft('/repo/a.ts')?.draft).toBe('edited');
+  });
+
+  test('closing a file tab drops its unsaved text, and only its own', () => {
+    const store = useUIStore.getState();
+    store.openContextFile('/repo', '/repo/a.ts');
+    store.openContextFile('/repo', '/repo/b.ts');
+    keepFileDraft('/repo/a.ts', { draft: 'edited a', lineEnding: '\n' });
+    keepFileDraft('/repo/b.ts', { draft: 'edited b', lineEnding: '\n' });
+
+    store.closeContextFile('/repo', '/repo/a.ts');
+
+    expect(readFileDraft('/repo/a.ts')).toBeNull();
+    expect(readFileDraft('/repo/b.ts')?.draft).toBe('edited b');
+  });
 });
 
 describe('useUIStore Tracker tabs', () => {
@@ -158,12 +215,11 @@ describe('useUIStore Tracker tabs', () => {
     store.openContextPanelTab('/repo', { mode: 'diff', diffScope: 'pr', targetDirectory: '/other' });
     expect(getContextPanelTabs('/repo').find((tab) => tab.mode === 'diff')?.targetDirectory).toBe('/other');
 
-    store.openContextPanelTab('/repo', { mode: 'git' });
-    store.openContextSurface('/repo', 'diff');
+    store.openContextSurface('/repo', 'git');
 
-    const diffTab = getContextPanelTabs('/repo').find((tab) => tab.mode === 'diff');
-    expect(diffTab?.targetDirectory).toBeNull();
-    expect(useUIStore.getState().contextPanelByDirectory['/repo'].activeTabId).toBe(diffTab?.id ?? '');
+    const gitTab = getContextPanelTabs('/repo').find((tab) => tab.mode === 'git');
+    expect(gitTab?.targetDirectory).toBeNull();
+    expect(useUIStore.getState().contextPanelByDirectory['/repo'].activeTabId).toBe(gitTab?.id ?? '');
   });
 });
 
@@ -183,26 +239,26 @@ describe('useUIStore context panel tabs', () => {
     useUIStore.getState().openContextPanelTab('/repo', { mode: 'diff', diffScope: 'working' });
     useUIStore.getState().openContextPanelTab('/repo', { mode: 'walkthrough' });
     useUIStore.getState().openContextPanelTab('/repo', { mode: 'diff', diffScope: 'pr' });
-    const diffTabs = getContextPanelTabs('/repo').filter((tab) => tab.mode === 'diff');
-    expect(diffTabs).toHaveLength(1);
-    expect(diffTabs[0].diffScope).toBe('pr');
-    expect(useUIStore.getState().contextPanelByDirectory['/repo'].activeTabId).toBe(diffTabs[0].id);
+    const gitTabs = getContextPanelTabs('/repo').filter((tab) => tab.mode === 'git');
+    expect(gitTabs).toHaveLength(1);
+    expect(gitTabs[0].diffScope).toBe('pr');
+    expect(useUIStore.getState().contextPanelByDirectory['/repo'].activeTabId).toBe(gitTabs[0].id);
   });
 
   test('leaves the scope to the view when Changes opens without one', () => {
     useUIStore.getState().openContextPanelTab('/repo', { mode: 'diff' });
     useUIStore.getState().openContextPanelTab('/repo', { mode: 'file', targetPath: '/repo/README.md' });
-    expect(getContextPanelTabs('/repo').find((tab) => tab.mode === 'diff')?.diffScope).toBeNull();
+    expect(getContextPanelTabs('/repo').find((tab) => tab.mode === 'git')?.diffScope).toBeNull();
 
     useUIStore.getState().openContextPanelTab('/repo', { mode: 'diff', stagedDiff: true });
-    expect(getContextPanelTabs('/repo').find((tab) => tab.mode === 'diff')?.diffScope).toBe('staged');
+    expect(getContextPanelTabs('/repo').find((tab) => tab.mode === 'git')?.diffScope).toBe('staged');
   });
 
   test('preserves Commit mode when context tabs are normalized', () => {
     useUIStore.getState().openContextPanelTab('/repo', { mode: 'diff', diffScope: 'commit' });
     useUIStore.getState().openContextPanelTab('/repo', { mode: 'file', targetPath: '/repo/README.md' });
-    const diffTab = getContextPanelTabs('/repo').find((tab) => tab.mode === 'diff');
-    expect(diffTab?.diffScope).toBe('commit');
+    const gitTab = getContextPanelTabs('/repo').find((tab) => tab.mode === 'git');
+    expect(gitTab?.diffScope).toBe('commit');
   });
 
   test('updates readOnly when an existing chat tab is reopened', () => {
@@ -264,7 +320,6 @@ describe('useUIStore context panel tabs', () => {
         [directory]: {
           isOpen: true,
           expanded: false,
-          widthByMode: {},
           touchedAt: 1,
           activeTabId: 'plan:proj_1:plan-1',
           tabs: [
@@ -282,10 +337,10 @@ describe('useUIStore context panel tabs', () => {
     useUIStore.getState().openContextPanelTab(directory, { mode: 'diff' });
 
     const tabs = useUIStore.getState().contextPanelByDirectory[directory]?.tabs ?? [];
-    expect(tabs.map((tab) => tab.mode)).toEqual(['diff']);
+    expect(tabs.map((tab) => tab.mode)).toEqual(['git']);
   });
 
-  test('ignores width fractions persisted by older builds and keeps the pixel width', async () => {
+  test('ignores width fractions persisted by older builds', async () => {
     const directory = '/repo';
     useUIStore.persist.setOptions({ storage: {
       getItem: () => ({
@@ -321,7 +376,48 @@ describe('useUIStore context panel tabs', () => {
 
       const panel = useUIStore.getState().contextPanelByDirectory[directory];
       expect(panel).not.toHaveProperty('widthFractionByMode');
-      expect(panel?.widthByMode).toEqual({ walkthrough: 800 });
+      expect(panel).not.toHaveProperty('widthByMode');
+      expect(useUIStore.getState().contextZoneSizes).toEqual({});
+    } finally {
+      useUIStore.persist.setOptions(originalPersistOptions);
+    }
+  });
+
+  test('an open Changes tab saved by older builds reopens as the Git surface with its scope and file', async () => {
+    const directory = '/repo';
+    const legacyTab = (id: string, mode: string, extra: Record<string, unknown> = {}) => ({
+      id, mode, dedupeKey: mode, targetPath: null, label: null, touchedAt: 1, ...extra,
+    });
+    useUIStore.persist.setOptions({ storage: {
+      getItem: () => ({
+        version: 20,
+        state: {
+          contextPanelByDirectory: {
+            [directory]: {
+              isOpen: false,
+              expanded: false,
+              touchedAt: 1,
+              activeTabId: 'git',
+              zones: { left: { isOpen: true, expanded: false, activeTabId: 'diff' } },
+              tabs: [
+                legacyTab('git', 'git'),
+                legacyTab('diff', 'diff', { targetPath: 'src/app.ts', diffScope: 'commit' }),
+              ],
+            },
+          },
+        },
+      }),
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    } });
+
+    try {
+      useUIStore.setState(useUIStore.getInitialState(), true);
+      await useUIStore.persist.rehydrate();
+
+      const panel = useUIStore.getState().contextPanelByDirectory[directory];
+      expect(panel?.tabs.map((tab) => [tab.id, tab.diffScope, tab.targetPath])).toEqual([['git', 'commit', 'src/app.ts']]);
+      expect(panel?.zones?.left).toEqual({ isOpen: true, expanded: false, activeTabId: 'git' });
     } finally {
       useUIStore.persist.setOptions(originalPersistOptions);
     }
@@ -450,7 +546,6 @@ describe('useUIStore context panel tabs', () => {
         '/repo-worktree': {
           isOpen: true,
           expanded: false,
-          widthByMode: {},
           touchedAt: 1,
           activeTabId: 'terminal',
           tabs: [
@@ -485,7 +580,6 @@ describe('useUIStore context panel tabs', () => {
         '/repo-worktree': {
           isOpen: true,
           expanded: false,
-          widthByMode: {},
           touchedAt: 1,
           activeTabId: 'terminal',
           tabs: [
@@ -529,7 +623,6 @@ describe('useUIStore context panel tabs', () => {
         '/repo-worktree': {
           isOpen: true,
           expanded: false,
-          widthByMode: {},
           touchedAt: 1,
           activeTabId: 'git',
           tabs: [
@@ -605,7 +698,7 @@ describe('useUIStore openContextSurface', () => {
 
     const state = useUIStore.getState().contextPanelByDirectory[directory];
     expect(state?.isOpen).toBe(true);
-    expect(state?.tabs.map((tab) => tab.mode)).toEqual(['diff']);
+    expect(state?.tabs.map((tab) => tab.mode)).toEqual(['git']);
   });
 
   test('activates the existing tab of the requested mode instead of duplicating it', () => {
@@ -615,8 +708,8 @@ describe('useUIStore openContextSurface', () => {
     useUIStore.getState().openContextSurface(directory, 'diff');
 
     const state = useUIStore.getState().contextPanelByDirectory[directory];
-    expect(state?.tabs.filter((tab) => tab.mode === 'diff')).toHaveLength(1);
-    expect(state?.activeTabId).toBe('diff');
+    expect(state?.tabs.filter((tab) => tab.mode === 'git')).toHaveLength(1);
+    expect(state?.activeTabId).toBe('git');
     expect(state?.isOpen).toBe(true);
   });
 
@@ -626,7 +719,7 @@ describe('useUIStore openContextSurface', () => {
 
     const state = useUIStore.getState().contextPanelByDirectory[directory];
     expect(state?.isOpen).toBe(false);
-    expect(state?.tabs.map((tab) => tab.mode)).toEqual(['diff']);
+    expect(state?.tabs.map((tab) => tab.mode)).toEqual(['git']);
   });
 
   test('does nothing for content-driven modes without existing content', () => {
@@ -873,7 +966,7 @@ describe('useUIStore closeContextPanelTab surface stability', () => {
     expect(state?.tabs.map((tab) => tab.mode)).toEqual(['terminal']);
   });
 
-  test('closing the last file tab keeps the file surface on its empty editor tab', () => {
+  test('closing the last file tab keeps the file surface on its empty editor tab and the tree as the user left it', () => {
     useUIStore.getState().openContextPanelTab(directory, { mode: 'terminal' });
     useUIStore.getState().openContextFile(directory, '/repo/a.ts');
     useUIStore.setState({ contextEditorTreeVisible: false });
@@ -889,8 +982,10 @@ describe('useUIStore closeContextPanelTab surface stability', () => {
     expect(activeTab?.mode).toBe('file');
     expect(activeTab?.targetPath).toBe(null);
     expect(state?.tabs.map((tab) => tab.mode)).toEqual(['terminal', 'file']);
-    expect(useUIStore.getState().contextEditorTreeVisible).toBe(true);
-    expect(state?.widthByMode).toEqual(stateBefore?.widthByMode);
+    expect(useUIStore.getState().contextEditorTreeVisible).toBe(false);
+
+    useUIStore.getState().openContextFile(directory, '/repo/b.ts');
+    expect(useUIStore.getState().contextEditorTreeVisible).toBe(false);
   });
 
   test('closing the empty editor tab itself still closes the file surface', () => {
@@ -953,8 +1048,7 @@ describe('useUIStore closeContextPanelTabs bulk', () => {
     expect(activeTab?.mode).toBe('file');
     expect(activeTab?.targetPath).toBe(null);
     expect(state?.tabs.some((tab) => tab.mode === 'terminal')).toBe(true);
-    expect(useUIStore.getState().contextEditorTreeVisible).toBe(true);
-    expect(state?.widthByMode).toEqual(state0?.widthByMode);
+    expect(useUIStore.getState().contextEditorTreeVisible).toBe(false);
   });
 
   test('closing only inactive-mode tabs leaves the active tab and panel intact', () => {
@@ -993,31 +1087,34 @@ describe('useUIStore closeContextPanelTabs bulk', () => {
   });
 });
 
-describe('useUIStore per-surface panel widths', () => {
+describe('useUIStore zone sizes', () => {
   const directory = '/repo';
 
-  test('setContextPanelWidth stores a clamped manual width for one mode only', () => {
-    useUIStore.getState().openContextPanelTab(directory, { mode: 'diff' });
-    useUIStore.getState().setContextPanelWidth(directory, 'diff', 700);
-    useUIStore.getState().setContextPanelWidth(directory, 'git', 100);
+  test('a resize sets one clamped size for the zone, whatever surface it shows', () => {
+    const store = useUIStore.getState();
+    store.openContextPanelTab(directory, { mode: 'diff' });
+    store.setContextZoneSize('right', 700.4);
+    store.openContextPanelTab(directory, { mode: 'git' });
 
-    const state = useUIStore.getState().contextPanelByDirectory[directory];
-    expect(state?.widthByMode.diff).toBe(700);
-    expect(state?.widthByMode.git).toBe(320);
-    expect(state?.widthByMode.browser).toBe(undefined);
+    expect(useUIStore.getState().contextZoneSizes).toEqual({ right: 700 });
+    store.setContextZoneSize('right', 100);
+    store.setContextZoneSize('bottom', 50);
+    expect(useUIStore.getState().contextZoneSizes).toEqual({ right: 320, bottom: 160 });
   });
 
-  test('a later resize replaces the remembered width', () => {
+  test('another project or worktree opens the zone at the same size', () => {
     const store = useUIStore.getState();
-    store.setContextPanelWidth(directory, 'walkthrough', 800);
-    store.setContextPanelWidth(directory, 'walkthrough', 600.4);
-    const panel = useUIStore.getState().contextPanelByDirectory[directory];
-    expect(panel?.widthByMode.walkthrough).toBe(600);
+    store.openContextPanelTab(directory, { mode: 'diff' });
+    store.setContextZoneSize('right', 760);
+    store.openContextPanelTab('/repo-worktree', { mode: 'git' });
+
+    expect(useUIStore.getState().contextZoneSizes.right).toBe(760);
+    expect(useUIStore.getState().contextPanelByDirectory['/repo-worktree']).not.toHaveProperty('sizeByZone');
   });
 
-  test('tree resizing and visibility changes preserve the full editor width', () => {
+  test('tree resizing and visibility changes preserve the zone width', () => {
     const store = useUIStore.getState();
-    store.setContextPanelWidth(directory, 'file', 800);
+    store.setContextZoneSize('right', 800);
     store.openContextFile(directory, '/repo/a.ts');
     store.setContextEditorTreeWidth(260);
     store.toggleContextEditor();
@@ -1028,45 +1125,115 @@ describe('useUIStore per-surface panel widths', () => {
     const fileIds = useUIStore.getState().contextPanelByDirectory[directory]?.tabs.map((tab) => tab.id) ?? [];
     store.closeContextPanelTabs(directory, fileIds);
 
-    const panel = useUIStore.getState().contextPanelByDirectory[directory];
     expect(useUIStore.getState().contextEditorTreeWidth).toBe(300);
-    expect(panel?.widthByMode).toEqual({ file: 800 });
+    expect(useUIStore.getState().contextZoneSizes).toEqual({ right: 800 });
   });
 
-  test('restores the shared tree width and ignores obsolete tree-only panel widths', async () => {
+  type SavedZoneView = { isOpen: boolean; expanded: boolean; activeTabId: string | null };
+  // What older builds wrote per directory, malformed values included.
+  type SavedPanel = {
+    isOpen: boolean;
+    expanded: boolean;
+    touchedAt: number;
+    activeTabId: string | null;
+    tabs: { id: string; mode: string; dedupeKey: string; touchedAt: number }[];
+    zones?: { left: SavedZoneView; bottom: SavedZoneView };
+    sizeByZone?: { left?: number; right?: number; bottom?: number | string };
+    widthByMode?: { [mode: string]: number };
+    heightByMode?: { [mode: string]: number };
+  };
+  const rehydrate = async (
+    panels: Record<string, SavedPanel>,
+    extra: { contextEditorTreeWidth?: number } = {},
+    version = 24,
+  ) => {
     useUIStore.persist.setOptions({
       storage: {
-        getItem: () => ({
-          version: 20,
-          state: {
-            contextEditorTreeWidth: 260,
-            contextPanelByDirectory: {
-              [directory]: {
-                isOpen: true,
-                expanded: false,
-                widthByMode: { 'file-tree': 400, file: 800 },
-                touchedAt: 1,
-                activeTabId: null,
-                tabs: [],
-              },
-            },
-          },
-        }),
+        getItem: () => ({ version, state: { ...extra, contextPanelByDirectory: panels } }),
         setItem: () => undefined,
         removeItem: () => undefined,
       },
     });
-
     try {
       useUIStore.setState(useUIStore.getInitialState(), true);
       await useUIStore.persist.rehydrate();
-
-      const panel = useUIStore.getState().contextPanelByDirectory[directory];
-      expect(useUIStore.getState().contextEditorTreeWidth).toBe(260);
-      expect(panel?.widthByMode).toEqual({ file: 800 });
+      return useUIStore.getState().contextZoneSizes;
     } finally {
       useUIStore.persist.setOptions(originalPersistOptions);
     }
+  };
+
+  test('per-surface sizes saved by older builds become the size of the surface each zone showed', async () => {
+    const tab = (id: string, mode: string) => ({ id, mode, dedupeKey: id, touchedAt: 1 });
+    const sizes = await rehydrate({ [directory]: {
+      isOpen: true,
+      expanded: false,
+      widthByMode: { git: 500, terminal: 700, diff: 900 },
+      heightByMode: { notes: 250, terminal: 400 },
+      touchedAt: 1,
+      activeTabId: 'git',
+      tabs: [tab('git', 'git'), tab('terminal', 'terminal'), tab('notes', 'notes'), tab('diff', 'diff')],
+      zones: {
+        left: { isOpen: true, expanded: false, activeTabId: 'terminal' },
+        bottom: { isOpen: false, expanded: false, activeTabId: 'notes' },
+      },
+    } });
+
+    expect(sizes).toEqual({ left: 700, right: 500, bottom: 250 });
+    const panel = useUIStore.getState().contextPanelByDirectory[directory];
+    expect(panel).not.toHaveProperty('widthByMode');
+    expect(panel).not.toHaveProperty('heightByMode');
+    expect(panel).not.toHaveProperty('sizeByZone');
+  });
+
+  test('zone sizes load as saved and win over per-surface sizes', async () => {
+    const sizes = await rehydrate({ [directory]: {
+      isOpen: true,
+      expanded: false,
+      sizeByZone: { right: 610, bottom: 'tall', left: 5 },
+      widthByMode: { git: 500 },
+      touchedAt: 1,
+      activeTabId: 'git',
+      tabs: [{ id: 'git', mode: 'git', dedupeKey: 'git', touchedAt: 1 }],
+    } }, {}, 25);
+
+    expect(sizes).toEqual({ right: 610, left: 320 });
+  });
+
+  test('the folder worked in last gives the sizes every folder shares', async () => {
+    const panel = (touchedAt: number, sizeByZone: SavedPanel['sizeByZone']): SavedPanel => ({
+      isOpen: true, expanded: false, touchedAt, activeTabId: null, tabs: [], sizeByZone,
+    });
+    const sizes = await rehydrate({
+      '/old': panel(1, { right: 500 }),
+      '/latest': panel(3, { right: 900 }),
+      '/untouched': panel(5, {}),
+    }, {}, 25);
+
+    expect(sizes).toEqual({ right: 900 });
+  });
+
+  test('restores the shared tree width and ignores obsolete tree-only panel widths', async () => {
+    const sizes = await rehydrate({ [directory]: {
+      isOpen: true,
+      expanded: false,
+      widthByMode: { 'file-tree': 400, file: 800 },
+      touchedAt: 1,
+      activeTabId: null,
+      tabs: [],
+    } }, { contextEditorTreeWidth: 260 });
+
+    expect(useUIStore.getState().contextEditorTreeWidth).toBe(260);
+    expect(sizes).toEqual({});
+  });
+
+  test('the old default tree width moves to the new one; a width the user set stays', async () => {
+    await rehydrate({}, { contextEditorTreeWidth: 240 }, 28);
+    expect(useUIStore.getState().contextEditorTreeWidth).toBe(DEFAULT_CONTEXT_EDITOR_TREE_WIDTH);
+    await rehydrate({}, { contextEditorTreeWidth: 260 }, 28);
+    expect(useUIStore.getState().contextEditorTreeWidth).toBe(260);
+    await rehydrate({}, { contextEditorTreeWidth: 240 }, 29);
+    expect(useUIStore.getState().contextEditorTreeWidth).toBe(240);
   });
 });
 
@@ -1077,10 +1244,12 @@ describe('useUIStore contextRailOrder', () => {
   });
 
   test('sortContextSurfaces applies persisted order and appends missing surfaces', () => {
-    const ordered = sortContextSurfaces(['browser', 'unknown-id', 'diff']);
+    const ordered = sortContextSurfaces(['browser', 'unknown-id', 'git']);
     const ids = ordered.map((surface) => surface.id);
 
-    expect(ids.slice(0, 2)).toEqual(['browser', 'diff']);
+    // The saved order places each group where its first surface stands, and
+    // the group's other surfaces follow it: Browser brings the tools.
+    expect(ids.slice(0, 4)).toEqual(['browser', 'editor', 'terminal', 'git']);
     // Assert against the registry itself so this test cannot go stale when a
     // surface is added or removed.
     expect(new Set(ids)).toEqual(new Set(CONTEXT_SURFACES.map((surface) => surface.id)));
@@ -1098,9 +1267,9 @@ describe('context panel tab limits', () => {
     }
 
     const tabs = useUIStore.getState().contextPanelByDirectory[directory]?.tabs ?? [];
-    // The diff tab is not on screen while browsing, so losing it would be a
+    // The unified git/changes tab is not on screen while browsing, so losing it would be a
     // disappearance the user never saw happen.
-    expect(tabs.some((tab) => tab.mode === 'diff')).toBe(true);
+    expect(tabs.some((tab) => tab.mode === 'git')).toBe(true);
     expect(tabs.filter((tab) => tab.mode === 'browser').length).toBeLessThan(20);
   });
 
@@ -1136,11 +1305,14 @@ describe('useUIStore openAgentBrowserTab', () => {
   test("records the session that opened the tab and keeps it through the persisted state's sanitizer", () => {
     useUIStore.getState().openContextBrowser(directory, 'https://mine.test');
     const agentId = useUIStore.getState().openAgentBrowserTab(directory, 'https://a.test', 'ses_1');
+    const popupId = useUIStore.getState().openAgentBrowserTab(directory, 'https://report.test', 'ses_1', { usesUserLogins: true });
     // Any later open re-reads the tabs through the sanitizer rehydration uses.
     useUIStore.getState().openContextPanelTab(directory, { mode: 'diff' });
 
     const tabs = useUIStore.getState().contextPanelByDirectory[directory]?.tabs ?? [];
     expect(tabs.find((tab) => tab.id === agentId)?.ownerSessionId).toBe('ses_1');
+    expect(tabs.find((tab) => tab.id === agentId)?.usesUserLogins).toBe(false);
+    expect(tabs.find((tab) => tab.id === popupId)?.usesUserLogins).toBe(true);
     expect(tabs.find((tab) => tab.targetPath === 'https://mine.test')?.ownerSessionId).toBeNull();
   });
 
@@ -1150,7 +1322,6 @@ describe('useUIStore openAgentBrowserTab', () => {
         [directory]: {
           isOpen: false,
           expanded: false,
-          widthByMode: {},
           touchedAt: 1,
           activeTabId: null,
           tabs: [{ id: 'browser:browser:agent:1-1', mode: 'browser', targetPath: 'https://old.test', dedupeKey: 'browser:agent:1-1', touchedAt: 1 }],
@@ -1312,6 +1483,18 @@ describe('useUIStore workspace zones', () => {
     expect(panel()?.zones.bottom.expanded).toBe(true);
   });
 
+  test('a file opened expanded spreads the zone that shows files, and a second one keeps it spread', () => {
+    const store = useUIStore.getState();
+    store.openContextFile('/repo', '/repo/a.png', { expanded: true });
+    expect(panel()).toMatchObject({ isOpen: true, expanded: true });
+
+    store.moveContextSurfaceToZone('file', 'left');
+    store.openContextFile('/repo', '/repo/b.png', { expanded: true });
+    store.openContextFile('/repo', '/repo/c.png', { expanded: true });
+    expect(panel()?.zones.left).toMatchObject({ isOpen: true, expanded: true });
+    expect(panel()?.expanded).toBe(false);
+  });
+
   test('state saved before zones loads with every surface on the right', async () => {
     useUIStore.persist.setOptions({ storage: {
       getItem: () => ({
@@ -1338,11 +1521,173 @@ describe('useUIStore workspace zones', () => {
       await useUIStore.persist.rehydrate();
 
       expect(useUIStore.getState().contextSurfaceZones).toEqual({});
-      expect(panel()).toMatchObject({ isOpen: true, activeTabId: 'git', heightByMode: {} });
+      expect(panel()).toMatchObject({ isOpen: true, activeTabId: 'git' });
       expect(panel()?.zones.left.isOpen).toBe(false);
       expect(panel()?.zones.bottom.isOpen).toBe(false);
     } finally {
       useUIStore.persist.setOptions(originalPersistOptions);
     }
+  });
+});
+
+describe('useUIStore context zone return stack', () => {
+  const directory = '/repo';
+  const panel = () => useUIStore.getState().contextPanelByDirectory[directory];
+  const activeTab = () => {
+    const state = panel();
+    return state?.tabs.find((tab) => tab.id === state.activeTabId) ?? null;
+  };
+
+  beforeEach(() => {
+    useUIStore.setState({ contextSurfaceZones: {} });
+  });
+
+  test('closing a panel opened from another panel unwinds the return stack until the zone closes', () => {
+    const store = useUIStore.getState();
+    store.openContextSurface(directory, 'git');
+    store.openContextPanelTab(directory, { mode: 'pr' });
+    store.openContextFile(directory, '/repo/src/app.ts');
+
+    expect(activeTab()?.mode).toBe('file');
+
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+    expect(panel()?.isOpen).toBe(true);
+    expect(activeTab()?.mode).toBe('pr');
+
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+    expect(panel()?.isOpen).toBe(true);
+    expect(activeTab()?.mode).toBe('git');
+
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+    expect(panel()?.isOpen).toBe(false);
+  });
+
+  test('an explicit rail switch clears the stack and clicking the active rail icon closes immediately', () => {
+    const store = useUIStore.getState();
+    store.openContextSurface(directory, 'git');
+    store.openContextDiff(directory, 'src/app.ts');
+    store.openContextSurface(directory, 'notes');
+
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+    expect(panel()?.isOpen).toBe(false);
+
+    store.openContextSurface(directory, 'git');
+    store.openContextDiff(directory, 'src/app.ts');
+    store.openContextSurface(directory, 'diff');
+    expect(panel()?.isOpen).toBe(false);
+    expect(useUIStore.getState().contextZoneReturnStack).toEqual({});
+  });
+
+  test('switching tabs within the same surface keeps the return target', () => {
+    const store = useUIStore.getState();
+    store.openContextSurface(directory, 'git');
+    store.openContextFile(directory, '/repo/a.ts');
+    store.openContextFile(directory, '/repo/b.ts');
+    const firstFileTab = panel()?.tabs.find((tab) => tab.targetPath === '/repo/a.ts');
+    if (!firstFileTab) throw new Error('expected first file tab');
+
+    store.setActiveContextPanelTab(directory, firstFileTab.id);
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+
+    expect(panel()?.isOpen).toBe(true);
+    expect(activeTab()?.mode).toBe('git');
+  });
+
+  test('jumping back to an earlier mode avoids return loops', () => {
+    const store = useUIStore.getState();
+    store.openContextSurface(directory, 'git');
+    store.openContextPanelTab(directory, { mode: 'pr' });
+    store.openContextFile(directory, '/repo/src/app.ts');
+    store.openContextPanelTab(directory, { mode: 'pr' });
+
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+    expect(activeTab()?.mode).toBe('file');
+
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+    expect(activeTab()?.mode).toBe('git');
+
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+    expect(panel()?.isOpen).toBe(false);
+  });
+
+  test('moving the previous surface to another zone skips it when closing the current panel', () => {
+    const store = useUIStore.getState();
+    store.openContextSurface(directory, 'git');
+    store.openContextDiff(directory, 'src/app.ts');
+    store.moveContextSurfaceToZone('git', 'left');
+
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+    expect(panel()?.isOpen).toBe(false);
+  });
+
+  test('plain closeContextZone closes immediately and clears the return stack', () => {
+    const store = useUIStore.getState();
+    store.openContextSurface(directory, 'git');
+    store.openContextDiff(directory, 'src/app.ts');
+
+    store.closeContextZone(directory, 'right');
+    expect(panel()?.isOpen).toBe(false);
+    expect(useUIStore.getState().contextZoneReturnStack).toEqual({});
+  });
+
+  test('opening a panel in another zone does not push onto the first zone stack', () => {
+    const store = useUIStore.getState();
+    store.moveContextSurfaceToZone('diff', 'left');
+    store.openContextSurface(directory, 'git');
+    store.openContextDiff(directory, 'src/app.ts');
+
+    store.closeContextZone(directory, 'left', { returnToPrevious: true });
+    expect(panel()?.zones.left.isOpen).toBe(false);
+    expect(panel()?.isOpen).toBe(true);
+    expect(activeTab()?.mode).toBe('git');
+  });
+
+  test('moving a visible surface into another zone clears the destination return stack', () => {
+    const store = useUIStore.getState();
+    store.moveContextSurfaceToZone('notes', 'left');
+    store.openContextSurface(directory, 'git');
+    store.openContextDiff(directory, 'src/app.ts');
+    store.openContextSurface(directory, 'notes');
+
+    store.moveContextSurfaceToZone('notes', 'right');
+    expect(activeTab()?.mode).toBe('notes');
+
+    store.closeContextZone(directory, 'right', { returnToPrevious: true });
+    expect(panel()?.isOpen).toBe(false);
+  });
+
+  test('eligibleTabIds skips hidden tabs when closing a panel', () => {
+    const store = useUIStore.getState();
+    store.openContextSurface(directory, 'git');
+    store.openContextDiff(directory, 'src/app.ts');
+    const diffTabId = panel()?.activeTabId;
+    if (!diffTabId) throw new Error('expected diff tab');
+
+    store.closeContextZone(directory, 'right', {
+      returnToPrevious: true,
+      eligibleTabIds: new Set([diffTabId]),
+    });
+    expect(panel()?.isOpen).toBe(false);
+  });
+
+  test('evicting old directory panels prunes their return stacks', () => {
+    const store = useUIStore.getState();
+    store.openContextSurface('/dir-0', 'git');
+    store.openContextFile('/dir-0', '/dir-0/src/app.ts');
+    const dir0 = useUIStore.getState().contextPanelByDirectory['/dir-0'];
+    useUIStore.setState({
+      contextPanelByDirectory: {
+        ...useUIStore.getState().contextPanelByDirectory,
+        '/dir-0': { ...dir0, touchedAt: 1 },
+      },
+    });
+    expect(useUIStore.getState().contextZoneReturnStack['/dir-0']).toBeDefined();
+
+    for (let index = 1; index <= 20; index += 1) {
+      store.openContextSurface(`/dir-${index}`, 'git');
+    }
+
+    expect(useUIStore.getState().contextPanelByDirectory['/dir-0']).toBeUndefined();
+    expect(useUIStore.getState().contextZoneReturnStack['/dir-0']).toBeUndefined();
   });
 });

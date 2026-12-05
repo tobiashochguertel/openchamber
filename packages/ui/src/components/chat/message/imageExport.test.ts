@@ -1,13 +1,14 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { Window } from 'happy-dom';
+import { getDefaultTheme } from '@/lib/theme/themes';
 
-import { buildTurnImageExportSource, cloneMessageImageExportSource, MESSAGE_IMAGE_EXPORT_EXCLUDE_ATTRIBUTE } from './imageExport';
+import { buildTurnImageExportSource, cloneMessageImageExportSource, collapseMessageImageExportTables, fitMessageImageExportLayout, MESSAGE_IMAGE_EXPORT_EXCLUDE_ATTRIBUTE, resolveMessageImageExportPixelRatio, resolveMessageImageExportWidth, widenMessageImageExportOverflow } from './imageExport';
 
 const browser = new Window({ url: 'http://localhost/' });
 browser.document.write('<!doctype html><html><head></head><body></body></html>');
 Object.assign(globalThis, {
     window: browser,
-    document: browser.document,
+    document: browser.document, Event: browser.Event, CustomEvent: browser.CustomEvent,
     navigator: browser.navigator,
     localStorage: browser.localStorage,
     sessionStorage: browser.sessionStorage,
@@ -19,9 +20,12 @@ Object.assign(globalThis, {
     SVGElement: browser.SVGElement,
     MutationObserver: browser.MutationObserver,
     DOMParser: browser.DOMParser,
+    DOMRect: browser.DOMRect,
     XMLSerializer: browser.XMLSerializer,
     IntersectionObserver: browser.IntersectionObserver,
     ResizeObserver: browser.ResizeObserver,
+    requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+    cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
     customElements: browser.customElements,
 });
 const requests: string[] = [];
@@ -57,9 +61,254 @@ describe('message image export', () => {
         expect(Boolean(source.querySelector(`[${MESSAGE_IMAGE_EXPORT_EXCLUDE_ATTRIBUTE}="true"]`))).toBe(true);
         expect(Boolean(source.querySelector('[data-export-ignore]'))).toBe(true);
     });
+
+    test('draws an expanded, scrolled chat table at its message-width layout without edge fades', () => {
+        const source = document.createElement('div');
+        source.innerHTML = `
+            <div data-streamdown="table-wrapper" data-table-expanded="true" data-chat-table="true" data-table-overflow-start="true" data-table-overflow-end="true" style="width: 400px">
+                <div class="overlay-scrollbar-wrapper" style="width: 700px; transform: translateX(-120px)">
+                    <div><table data-streamdown="table" data-collapsed-widths="250,150" data-collapsed-capped="10" style="width: 650px; table-layout: fixed">
+                        <colgroup><col style="width: 450px"><col style="width: 200px"></colgroup>
+                        <thead><tr><th style="--oc-table-code-wrap: nowrap">A</th><th style="--oc-table-code-wrap: nowrap">B</th></tr></thead>
+                        <tbody><tr><td style="--oc-table-code-wrap: nowrap">1</td><td style="--oc-table-code-wrap: nowrap">2</td></tr></tbody>
+                    </table></div>
+                </div>
+            </div>
+        `;
+        const clone = cloneMessageImageExportSource(source);
+        collapseMessageImageExportTables(clone);
+        const wrapper = clone.querySelector<HTMLElement>('[data-streamdown="table-wrapper"]');
+        const frame = clone.querySelector<HTMLElement>('.overlay-scrollbar-wrapper');
+        const table = clone.querySelector<HTMLTableElement>('table');
+        expect(wrapper?.hasAttribute('data-table-expanded')).toBe(false);
+        expect(wrapper?.hasAttribute('data-chat-table')).toBe(false);
+        expect(wrapper?.hasAttribute('data-table-overflow-start')).toBe(false);
+        expect(wrapper?.hasAttribute('data-table-overflow-end')).toBe(false);
+        expect(frame?.style.transform).toBe('');
+        expect(frame?.style.width).toBe('');
+        expect(table?.style.width).toBe('400px');
+        expect(Array.from(clone.querySelectorAll<HTMLElement>('col'), (col) => col.style.width)).toEqual(['250px', '150px']);
+        expect(Array.from(clone.querySelectorAll<HTMLElement>('td'), (cell) => cell.style.getPropertyValue('--oc-table-code-wrap'))).toEqual(['normal', 'nowrap']);
+        expect(source.querySelector<HTMLElement>('.overlay-scrollbar-wrapper')?.style.transform).toBe('translateX(-120px)');
+    });
+
+    test('canvas width follows the message column instead of the widest line', () => {
+        const column = document.createElement('div');
+        column.getBoundingClientRect = () => ({ width: 720.5 }) as DOMRect;
+        expect(resolveMessageImageExportWidth(column)).toBe(721);
+        expect(resolveMessageImageExportWidth(document.createElement('div'))).toBe(0);
+        expect(resolveMessageImageExportWidth(null)).toBe(0);
+    });
+
+    test('pixel ratio decreases near the squash limit and stops at the density floor', () => {
+        expect(resolveMessageImageExportPixelRatio(769, 1055)).toBe(2);
+        expect(resolveMessageImageExportPixelRatio(10000, 1000)).toBe(1.63);
+        expect(resolveMessageImageExportPixelRatio(40000, 1000)).toBe(0.5);
+        expect(resolveMessageImageExportPixelRatio(1000, 40000)).toBe(0.5);
+    });
+
+    test('un-clips an unwrappable block and reports the canvas growth it needs', () => {
+        const root = document.createElement('div');
+        const scroller = document.createElement('div');
+        scroller.style.overflowX = 'auto';
+        scroller.style.overflowY = 'hidden';
+        scroller.style.maxWidth = '100%';
+        root.style.width = '721px';
+        const table = document.createElement('table');
+        const paragraph = document.createElement('p');
+        scroller.append(table);
+        root.append(scroller, paragraph);
+        root.getBoundingClientRect = () => new DOMRect(0, 0, 721, 100);
+        table.getBoundingClientRect = () => new DOMRect(0, 0, 961, 50);
+        paragraph.getBoundingClientRect = () => new DOMRect(0, 50, 700, 50);
+
+        expect(widenMessageImageExportOverflow(root)).toEqual({ left: 0, right: 240 });
+        expect(scroller.style.overflowX).toBe('visible');
+        expect(scroller.style.overflowY).toBe('visible');
+        expect(scroller.style.width).toBe('max-content');
+        expect(scroller.style.maxWidth).toBe('none');
+        expect(root.style.width).toBe('721px');
+    });
+
+    test('does not measure display: contents island hosts as boxes', () => {
+        const root = document.createElement('div');
+        root.innerHTML = '<div style="display: contents" data-oc-island=""><table></table></div>';
+        document.body.append(root);
+        const host = root.firstElementChild!;
+        root.getBoundingClientRect = () => new DOMRect(24, 0, 697, 100);
+        host.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+        host.firstElementChild!.getBoundingClientRect = () => new DOMRect(24, 0, 600, 50);
+        try {
+            expect(widenMessageImageExportOverflow(root)).toEqual({ left: 0, right: 0 });
+        } finally {
+            root.remove();
+        }
+    });
+
+    test('ignores overflow in the clipped MathML twin of a visible formula', () => {
+        const root = document.createElement('div');
+        root.innerHTML = '<span style="clip: rect(1px, 1px, 1px, 1px)"><span>MathML</span></span><span>Visible formula</span>';
+        document.body.append(root);
+        const hiddenFormula = root.querySelector('span span')!;
+        root.getBoundingClientRect = () => new DOMRect(0, 0, 721, 100);
+        hiddenFormula.getBoundingClientRect = () => new DOMRect(-1000, 0, 2000, 50);
+        root.lastElementChild!.getBoundingClientRect = () => new DOMRect(0, 0, 700, 50);
+        try {
+            expect(widenMessageImageExportOverflow(root)).toEqual({ left: 0, right: 0 });
+            expect(root.firstElementChild!.getAttribute('style')).toBe('clip: rect(1px, 1px, 1px, 1px)');
+        } finally {
+            root.remove();
+        }
+    });
+
+    test('leaves the layout alone when every block fits the column', () => {
+        const root = document.createElement('div');
+        const scroller = document.createElement('div');
+        scroller.style.overflowX = 'auto';
+        const paragraph = document.createElement('p');
+        scroller.append(paragraph);
+        root.append(scroller);
+        root.getBoundingClientRect = () => new DOMRect(0, 0, 721, 100);
+        paragraph.getBoundingClientRect = () => new DOMRect(0, 0, 700, 50);
+
+        expect(widenMessageImageExportOverflow(root)).toEqual({ left: 0, right: 0 });
+        expect(scroller.style.overflowX).toBe('auto');
+        expect(scroller.style.width).toBe('');
+    });
+
+    test('measures both edges again after releasing a formula width cap', () => {
+        const root = document.createElement('div');
+        root.innerHTML = '<div style="overflow: hidden"><span>Formula</span></div>';
+        const scroller = root.firstElementChild as HTMLElement;
+        const formula = scroller.firstElementChild!;
+        root.getBoundingClientRect = () => new DOMRect(100, 0, 721, 100);
+        formula.getBoundingClientRect = () => scroller.style.width === 'max-content'
+            ? new DOMRect(-100, 0, 1100, 50)
+            : new DOMRect(100, 0, 1000, 50);
+        expect(widenMessageImageExportOverflow(root)).toEqual({ left: 200, right: 179 });
+    });
+
+    test('reserves left overflow and anchors an RTL column without changing its text direction', () => {
+        const wrapper = document.createElement('div');
+        wrapper.style.direction = 'rtl';
+        const root = document.createElement('div');
+        root.innerHTML = '<div style="overflow: auto"><table></table></div>';
+        wrapper.append(root);
+        document.body.append(wrapper);
+        root.getBoundingClientRect = () => new DOMRect(100, 0, 721, 100);
+        root.querySelector('table')!.getBoundingClientRect = () => new DOMRect(-140, 0, 961, 50);
+        try {
+            fitMessageImageExportLayout(wrapper, root, 721);
+            expect(wrapper.style.direction).toBe('ltr');
+            expect(root.style.direction).toBe('rtl');
+            expect(root.style.width).toBe('721px');
+            expect(root.style.marginLeft).toBe('240px');
+            expect(root.style.marginRight).toBe('auto');
+            expect(wrapper.style.width).toBe('961px');
+            expect((root.firstElementChild as HTMLElement).style.overflowX).toBe('visible');
+        } finally {
+            wrapper.remove();
+        }
+    });
 });
 
 describe('turn image export', () => {
+    test('draws UI blocks on the first image export while copies keep their source', async () => {
+        const program = [
+            'root = Stack([chart, table, note, field, go])',
+            'chart = BarChart(["Alpha", "Beta"], [Series("Value", [4, 7])], "ms")',
+            'table = Table(["Name", "Count"], [["Alpha", 4], ["Beta", 7]])',
+            'note = Text("**Nested** text.\\n\\n![local](/project/chart.png)\\n\\n```ts\\nconst count = 2;\\n```")',
+            'field = Input("note", "Note")',
+            'go = Button("Continue")',
+        ].join('\n');
+        const text = `Before the block.\n\n\`\`\`openui-lang\n${program}\n\`\`\`\n\nAfter the block.`;
+        const { renderMarkdownForExport } = await import('../markdown/renderMarkdownForExport');
+        const copied = await renderMarkdownForExport(text, { purpose: 'copy' });
+        expect(copied.querySelector('pre code')?.textContent).toBe(program);
+        expect(copied.querySelector('[data-oc-ui-block]')).toBeNull();
+
+        for (const theme of [getDefaultTheme(true), getDefaultTheme(false)]) {
+            const source = await buildTurnImageExportSource([text], null, { theme });
+            const block = source.querySelector<HTMLElement>('[data-oc-ui-block]');
+            expect(block).not.toBeNull();
+            expect(block?.style.getPropertyValue('--oc-series-1')).toBe(theme.colors.primary.base);
+            expect(block?.textContent).toContain('Beta');
+            expect(block?.querySelector('table td')?.textContent).toBe('Alpha');
+            expect(block?.querySelector('strong')?.textContent).toBe('Nested');
+            expect(block?.querySelector('pre code')?.textContent).toContain('const count = 2;');
+            expect(block?.querySelector('pre code span[style*="color"]')).not.toBeNull();
+            expect(block?.querySelector('input')?.disabled).toBe(true);
+            expect(block?.querySelector('button')?.disabled).toBe(true);
+            expect(block?.querySelector('img, video, source, [data-openchamber-file-ref]')).toBeNull();
+            expect(source.textContent).toContain('Before the block.');
+            expect(source.textContent).toContain('After the block.');
+            expect(document.querySelector('[data-markdown-content]')).toBeNull();
+        }
+        expect(requests.filter(url => !bootstrapPaths.has(new URL(url, browser.location.href).pathname))).toEqual([]);
+    });
+
+    test('draws recovered UI fence labels and preserves the surrounding segments after a broken block', async () => {
+        const program = 'root = Stack([status])\nstatus = Badge("Exported")';
+        const source = await buildTurnImageExportSource([
+            `\`\`\`openui\n${program}\n\`\`\``,
+            '```openui-lang\nroot = Stack([missing])\n```',
+            `<openui-lang>\n${program}\n</openui-lang>`,
+            'Final text.',
+        ], null);
+        expect(source.children[0]?.querySelector('[data-oc-ui-block]')?.textContent).toBe('Exported');
+        expect(source.children[1]?.textContent).toContain('could not be drawn');
+        expect(source.children[2]?.querySelector('[data-oc-ui-block]')?.textContent).toBe('Exported');
+        expect(source.children[3]?.textContent).toBe('Final text.');
+    });
+
+    test('keeps the reply and block source when its renderer cannot load', async () => {
+        const { onDemand, useUiBlockComponent } = await import('../uiBlocks/useUiBlockComponent');
+        const failImport: typeof useUiBlockComponent.load = async () => { throw new TypeError('Failed to fetch dynamically imported module'); };
+        const unavailable = onDemand(failImport);
+        const load = spyOn(useUiBlockComponent, 'load').mockImplementation(unavailable.load);
+        const reload = spyOn(browser.location, 'reload').mockImplementation(() => {});
+        const program = 'root = Stack([status])\nstatus = Badge("Done")';
+        try {
+            const source = await buildTurnImageExportSource([
+                '**Before.**',
+                `\`\`\`openui-lang\n${program}\n\`\`\``,
+                'After.',
+            ], null);
+            expect(source.querySelector('strong')?.textContent).toBe('Before.');
+            expect(source.querySelector('[data-oc-code-source]')?.getAttribute('data-oc-code-source')).toBe(program);
+            expect(source.children[2]?.textContent).toBe('After.');
+            expect(document.querySelector('[data-markdown-content]')).toBeNull();
+            await new Promise<void>(resolve => browser.setTimeout(resolve, 0));
+            expect(reload.mock.calls).toHaveLength(0);
+        } finally {
+            load.mockRestore();
+            reload.mockRestore();
+        }
+    });
+
+    test('keeps unavailable extension source visible beside the built-in drawing', async () => {
+        const { useGuestsStore } = await import('@/lib/guests/store');
+        const guests = useGuestsStore.getState().guests;
+        useGuestsStore.setState({ guests: [{
+            id: 'desk', name: 'Desk', icon: 'chart.svg',
+            capabilities: { requested: [], granted: [] },
+            blocks: [{ name: 'DeskChart', description: 'A chart', args: ['title'], entry: 'chart.html' }],
+        }] });
+        const program = 'root = Stack([status, chart])\nstatus = Badge("Built in")\nchart = DeskChart("Sales")';
+        try {
+            const source = await buildTurnImageExportSource([`\`\`\`openui-lang\n${program}\n\`\`\``], null);
+            expect(source.querySelector('[data-oc-ui-block] .oc-badge')?.textContent).toBe('Built in');
+            expect(source.querySelector('pre')?.hidden).toBe(false);
+            expect(source.querySelector('pre code')?.textContent).toBe(`${program}\n`);
+            expect(source.textContent).toContain('could not be drawn');
+            expect(source.querySelector('iframe')).toBeNull();
+            expect(cloneMessageImageExportSource(source).querySelector('button')).toBeNull();
+        } finally {
+            useGuestsStore.setState({ guests });
+        }
+    });
+
     test('renders every source segment with real native code, table, disclosure and safe media labels', async () => {
         const source = await buildTurnImageExportSource([
             'Earlier folded **step**.\n\n```mermaid\nsequenceDiagram\n A->>B: Hello\n```',

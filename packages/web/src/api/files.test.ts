@@ -230,6 +230,38 @@ describe('createWebFilesAPI', () => {
     });
   });
 
+  it('creates a file through the create-only route and reports a taken name as a conflict', async () => {
+    const { createWebFilesAPI } = await import('./files');
+    const api = createWebFilesAPI({ urls, getDirectory: () => '/workspace' });
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(
+      { error: 'File already exists', reason: 'already-exists' },
+      { status: 409 },
+    ));
+
+    await expect(api.createFile?.('/workspace/.env')).rejects.toMatchObject({ reason: 'already-exists', status: 409 });
+    expect(runtimeFetchMock).toHaveBeenLastCalledWith('/api/fs/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-opencode-directory': '/workspace' },
+      body: JSON.stringify({ path: '/workspace/.env' }),
+    });
+  });
+
+  // An older server has no create route and passes it on to OpenCode; falling back to the
+  // editor's write would empty a file whose name is taken.
+  it.each([
+    ['a missing route', () => new Response('Not Found', { status: 404 })],
+    ['a page instead of a result', () => new Response('<!doctype html>', { status: 200, headers: { 'Content-Type': 'text/html' } })],
+  ])('reports %s as unsupported without writing the file', async (_case, respond) => {
+    const { createWebFilesAPI } = await import('./files');
+    const api = createWebFilesAPI({ urls, getDirectory: () => '/workspace' });
+    runtimeFetchMock.mockClear();
+    runtimeFetchMock.mockResolvedValueOnce(respond());
+
+    await expect(api.createFile?.('/workspace/.env')).rejects.toMatchObject({ reason: 'unsupported' });
+    expect(runtimeFetchMock).toHaveBeenCalledTimes(1);
+    expect(runtimeFetchMock.mock.calls[0]?.[0]).toBe('/api/fs/create');
+  });
+
   it('reports a rename onto an existing name as a conflict', async () => {
     const { createWebFilesAPI } = await import('./files');
     const api = createWebFilesAPI({ urls, getDirectory: () => '/workspace' });
@@ -307,6 +339,32 @@ describe('createWebFilesAPI', () => {
       limit: undefined,
       type: 'file',
     });
+  });
+
+  it('requests toggle supplements in the requested workspace and parses paths', async () => {
+    const { createWebFilesAPI } = await import('./files');
+    const api = createWebFilesAPI({ getDirectory: () => '/other', searchFiles: searchFilesMock });
+    runtimeFetchMock.mockResolvedValueOnce(Response.json({ files: [
+      { path: 'C:\\repo\\build\\ignored.ts', relativePath: 'build/ignored.ts' },
+    ] }));
+
+    expect(await api.search({ directory: 'C:/repo', query: 'ignored', maxResults: 25, includeHidden: true, respectGitignore: false }))
+      .toEqual([{ path: 'C:/repo/build/ignored.ts', preview: ['build/ignored.ts'] }]);
+    expect(runtimeFetchMock).toHaveBeenLastCalledWith('/api/fs/search', {
+      query: new URLSearchParams({ query: 'ignored', directory: 'C:/repo', limit: '25', includeHidden: 'true', respectGitignore: 'false' }),
+      headers: { 'x-opencode-directory': 'C:/repo' },
+    });
+    expect(searchFilesMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects failed and malformed supplemental search responses', async () => {
+    const { createWebFilesAPI } = await import('./files');
+    const api = createWebFilesAPI({});
+    const payload = { directory: '/repo', query: 'x', includeHidden: true };
+    runtimeFetchMock.mockResolvedValueOnce(Response.json({ error: 'search failed' }, { status: 500 }));
+    await expect(api.search(payload)).rejects.toThrow('search failed');
+    runtimeFetchMock.mockResolvedValueOnce(Response.json({}));
+    await expect(api.search(payload)).rejects.toMatchObject({ reason: 'invalid-response' });
   });
 });
 

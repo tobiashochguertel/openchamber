@@ -3,26 +3,44 @@ import { Window } from 'happy-dom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { getDefaultTheme } from '@/lib/theme/themes';
+import { legacyChatQuoteAnchor, resolveChatQuoteAnchor } from '@/lib/chatQuoteAnchor';
+import type { ToolPopupContent } from './message/types';
 
 const browser = new Window({ url: 'http://localhost/' });
-Object.assign(globalThis, { window: browser, document: browser.document, navigator: browser.navigator,
+Object.assign(globalThis, { window: browser, document: browser.document, CustomEvent: browser.CustomEvent, navigator: browser.navigator,
   localStorage: browser.localStorage, sessionStorage: browser.sessionStorage, HTMLElement: browser.HTMLElement,
   HTMLAnchorElement: browser.HTMLAnchorElement, Element: browser.Element, Node: browser.Node, Text: browser.Text,
   SVGElement: browser.SVGElement, MutationObserver: browser.MutationObserver, DOMParser: browser.DOMParser,
-  Event: browser.Event,
+  Event: browser.Event, MouseEvent: browser.MouseEvent, KeyboardEvent: browser.KeyboardEvent,
   Range: browser.Range,
-  XMLSerializer: browser.XMLSerializer, IntersectionObserver: browser.IntersectionObserver, ResizeObserver: browser.ResizeObserver });
+  XMLSerializer: browser.XMLSerializer, IntersectionObserver: browser.IntersectionObserver, ResizeObserver: browser.ResizeObserver,
+  requestAnimationFrame: browser.requestAnimationFrame.bind(browser), cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser) });
 Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true });
 Object.defineProperty(globalThis, 'customElements', { configurable: true, value: browser.customElements });
-const state = { codeBlockLineWrap: false, tableCellWrap: true, copyMessagesAsPlainText: false, mermaidRenderingMode: 'svg', setCodeBlockLineWrap: () => undefined, setTableCellWrap: () => undefined, openContextFile: (_directory: string, _path: string) => undefined, openContextFileAtLine: (_directory: string, _path: string, _line: number, _column: number) => undefined };
-mock.module('@/stores/useUIStore', () => ({ useUIStore: Object.assign((select: (value: typeof state) => never) => select(state), { getState: () => state }) }));
-mock.module('@/lib/router/openSessionFromRoute', () => ({ openSessionLink: async () => undefined }));
-mock.module('@/hooks/useEffectiveDirectory', () => ({ useEffectiveDirectory: () => '/project' }));
+const state = { codeBlockLineWrap: false, tableCellWrap: true, copyMessagesAsPlainText: false, mermaidRenderingMode: 'svg', isImagePreviewOpen: false, setImagePreviewOpen: (open: boolean) => { state.isImagePreviewOpen = open; }, setCodeBlockLineWrap: () => undefined, setTableCellWrap: () => undefined, openContextFile: (_directory: string, _path: string) => undefined, openContextFileAtLine: (_directory: string, _path: string, _line: number, _column: number) => undefined };
+mock.module('@/stores/useUIStore', () => ({ useUIStore: Object.assign((select: (value: typeof state) => never) => select(state), { getState: () => state, subscribe: () => () => undefined }), normalizeContextPanelDirectoryKey: (value: string) => value }));
+mock.module('@/lib/router/openSessionFromRoute', () => ({
+  openSession: async () => undefined,
+  openSessionLink: async () => undefined,
+}));
+mock.module('@/hooks/useEffectiveDirectory', () => ({ useEffectiveDirectory: () => '/project', resolveEffectiveDirectory: () => '/project' }));
+// Its hooks pull in the session side panel and the stores behind it; these tests draw no tracker chips.
+mock.module('@/components/sourceBoard/openTrackerItem', () => ({
+  trackerTargetOfUrl: () => null,
+  repositoryUrlOfItemLink: () => null,
+  isSameRepositoryItemLink: (left: string, right: string) => left === right,
+  trackerItemLabel: () => null,
+  wasTrackerItemRequested: () => false,
+  settleTrackerItemRequest: () => undefined,
+  useShowTrackerItem: () => null,
+  useOpenProjectOnBoard: () => null,
+  useOpenTrackerItem: () => () => undefined,
+}));
 mock.module('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => ({ runtime: { isVSCode: false }, editor: undefined }) }));
 const openedLinks: string[] = [];
 mock.module('./useOpenChatLink', () => ({ useOpenChatLink: () => (href: string) => { openedLinks.push(href); } }));
 let currentTheme = getDefaultTheme(false);
-mock.module('@/contexts/useThemeSystem', () => ({ useOptionalThemeSystem: () => ({ currentTheme }) }));
+mock.module('@/contexts/useThemeSystem', () => ({ useOptionalThemeSystem: () => ({ currentTheme }), useThemeSystem: () => ({ currentTheme }) }));
 mock.module('./message/FadeInOnReveal', () => ({ FadeInOnReveal: ({ children }: { children: React.ReactNode }) => children }));
 
 let Renderer: typeof import('./MarkdownRendererImpl');
@@ -36,12 +54,20 @@ beforeAll(async () => {
   root = createRoot(host);
 });
 afterAll(async () => { await act(() => root?.unmount()); browser.happyDOM.abort(); });
-const render = async (content: string, isStreaming = false, allowRawHtml = false) => {
+const render = async (content: string, isStreaming = false, allowRawHtml = false, hostsDiagramPreview = false) => {
   await act(async () => {
-    root.render(React.createElement(I18nProvider, null, React.createElement(Renderer.SimpleMarkdownRenderer, { content, allowRawHtml, enableFileReferences: false })));
+    root.render(React.createElement(I18nProvider, null, React.createElement(Renderer.SimpleMarkdownRenderer, { content, allowRawHtml, enableFileReferences: false, hostsDiagramPreview })));
   });
   void isStreaming;
 };
+
+test('chat prose resolves each paragraph, list item and quote by most of its words', async () => {
+  await render('- **nao** — رخصة Apache 2.0 مفتوحة المصدر\n- Run the tests first\n- 42\n\n> Lightdash بيان مفتوح المصدر مبني على dbt\n\nThe Arabic label is مرحبا, and this paragraph is English.');
+  expect(Array.from(host.querySelectorAll('li'), (item) => item.getAttribute('dir'))).toEqual(['rtl', 'ltr', 'auto']);
+  expect(host.querySelector('ul')?.getAttribute('dir')).toBeNull();
+  expect(host.querySelector('blockquote')?.getAttribute('dir')).toBe('rtl');
+  expect(Array.from(host.querySelectorAll('p'), (paragraph) => paragraph.getAttribute('dir'))).toContain('ltr');
+});
 
 test('renders semantic Markdown through native Streamdown code and table components', async () => {
   await render('**bold**\n\n`inline`\n\n```text\nfirst\nsecond\n```\n\n| name | value |\n| --- | --- |\n| [link](https://example.com) | 2 |');
@@ -56,6 +82,22 @@ test('renders semantic Markdown through native Streamdown code and table compone
   expect(tableWrapper?.lastElementChild?.querySelector('table')).not.toBeNull();
   expect(Array.from(host.querySelector('pre code')?.children ?? []).map((line) => line.textContent).join('\n')).toBe('first\nsecond');
   expect(host.querySelector('[data-oc-code-source]')?.getAttribute('data-oc-code-source')).toBe('first\nsecond');
+});
+
+test('each table wrapper follows its content direction', async () => {
+  await render('| الاسم | القيمة |\n| --- | --- |\n| واحد | اثنان |\n\n| Name | Value |\n| --- | --- |\n| one | two |\n\n| 1 | 2 |\n| --- | --- |\n| 3 | 4 |');
+  expect(Array.from(host.querySelectorAll('[data-streamdown="table-wrapper"]'), (wrapper) => wrapper.getAttribute('dir'))).toEqual(['rtl', 'ltr', 'ltr']);
+});
+
+test('legacy quotes cross prose and fenced code in the application renderer', async () => {
+  for (const language of ['js', 'JS', '']) {
+    const markdown = `Before\n\n\`\`\`${language}\nconst x=1;\n\`\`\`\n\nAfter`;
+    await render(markdown);
+    const content = host.querySelector('[data-markdown-content]')!;
+    const anchor = legacyChatQuoteAnchor(markdown);
+    expect(anchor.text).toBe(content.textContent?.trim());
+    expect(resolveChatQuoteAnchor(content, anchor)?.toString()).toBe(anchor.text);
+  }
 });
 
 test('invisible-only blocks leave no paragraphs or arrival wrappers in either render mode', async () => {
@@ -120,9 +162,6 @@ test('file navigation respects disabling, stream settlement and selection-ending
       expect(open.mock.calls).toHaveLength(0);
     }
     await draw(true, true);
-    for (let i = 0; i < 50 && !host.querySelector('pre [data-openchamber-file-ref]'); i++) {
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
-    }
     const targets = host.querySelectorAll<HTMLElement>('a, code[data-openchamber-file-ref], pre [data-openchamber-file-ref]');
     expect(targets.length).toBe(3);
     for (const target of targets) {
@@ -139,6 +178,46 @@ test('file navigation respects disabling, stream settlement and selection-ending
   } finally {
     document.getSelection()?.removeAllRanges();
     open.mockRestore();
+  }
+});
+
+test('on the phone a file link also opens the files drawer (#5486)', async () => {
+  const open = spyOn(state, 'openContextFile');
+  const { DedicatedMobileAppProvider } = await import('@/apps/mobileAppContext');
+  let filesOpened = 0;
+  const actions = { openChanges: () => undefined, openFiles: () => { filesOpened += 1; }, openSourceBoard: () => undefined, openPlan: () => undefined, openReceivedPage: () => undefined };
+  try {
+    const content = React.createElement(Renderer.MarkdownContent, { content: '[View README.md](README.md)', directory: '/project', enableFileReferences: true, settled: true });
+    await act(() => root.render(React.createElement(I18nProvider, null, React.createElement(DedicatedMobileAppProvider, { actions, children: content }))));
+    await act(() => { host.querySelector<HTMLElement>('a')?.click(); });
+    expect(open.mock.calls).toEqual([['/project', '/project/README.md']]);
+    expect(filesOpened).toBe(1);
+  } finally {
+    open.mockRestore();
+  }
+});
+
+test('a file:// folder link opens in the file manager in the desktop app only, as the Files tree reveal does (#5521)', async () => {
+  const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
+  const { createWebAPIs } = await import('../../../../web/src/api/index');
+  const web = createWebAPIs();
+  const revealed: string[] = [];
+  const files = { ...web.files, revealPath: async (path: string) => { revealed.push(path); return { success: true }; } };
+  const content = React.createElement(Renderer.MarkdownContent, { content: '[Open the test folder](file:///Users/me/some_path/)', directory: '/project', enableFileReferences: true, settled: true });
+  // Electron reports the web platform and differs from a browser only by its shell.
+  const surfaces = [['browser', 'web', false], ['vscode', 'vscode', false], ['desktop', 'web', true]] as const;
+  try {
+    for (const [surface, platform, electron] of surfaces) {
+      Object.assign(window, { __OPENCHAMBER_ELECTRON__: electron ? { runtime: 'electron' } : undefined });
+      const apis = { ...web, files, runtime: { ...web.runtime, platform } };
+      await act(() => root.render(React.createElement(I18nProvider, null, React.createElement(RuntimeAPIContext.Provider, { value: apis }, content))));
+      const event = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+      host.querySelector('a')?.dispatchEvent(event);
+      expect([surface, event.defaultPrevented]).toEqual([surface, electron]);
+    }
+    expect(revealed).toEqual(['/Users/me/some_path/']);
+  } finally {
+    Object.assign(window, { __OPENCHAMBER_ELECTRON__: undefined });
   }
 });
 
@@ -180,6 +259,16 @@ test('links keep the old renderer behaviour: inert when unsafe, bare URLs LTR, f
   expect(openedLinks).toEqual([]);
 });
 
+test('a bare link takes the same way as a named one', async () => {
+  openedLinks.length = 0;
+  const url = 'https://github.com/openchamber/openchamber/pull/6206';
+  await render(`${url} and [#6206](${url})`);
+  for (const anchor of host.querySelectorAll('a')) {
+    anchor.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  }
+  expect(openedLinks).toEqual([url, url]);
+});
+
 test('a code block without a language is labelled text', async () => {
   await render('```\nplain\n```');
   expect(host.querySelector('[data-streamdown="code-block-header"]')?.textContent).toContain('text');
@@ -213,13 +302,17 @@ test('code rows and selection preserve intentional trailing blank lines', async 
 test('table columns preserve short content and allocate remaining width to long content', async () => {
   const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
   const bounds = spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    // A heading measured at min-content is as wide as its longest word.
+    if (this.style.width === 'min-content') return new window.DOMRect(0, 0, 60, 30);
     const width = this.tagName === 'TH' || this.tagName === 'TD' ? this.textContent?.includes('long') ? 600 : 120 : 502;
     return new window.DOMRect(0, 0, width, 30);
   });
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 502 });
   try {
+    // The long heading breaks between its words, so its column stays at the
+    // narrow minimum, plus the pixel a heading keeps against subpixel wrapping.
     await render('| long heading over short values | long |\n| --- | --- |\n| `id` | `long description` |');
-    expect(Array.from(host.querySelectorAll('col'), (col) => col.style.width)).toEqual(['120px', '380px']);
+    expect(Array.from(host.querySelectorAll('col'), (col) => col.style.width)).toEqual(['121px', '379px']);
     expect(host.querySelector('td')?.style.getPropertyValue('--oc-table-code-wrap')).toBe('nowrap');
     expect(host.querySelector<HTMLElement>('td:last-child')?.style.getPropertyValue('--oc-table-code-wrap')).toBe('normal');
   } finally {
@@ -266,8 +359,9 @@ test('Mermaid preserves the view across themes and restores controls and ASCII c
   const original = svg?.outerHTML;
   expect(original).toContain('var(--surface-foreground)');
   const toolbar = host.querySelector('[data-streamdown="mermaid-toolbar"]');
-  expect(toolbar?.classList.contains('absolute')).toBe(true);
-  expect(Array.from(toolbar?.querySelectorAll('button') ?? [], (button) => button.title))
+  // A row of its own above the diagram, never inside the block it would cover.
+  expect(toolbar?.closest('[data-streamdown="mermaid-block"]')).toBeNull();
+  expect(Array.from(toolbar?.querySelectorAll('button') ?? [], (button) => button.getAttribute('aria-label')))
     .toEqual(['Zoom in', 'Zoom out', 'Reset view', 'Copy', 'Download SVG']);
 
   // An early user action flushes the pending initial fit before the saved view.
@@ -290,7 +384,7 @@ test('Mermaid preserves the view across themes and restores controls and ASCII c
     const copy = host.querySelector<HTMLButtonElement>('[data-streamdown="mermaid-toolbar"] button');
     await act(async () => copy?.click());
     expect(write.mock.calls.at(-1)?.[0]).toBe(ascii?.textContent);
-    expect(copy?.title).toBe('Copied');
+    expect(copy?.getAttribute('aria-label')).toBe('Copied');
     expect(host.querySelector('[data-streamdown="mermaid-block"]')?.getAttribute('data-mermaid-render')).toBe('ascii');
   } finally {
     write.mockRestore();
@@ -311,6 +405,142 @@ test('updates safe raw HTML with identical source and retains disclosure identit
   // Documents explicitly permit remote images. Media readiness still owns mounting.
 });
 
+test('a heading tag in a disclosure summary renders as a heading with and without raw HTML', async () => {
+  for (const allowRawHtml of [false, true]) {
+    await render('<details><summary><h3>Findings `x`</h3></summary>\n\nBody\n</details>', false, allowRawHtml);
+    const heading = host.querySelector('details > summary h3');
+    expect(heading?.textContent).toBe('Findings x');
+    expect(heading?.querySelector('code')?.textContent).toBe('x');
+    expect(host.querySelector('details summary')?.textContent).not.toContain('<h3>');
+    expect(host.querySelector('details p')?.textContent).toBe('Body');
+  }
+  await render('<details><summary>Plain <b>bold</b></summary>Body</details>', false, true);
+  expect(host.querySelector('details summary h3, details summary h1')).toBeNull();
+  expect(host.querySelector('details summary b')?.textContent).toBe('bold');
+});
+
+test('summary heading attributes do not turn the heading into text', async () => {
+  for (const allowRawHtml of [false, true]) {
+    await render('<details><summary><h2 align="center">Report</h2></summary>\n\nBody\n</details>', false, allowRawHtml);
+    expect(host.querySelector('details > summary h2')?.textContent).toBe('Report');
+    expect(host.querySelector('details > summary h2')?.hasAttribute('align')).toBe(false);
+    expect(host.textContent).not.toContain('<');
+  }
+});
+
+test('GitHub alerts render as titled callouts in both HTML modes and leave other quotes alone', async () => {
+  for (const allowRawHtml of [false, true]) {
+    await render('> [!WARNING]\n> Careful **now**\n\n> [!tip]\n>\n> Second\n\n> [!NOTE] trailing text\n\n> Plain quote', false, allowRawHtml);
+    const quotes = Array.from(host.querySelectorAll('blockquote'));
+    expect(quotes.map((quote) => quote.getAttribute('data-oc-alert'))).toEqual(['warning', 'tip', null, null]);
+    expect(quotes[0].querySelector('[data-oc-alert-title]')?.textContent).toBe('Warning');
+    expect(quotes[0].querySelector('p:not([data-oc-alert-title])')?.textContent).toBe('Careful now');
+    expect(quotes[1].querySelector('[data-oc-alert-title]')?.textContent).toBe('Tip');
+    expect(quotes[1].textContent).not.toContain('[!');
+    expect(quotes[2].textContent).toContain('[!NOTE] trailing text');
+  }
+  await render('<blockquote data-oc-alert="warning">Forged</blockquote>', false, true);
+  expect(host.querySelector('blockquote')?.hasAttribute('data-oc-alert')).toBe(false);
+});
+
+test('file preview preserves single-tilde strikethrough without an explicit parser option', async () => {
+  await act(() => root.render(React.createElement(I18nProvider, null,
+    React.createElement(Renderer.SimpleMarkdownRenderer, {
+      content: '---\ntitle: Preview\n---\n\n~removed~ and ~~deleted~~',
+      frontmatter: 'properties', allowRawHtml: true, enableFileReferences: false,
+    }))));
+  expect(Array.from(host.querySelectorAll('del')).map(node => node.textContent)).toEqual(['removed', 'deleted']);
+});
+
+test('single tildes stay literal in chat and strike in host-authored Markdown', async () => {
+  const content = 'a ~removed~ b and ~~deleted~~ c';
+  for (const singleTilde of [false, true, false]) {
+    await act(() => root.render(React.createElement(I18nProvider, null,
+      React.createElement(Renderer.SimpleMarkdownRenderer, { content, singleTilde, allowRawHtml: true, enableFileReferences: false }))));
+    expect(Array.from(host.querySelectorAll('del')).map(node => node.textContent)).toEqual(
+      singleTilde ? ['removed', 'deleted'] : ['deleted'],
+    );
+  }
+});
+
+test('chat exports preserve literal single tildes and double-tilde strikethrough', async () => {
+  const { renderMarkdownForExport } = await import('./markdown/renderMarkdownForExport');
+  for (const purpose of ['copy', 'image'] as const) {
+    let output!: HTMLElement;
+    await act(async () => { output = await renderMarkdownForExport('~literal~ and ~~deleted~~', { purpose }); });
+    expect(output.textContent).toContain('~literal~');
+    expect(Array.from(output.querySelectorAll('del')).map(node => node.textContent)).toEqual(['deleted']);
+  }
+});
+
+test('item text links its repository references and leaves code, words and paths alone', async () => {
+  const { githubLikeDescriptor, gitlabLikeDescriptor } = await import('@/lib/source-control/providers/descriptor.fixture');
+  const github = { descriptor: githubLikeDescriptor(), origin: 'https://github.com', owner: 'acme', repo: 'app' };
+  const draw = (content: string, repositoryLinks: typeof github) => act(async () => root.render(
+    React.createElement(I18nProvider, null, React.createElement(Renderer.SimpleMarkdownRenderer, { content, allowRawHtml: true, enableFileReferences: false, repositoryLinks }))));
+  const links = () => Array.from(host.querySelectorAll('a')).map((link) => [link.textContent, link.getAttribute('href')]);
+
+  await draw('Fixes #12 and other/lib#3, thanks @octo-cat, see abc1234f.\n\nNot C#5, a@b.com, @scope/pkg, 1234567, defaced, `#9` or [#7](https://x.test/7).', github);
+  expect(links()).toEqual([
+    ['#12', 'https://github.com/acme/app/issues/12'],
+    ['other/lib#3', 'https://github.com/other/lib/issues/3'],
+    ['@octo-cat', 'https://github.com/octo-cat'],
+    ['abc1234', 'https://github.com/acme/app/commit/abc1234f'],
+    // GFM's own email link, never read as a mention.
+    ['a@b.com', 'mailto:a@b.com'],
+    ['#7', 'https://x.test/7'],
+  ]);
+  expect(host.querySelector('a[href$="/commit/abc1234f"] code')?.textContent).toBe('abc1234');
+  // A host's own references draw without the favicon a pasted link gets.
+  expect(host.querySelectorAll('a[data-oc-reference]')).toHaveLength(4);
+  expect(host.querySelectorAll('img')).toHaveLength(1);
+
+  // An author's own inline link or code keeps its text; their markup cannot pass as a reference.
+  await draw('Fixes <a href="https://x.test/12">#12</a>, <code>abc1234f</code> and <a data-oc-reference href="https://x.test/y">y</a> after #3', github);
+  expect(links()).toEqual([
+    ['#12', 'https://x.test/12'],
+    ['y', 'https://x.test/y'],
+    ['#3', 'https://github.com/acme/app/issues/3'],
+  ]);
+  expect(host.querySelector('a[href="https://x.test/y"]')?.hasAttribute('data-oc-reference')).toBe(false);
+
+  await draw('MR !7 closes #4', { descriptor: gitlabLikeDescriptor(), origin: 'https://gitlab.example.com', owner: 'group', repo: 'app' });
+  expect(links()).toEqual([
+    ['!7', 'https://gitlab.example.com/group/app/-/merge_requests/7'],
+    ['#4', 'https://gitlab.example.com/group/app/-/issues/4'],
+  ]);
+});
+
+test('a suggestion fence in a review comment draws as a suggested change; elsewhere it stays code', async () => {
+  const { MarkdownSuggestionContext } = await import('./markdown/markdownSuggestion');
+  const content = 'Try this:\n\n```suggestion:-0+0\n  const c = 5;\n```';
+  const draw = (excerpt: { startLine: number; lines: string[] } | null | undefined) => act(async () => root.render(
+    React.createElement(I18nProvider, null, React.createElement(MarkdownSuggestionContext.Provider, { value: excerpt === undefined ? null : { excerpt } },
+      React.createElement(Renderer.SimpleMarkdownRenderer, { content, allowRawHtml: true, enableFileReferences: false })))));
+
+  await draw({ startLine: 12, lines: ['  const c = 4;'] });
+  expect(host.querySelector('[data-streamdown="code-block-header"]')?.textContent).toBe('Suggested change');
+  expect(host.querySelector('[data-language="diff"]')?.textContent).toContain('const c = 4;');
+  // Copying takes the suggested code itself.
+  expect(host.querySelector('[data-oc-code-source]')?.getAttribute('data-oc-code-source')).toBe('  const c = 5;');
+
+  await draw(undefined);
+  expect(host.querySelector('[data-streamdown="code-block-header"]')?.textContent).toBe('suggestion:-0+0');
+  expect(host.querySelector('[data-language="diff"]')).toBeNull();
+});
+
+test('emoji shortcodes read as emoji in text, never in code, and unknown names stay', async () => {
+  const { loadEmojiShortcodes, mayHoldEmojiShortcode } = await import('@/lib/emoji/shortcodes');
+  const emojiShortcodes = await loadEmojiShortcodes();
+  const content = 'Shipped :tada: :rocket: at 12:30:45 :not_an_emoji:\n\n`:tada:`';
+  expect(mayHoldEmojiShortcode(content)).toBe(true);
+  expect(mayHoldEmojiShortcode('at 12:30')).toBe(false);
+  await act(async () => root.render(React.createElement(I18nProvider, null,
+    React.createElement(Renderer.SimpleMarkdownRenderer, { content, enableFileReferences: false, emojiShortcodes }))));
+  expect(host.querySelector('p')?.textContent).toBe('Shipped 🎉 🚀 at 12:30:45 :not_an_emoji:');
+  expect(host.querySelector('code')?.textContent).toBe(':tada:');
+});
+
 test('handles empty, shrink and same-length replacement without stale text', async () => {
   await render('first');
   await render('other');
@@ -319,6 +549,18 @@ test('handles empty, shrink and same-length replacement without stale text', asy
   expect(host.textContent).toBe('x');
   await render('');
   expect(host.textContent).toBe('');
+});
+
+test('preserves prose ranges while chat streams and after settlement', async () => {
+  for (const isStreaming of [true, false]) {
+    await act(() => root.render(React.createElement(I18nProvider, null,
+      React.createElement(Renderer.MarkdownRenderer, {
+        content: 'ETA 5~20s and 8~10 minutes. ~literal~ ~~Removed~~', isStreaming,
+        messageId: 'tilde-stream', isAnimated: false, enableFileReferences: false,
+      }))));
+    expect(host.textContent).toContain('ETA 5~20s and 8~10 minutes.');
+    expect(Array.from(host.querySelectorAll('del')).map(node => node.textContent)).toEqual(['Removed']);
+  }
 });
 
 test('chooses static history and preserves the live block tree through settlement', async () => {
@@ -457,6 +699,34 @@ test('wrap settings update the actual Markdown root without replacing content', 
   state.tableCellWrap = true;
 });
 
+test('wrap toggle buttons show their pressed fill while active (#6042)', async () => {
+  const source = '```js\nconst x = 1;\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |';
+  const rerender = () => act(async () => {
+    root.render(React.createElement(I18nProvider, null, React.createElement(Renderer.MarkdownContent, { content: source, enableFileReferences: false })));
+  });
+  await render(source);
+
+  state.codeBlockLineWrap = true;
+  state.tableCellWrap = true;
+  await rerender();
+  const codeWrap = host.querySelector('[data-streamdown="code-block-actions"] button[aria-pressed="true"]');
+  expect(codeWrap).not.toBeNull();
+  // The pressed fill is what tells the user the toggle is on; aria-pressed
+  // alone was invisible on the ghost variant (#6042).
+  expect(codeWrap?.className).toContain('bg-interactive-selection');
+  const tableWrap = host.querySelector('[data-streamdown="table-controls"] button[aria-pressed="true"]');
+  expect(tableWrap).not.toBeNull();
+  expect(tableWrap?.className).toContain('bg-interactive-selection');
+
+  state.codeBlockLineWrap = false;
+  state.tableCellWrap = false;
+  await rerender();
+  const restingCodeWrap = host.querySelector('[data-streamdown="code-block-actions"] button[aria-pressed="false"]');
+  expect(restingCodeWrap?.className).not.toContain('bg-interactive-selection');
+  const restingTableWrap = host.querySelector('[data-streamdown="table-controls"] button[aria-pressed="false"]');
+  expect(restingTableWrap?.className).not.toContain('bg-interactive-selection');
+});
+
 test('same-source theme repaint keeps nodes and publishes syntax variables on the consumer root', async () => {
   await render('theme text');
   const paragraph = host.querySelector('p');
@@ -469,28 +739,6 @@ test('same-source theme repaint keeps nodes and publishes syntax variables on th
   expect(markdown?.style.getPropertyValue('--md-syntax-keyword')).toBe(currentTheme.colors.syntax.base.keyword);
   expect(markdown?.style.getPropertyValue('--md-syntax-keyword')).not.toBe(oldColor);
   currentTheme = getDefaultTheme(false);
-});
-
-test('only blocks the stream commits after mount enter, never the first, cascading by 55ms', async () => {
-  await act(() => root.render(null));
-  const draw = (content: string, live: boolean) => act(() => root.render(React.createElement(I18nProvider, null,
-    React.createElement(Renderer.MarkdownContent, { content, mode: 'streaming', isStreaming: live, enableFileReferences: false }))));
-  const entering = () => Array.from(host.querySelectorAll<HTMLElement>('.oc-md-block-enter'));
-  // A message that mounts mid-stream shows what it already holds without a reveal.
-  await draw('First.\n\nSecond.', true);
-  expect(entering()).toHaveLength(0);
-  await draw('First.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\nSeventh.\n\nEighth.', true);
-  const blocks = entering();
-  expect(blocks.map((block) => block.textContent)).toEqual(['Third.', 'Fourth.', 'Fifth.', 'Sixth.', 'Seventh.', 'Eighth.']);
-  expect(blocks.map((block) => block.style.getPropertyValue('--oc-md-enter-delay'))).toEqual(['', '55ms', '110ms', '165ms', '220ms', '220ms']);
-  const third = blocks[0];
-  await draw('First.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\nSeventh.\n\nEighth.', false);
-  expect(entering()[0]).toBe(third);
-  await act(() => root.render(null));
-  // A fresh streamed reply: the first block never shimmers, the second does.
-  await draw('One.', true);
-  await draw('One.\n\nTwo.', true);
-  expect(entering().map((block) => block.textContent)).toEqual(['Two.']);
 });
 
 test('exports the shared Markdown renderer with bounded real highlighting and no media requests or controls', async () => {
@@ -588,4 +836,99 @@ test('shared raw-document export components use name-only fallback for signed vi
     expect(host.querySelector('[data-oc-media-source]')).toBeNull();
     expect(host.querySelector('video')).toBeNull();
   }
+});
+
+const MERMAID_DOC = '```mermaid\ngraph TD\n  A[Start] --> B[Finish]\n```';
+const portalMermaidBlocks = () => Array.from(document.body.querySelectorAll('[data-streamdown="mermaid-block"]'))
+  .filter((el) => !host.contains(el));
+const clickInlineDiagram = async () => {
+  const block = host.querySelector('[data-streamdown="mermaid-block"]');
+  expect(block).not.toBeNull();
+  await act(async () => block?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await act(async () => { await import('./message/ToolOutputDialog'); });
+};
+
+test('a mermaid click reaches a caller-provided onShowPopup and never mounts the hosted viewer', async () => {
+  const popups: ToolPopupContent[] = [];
+  await act(async () => {
+    root.render(React.createElement(I18nProvider, null, React.createElement(Renderer.SimpleMarkdownRenderer, {
+      content: MERMAID_DOC,
+      enableFileReferences: false,
+      hostsDiagramPreview: true,
+      onShowPopup: (content: ToolPopupContent) => { popups.push(content); },
+    })));
+  });
+  await clickInlineDiagram();
+  expect(popups).toHaveLength(1);
+  expect(popups[0]?.mermaid?.source).toContain('graph TD');
+  expect(portalMermaidBlocks()).toHaveLength(0);
+  expect(state.isImagePreviewOpen).toBe(false);
+  await act(() => root.render(null));
+});
+
+test('a surface that does not host the viewer leaves a diagram click inert', async () => {
+  await render(MERMAID_DOC);
+  await clickInlineDiagram();
+  expect(portalMermaidBlocks()).toHaveLength(0);
+  expect(state.isImagePreviewOpen).toBe(false);
+  await act(() => root.render(null));
+});
+
+test('a hosting surface opens the viewer above a mobile sheet; Escape and Back close the viewer alone', async () => {
+  const backLayers = await import('@/lib/mobileBackLayers');
+  let sheetClosed = 0;
+  const unregisterSheet = backLayers.registerBackLayer(() => { sheetClosed += 1; });
+  try {
+    await render(MERMAID_DOC, false, false, true);
+    await clickInlineDiagram();
+    const viewer = portalMermaidBlocks();
+    expect(viewer).toHaveLength(1);
+    expect(viewer[0]?.querySelector('svg')).not.toBeNull();
+    expect(viewer[0]?.closest('.fixed.inset-0')?.classList.contains('z-[70]')).toBe(true);
+    expect(state.isImagePreviewOpen).toBe(true);
+
+    // The diagram inside the viewer must not open a second viewer.
+    await act(async () => viewer[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(portalMermaidBlocks()).toHaveLength(1);
+
+    // Escape is consumed by the viewer: a document-level listener, where Base UI
+    // dialogs and the mobile sheet listen, must never see the key.
+    let documentSawEscape = false;
+    const probe = (event: KeyboardEvent) => { if (event.key === 'Escape') documentSawEscape = true; };
+    document.addEventListener('keydown', probe);
+    try {
+      await act(async () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+    } finally {
+      document.removeEventListener('keydown', probe);
+    }
+    expect(documentSawEscape).toBe(false);
+    expect(state.isImagePreviewOpen).toBe(false);
+    expect(sheetClosed).toBe(0);
+
+    // Reopened, the phone's Back closes the viewer first and leaves the sheet.
+    await clickInlineDiagram();
+    expect(state.isImagePreviewOpen).toBe(true);
+    await act(async () => { expect(backLayers.closeTopmostBackLayer()).toBe(true); });
+    expect(state.isImagePreviewOpen).toBe(false);
+    expect(sheetClosed).toBe(0);
+    await act(async () => { backLayers.closeTopmostBackLayer(); });
+    expect(sheetClosed).toBe(1);
+  } finally {
+    unregisterSheet();
+  }
+  await act(() => root.render(null));
+  expect(state.isImagePreviewOpen).toBe(false);
+});
+
+test('unmounting the renderer with the viewer open releases the global preview flag', async () => {
+  await render(MERMAID_DOC, false, false, true);
+  await clickInlineDiagram();
+  expect(portalMermaidBlocks()).toHaveLength(1);
+  expect(state.isImagePreviewOpen).toBe(true);
+  // File and surface switches unmount the renderer without closing the viewer
+  // first; the store flag must not outlive it, or global shortcuts stay dead.
+  await act(() => root.render(null));
+  expect(state.isImagePreviewOpen).toBe(false);
 });

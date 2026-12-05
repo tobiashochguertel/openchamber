@@ -6,7 +6,7 @@ import { resolveGlobalSessionDirectory } from '@/stores/useGlobalSessionsStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUIStore';
-import { getZoneView, resolveZoneActiveTabId, shownContextModes, zoneOfMode } from '@/lib/workspace/zones';
+import { toggleExpandedContextZone } from '@/lib/workspace/toggleExpandedZone';
 import { useUpdateStore } from '@/stores/useUpdateStore';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
 import { sessionEvents } from '@/lib/sessionEvents';
@@ -15,6 +15,8 @@ import { showOpenCodeStatus } from '@/lib/openCodeStatus';
 import { useI18n } from '@/lib/i18n';
 import { addSelectionToChat } from '@/lib/addSelectionToChat';
 import { navigateSessionHistory } from '@/lib/sessionNavigationHistory';
+import { canUseElectronDesktopIPC, invokeDesktop } from '@/lib/desktop';
+import { getNativeMenuShortcutCombos } from '@/lib/shortcuts';
 
 const getActiveElementSelectedText = (): string => {
   if (typeof document === 'undefined') {
@@ -73,7 +75,7 @@ type MenuAction =
   | 'open-right-sidebar-git'
   | 'open-right-sidebar-files'
   | 'toggle-terminal'
-  | 'toggle-terminal-expanded'
+  | 'toggle-context-panel-expanded'
   | 'copy'
   | 'add-selection-to-chat'
   | 'theme-light'
@@ -105,6 +107,14 @@ export const useMenuActions = (
   const checkForUpdates = useUpdateStore((state) => state.checkForUpdates);
   const { setThemeMode } = useThemeSystem();
   const checkUpdatesInFlightRef = React.useRef(false);
+  const shortcutOverrides = useUIStore((s) => s.shortcutOverrides);
+
+  React.useEffect(() => {
+    if (!canUseElectronDesktopIPC()) return;
+    invokeDesktop('desktop_set_menu_shortcuts', { shortcuts: getNativeMenuShortcutCombos(shortcutOverrides) }).catch((error) => {
+      console.warn('[menu-actions] failed to update menu shortcuts', error);
+    });
+  }, [shortcutOverrides]);
 
   const handleCheckForUpdates = React.useCallback(() => {
     if (checkUpdatesInFlightRef.current) {
@@ -198,25 +208,10 @@ export const useMenuActions = (
           handleChangeWorkspace();
           break;
 
-        // Legacy right-sidebar menu items now target the context surfaces
-        // that replaced the sidebar's tabs.
         case 'toggle-right-sidebar': {
           const directory = useDirectoryStore.getState().currentDirectory;
           if (!directory) break;
-          const uiState = useUIStore.getState();
-          const directoryKey = normalizeContextPanelDirectoryKey(directory);
-          // The right zone only: it is the panel this menu item always meant.
-          const panelState = uiState.contextPanelByDirectory[directoryKey];
-          const rightTabId = panelState
-            ? resolveZoneActiveTabId(panelState.tabs, uiState.contextSurfaceZones, 'right', getZoneView(panelState, 'right').activeTabId)
-            : null;
-          if (panelState?.isOpen) {
-            uiState.closeContextPanel(directoryKey);
-          } else if (rightTabId) {
-            uiState.setActiveContextPanelTab(directoryKey, rightTabId);
-          } else {
-            uiState.openContextSurface(directoryKey, 'git');
-          }
+          useUIStore.getState().toggleContextPanel(normalizeContextPanelDirectoryKey(directory));
           break;
         }
 
@@ -241,18 +236,9 @@ export const useMenuActions = (
           break;
         }
 
-        case 'toggle-terminal-expanded': {
-          const directory = useDirectoryStore.getState().currentDirectory;
-          if (!directory) break;
-          const key = normalizeContextPanelDirectoryKey(directory);
-          const uiState = useUIStore.getState();
-          const panel = uiState.contextPanelByDirectory[key];
-          if (!shownContextModes(panel, uiState.contextSurfaceZones).has('terminal')) {
-            uiState.openContextSurface(key, 'terminal');
-          }
-          uiState.toggleContextPanelExpanded(key, zoneOfMode(uiState.contextSurfaceZones, 'terminal'));
+        case 'toggle-context-panel-expanded':
+          toggleExpandedContextZone(useDirectoryStore.getState().currentDirectory);
           break;
-        }
 
         case 'copy': {
           const copyEvent = new Event('openchamber:copy', { cancelable: true });
@@ -287,8 +273,6 @@ export const useMenuActions = (
           onToggleMemoryDebug?.();
           break;
 
-        // Same history as the Back/Forward shortcuts, which this menu's
-        // accelerators shadow on Windows and Linux.
         case 'go-back':
           navigateSessionHistory(-1);
           break;

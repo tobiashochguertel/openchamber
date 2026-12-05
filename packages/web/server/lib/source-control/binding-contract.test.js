@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isLoopbackHost } from '../git/loopback-http.js';
-import { parseBindingResponse } from './binding-contract.js';
+import { isSafeRepositoryEndpoint, parseBindingResponse } from './binding-contract.js';
 
 const bindingWith = (presentation) => ({
   repositoryId: 'repo_one', revision: 1, state: 'bound', configRevision: 'config', providers: [], auxiliary: [],
@@ -24,6 +24,14 @@ const accepts = (presentation) => {
 };
 
 describe('binding credential presentation', () => {
+  it('accepts bounded extension user IDs without changing built-in numeric identity checks', () => {
+    const instance = 'https://forge.example';
+    const presentation = { ...httpsPresentation(instance), provider: 'ext-forge', providerUserId: `${instance}#member:mona` };
+    expect(accepts(presentation)).toBe(true);
+    expect(accepts({ ...presentation, provider: 'gerrit' })).toBe(false);
+    expect(accepts({ ...presentation, providerUserId: `${instance}#${'x'.repeat(257)}` })).toBe(false);
+    expect(accepts({ ...presentation, providerUserId: 'https://other.example#member:mona' })).toBe(false);
+  });
   it('takes every username sign-in takes, an LDAP-style one included', () => {
     expect(accepts(httpsPresentation('https://review.example.com', 'jane@corp.com'))).toBe(true);
     expect(accepts(httpsPresentation('https://review.example.com', 'first+tag'))).toBe(true);
@@ -38,4 +46,10 @@ describe('binding credential presentation', () => {
       expect(accepts(httpsPresentation(`http://${host}:8080`))).toBe(isLoopbackHost(new URL(`http://${host}`).hostname));
     },
   );
+
+  it('accepts SCP remotes whose SSH config host alias contains underscores', () => {
+    expect(isSafeRepositoryEndpoint({ displayUrl: 'git@github_work:team/repo.git', fingerprint: 'fp' })).toBe(true);
+    expect(isSafeRepositoryEndpoint({ displayUrl: 'github_work:team/repo.git', fingerprint: 'fp' })).toBe(true);
+    expect(isSafeRepositoryEndpoint({ displayUrl: 'git@_bad:team/repo.git', fingerprint: 'fp' })).toBe(false);
+  });
 });

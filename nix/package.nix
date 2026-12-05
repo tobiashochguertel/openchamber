@@ -3,6 +3,8 @@
   stdenv,
   makeWrapper,
   bun,
+  bun2nix,
+  callPackage,
   nodejs,
   git,
   openssh,
@@ -50,6 +52,7 @@ let
       !lib.elem name [
         "node_modules"
         "dist"
+        "build"
         ".tmp"
         ".turbo"
         ".vite"
@@ -59,22 +62,26 @@ let
       ];
   };
 
-  # Fixed-output derivation pinning the whole bun dependency tree.
-  # Mirrors the Dockerfile deps stage: bun install --frozen-lockfile
-  # --ignore-scripts. Patches from package.json patchedDependencies are
-  # applied by bun itself; native builds are skipped, matching Docker.
+  bunCache = callPackage ./bun-cache.nix { inherit bun2nix; } src;
+
   bunDeps = stdenv.mkDerivation {
     pname = "openchamber-bun-deps";
     inherit version src;
 
-    nativeBuildInputs = [ bun ];
+    nativeBuildInputs = [
+      bun
+      bun2nix.hook
+    ];
+    bunDeps = bunCache;
+    dontRunLifecycleScripts = true;
+    dontUseBunPatch = true;
+    bunInstallFlags = [
+      "--offline"
+      "--frozen-lockfile"
+    ];
 
     configurePhase = ":";
-    buildPhase = ''
-      export HOME="$PWD/.bun-home"
-      mkdir -p "$HOME"
-      bun install --frozen-lockfile --ignore-scripts
-    '';
+    buildPhase = ":";
     installPhase = ''
       mkdir -p "$out"
       cp -a node_modules "$out/node_modules"
@@ -84,15 +91,6 @@ let
       done
     '';
 
-    outputHashMode = "recursive";
-    outputHashAlgo = "sha256";
-    # The baked hashes live in one data file (nix/hashes.json) so the
-    # automated bake PR touches a single file.
-    outputHash = (builtins.fromJSON (builtins.readFile ./hashes.json)).bunDeps;
-
-    # Keep node_modules byte-identical to what bun produced (Docker parity):
-    # no shebang rewriting, no patchelf, no symlink checks. Workspace .bin
-    # symlinks only resolve once this is overlaid on the full source tree.
     dontFixup = true;
   };
 
@@ -121,8 +119,10 @@ let
     buildPhase = ''
       # Same two commands as the Dockerfile builder stage. The server imports
       # @openchamber/sdk at runtime, so its dist output must exist.
+      # Nix ships opencodeCli on runtimePath and builds offline, so skip
+      # fetching the npm-bundled OpenCode server's Claude Agent SDK tarball.
       bun run --cwd packages/sdk build
-      bun run build:web
+      OPENCHAMBER_SKIP_BUNDLED_OPENCODE_SERVER=1 bun run build:web
     '';
 
     installPhase = ''
@@ -136,8 +136,7 @@ let
         cp -a packages/web/node_modules "$appRoot/packages/web/node_modules"
       fi
       cp packages/web/package.json "$appRoot/packages/web/package.json"
-      cp -a packages/web/bin "$appRoot/packages/web/bin"
-      cp -a packages/web/server "$appRoot/packages/web/server"
+      cp -a packages/web/build "$appRoot/packages/web/build"
       cp -a packages/web/dist "$appRoot/packages/web/dist"
       cp packages/sdk/package.json "$appRoot/packages/sdk/package.json"
       cp -a packages/sdk/dist "$appRoot/packages/sdk/dist"
@@ -166,7 +165,7 @@ stdenv.mkDerivation {
     mkdir -p "$out/bin"
     makeWrapper "${bun}/bin/bun" "$out/bin/openchamber" \
       --run "cd ${openchamberCore}/lib/openchamber" \
-      --add-flags "packages/web/bin/cli.js" \
+      --add-flags "packages/web/build/bin/cli.js" \
       --prefix PATH : "${runtimePath}" \
       --set NODE_ENV production \
       --set LANG C.UTF-8
@@ -182,8 +181,10 @@ stdenv.mkDerivation {
     homepage = "https://github.com/openchamber/openchamber";
     license = lib.licenses.mit;
     mainProgram = "openchamber";
-    # x86_64-linux only: the aarch64 dependency hash is unverified (see the
-    # flake-level comment on the opencode input's per-system hashes).
-    platforms = [ "x86_64-linux" ];
+    platforms = [
+      "x86_64-linux"
+      "aarch64-linux"
+      "aarch64-darwin"
+    ];
   };
 }

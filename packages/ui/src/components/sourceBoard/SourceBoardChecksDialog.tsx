@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { referenceNumberLabel } from '@/components/references/referencePickerItems';
 import { ChecksSummaryLine } from '@/components/references/ReferencePreview';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { CheckRunList } from '@/components/views/git/CheckRunList';
 import { isFailedConclusion, useCheckRunExpansion } from '@/components/views/git/checkRunState';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
@@ -17,20 +18,13 @@ import { formatDateTimeForPreference } from '@/lib/timeFormat';
 import { getChangeRequestContextKey, useChangeRequestContextStore } from '@/stores/useChangeRequestContextStore';
 import { useUIStore } from '@/stores/useUIStore';
 
-// The PR panel's pace for running checks.
 const RUNNING_REFRESH_MS = 35_000;
 
-/**
- * A pull request's check runs, read when the dialog opens: the board's lists
- * ask only for each PR's totals, the runs and their steps come one PR at a
- * time. The same cache the PR panel reads, so either fills the other.
- */
 export const SourceBoardChecksDialog: React.FC<{
     pull: RepositoryChangeRequestReference;
     context: SourceControlReadContext;
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    /** Pins the failed runs, with their steps and annotations, above the composer. */
     onAttachFailed?: (runs: CIRun[]) => void;
 }> = ({ pull, context, open, onOpenChange, onAttachFailed }) => {
     const { t } = useI18n();
@@ -43,10 +37,10 @@ export const SourceBoardChecksDialog: React.FC<{
     const entry = useChangeRequestContextStore((state) => state.entries[key]);
     const ci = entry?.hasCIDetails ? entry.result?.ci ?? null : null;
     const runs = ci?.runs ?? [];
-    const running = runs.some((run) => run.status === 'in_progress' || run.status === 'queued');
+    const incomplete = Boolean(entry?.hasCIDetails) && (!ci || (ci.summary.state === 'unknown' && ci.summary.total > 0));
+    const running = incomplete || runs.some((run) => run.status === 'in_progress' || run.status === 'queued');
     const [now, setNow] = React.useState(() => Date.now());
 
-    // Fresh on every open; again while checks still run, as the PR panel does.
     React.useEffect(() => {
         if (!open) return;
         const load = () => {
@@ -75,21 +69,29 @@ export const SourceBoardChecksDialog: React.FC<{
                         <span className="flex items-center gap-1.5 typography-meta text-muted-foreground">
                             <ChecksSummaryLine checks={ci.summary} />
                             {onAttachFailed && runs.some((run) => isFailedConclusion(run.conclusion)) ? (
-                                <Button variant="outline" size="xs" className="ms-auto" onClick={() => onAttachFailed(runs)}>
-                                    <Icon name="attachment-2" className="size-3.5" />
-                                    {t('gitView.pr.actions.resolveFailedChecks')}
-                                </Button>
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <Button variant="outline" size="xs" className="ms-auto" onClick={() => onAttachFailed(runs)}>
+                                            <Icon name="attachment-2" className="size-3.5" />
+                                            {t('gitView.pr.actions.resolveFailedChecks')}
+                                        </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent sideOffset={6}>{t('contextTooltips.tracker.attachFailedChecks')}</TooltipContent>
+                                </Tooltip>
                             ) : null}
                         </span>
                     ) : null}
                 </DialogHeader>
+                {incomplete && !entry?.error ? (
+                    <p role="status" className="typography-meta text-muted-foreground">{t('sourceBoard.checks.incomplete')}</p>
+                ) : null}
                 {runs.length > 0 ? (
                     <CheckRunList runs={runs} now={now} expansion={expansion} formatTimestamp={formatTimestamp} />
                 ) : entry?.error ? (
                     <p role="alert" className="typography-meta text-[var(--status-error-text)]">
                         {t('sourceBoard.checks.loadFailed', { error: entry.error })}
                     </p>
-                ) : !ci || entry?.isLoading ? (
+                ) : incomplete ? null : !ci || entry?.isLoading ? (
                     <div role="status" className="flex justify-center py-8">
                         <Spinner className="size-5 text-muted-foreground" />
                     </div>

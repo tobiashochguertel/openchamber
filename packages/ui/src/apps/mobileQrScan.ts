@@ -1,8 +1,3 @@
-// Connection payload parsing + native QR scanning for the dedicated mobile app.
-//
-// Android uses the plugin's CameraX-backed startScan() flow. Unlike its ready-made
-// scan() activity, this path bundles the barcode model in the app and does not need
-// Google Play Services. iOS keeps the native ready-made scanner.
 
 import { parsePairingConnectionPayload, parsePairingConnectionPayloadString, type PairingConnectionPayload } from '@/lib/connectionPayload';
 
@@ -30,13 +25,15 @@ type ListenerHandle = { remove: () => void | Promise<void> };
 type BarcodeScannerPlugin = {
   requestPermissions?: () => Promise<{ camera?: string } | undefined>;
   scan?: (options?: { formats?: string[] }) => Promise<{ barcodes?: ScannedBarcode[] } | undefined>;
-  startScan?: (options?: { formats?: string[] }) => Promise<void>;
+  startScan?: (options?: { formats?: string[]; resolution?: number }) => Promise<void>;
   stopScan?: () => Promise<void>;
   addListener?: (
     event: 'barcodesScanned' | 'scanError',
     cb: (info: { barcodes?: ScannedBarcode[]; message?: string }) => void,
   ) => Promise<ListenerHandle> | ListenerHandle;
 };
+
+const ANDROID_SCAN_RESOLUTION_1080P = 2;
 
 const getScannerPlugin = (): BarcodeScannerPlugin | null => {
   if (typeof window === 'undefined') return null;
@@ -52,12 +49,14 @@ const isAndroid = (): boolean => {
   return capacitor?.getPlatform?.() === 'android';
 };
 
+export const qrScanDrawsOwnScreen = (): boolean => isAndroid();
+
 export const parseConnectionPayload = (raw: string): MobileConnectionPayload | MobilePairingPayload | null => {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
   if (/^openchamber:\/\//i.test(trimmed)) {
-    const pairing = parsePairingConnectionPayload(trimmed);
+    const pairing = parsePairingConnectionPayload(trimmed) ?? parsePairingConnectionPayloadString(trimmed);
     return pairing ? { pairing } : null;
   }
 
@@ -65,15 +64,8 @@ export const parseConnectionPayload = (raw: string): MobileConnectionPayload | M
   return null;
 };
 
-const resultFromRawValue = (raw: string, options?: { pairingStringFallback?: boolean }): QrScanResult => {
+const resultFromRawValue = (raw: string): QrScanResult => {
   const payload = parseConnectionPayload(raw);
-  if (!payload && options?.pairingStringFallback) {
-    // Old Android WebViews resolve openchamber://… with hostname "" / pathname "//connect",
-    // so the URL-based parse above fails even though the scanned string is intact. Retry
-    // with the URL-API-free string parser before declaring the scan invalid.
-    const pairing = parsePairingConnectionPayloadString(raw);
-    if (pairing) return { status: 'pairing', pairing };
-  }
   if (!payload) return { status: 'invalid' };
   if ('pairing' in payload) return { status: 'pairing', ...payload };
   return { status: 'ok', ...payload };
@@ -107,7 +99,7 @@ const scanWithBundledAndroidScanner = async (
       Promise.resolve(plugin.addListener('barcodesScanned', ({ barcodes }) => {
         const barcode = barcodes?.[0];
         const raw = (barcode?.rawValue ?? barcode?.displayValue ?? '').trim();
-        if (raw) finish(resultFromRawValue(raw, { pairingStringFallback: true }));
+        if (raw) finish(resultFromRawValue(raw));
       })).then((handle) => { barcodeListener = handle; }),
       Promise.resolve(plugin.addListener('scanError', () => finish({ status: 'failed' })))
         .then((handle) => { errorListener = handle; }),
@@ -116,7 +108,7 @@ const scanWithBundledAndroidScanner = async (
     if (listenerResults.some(({ status }) => status === 'rejected')) {
       finish({ status: 'failed' });
     } else if (!settled) {
-      void plugin.startScan({ formats: ['QR_CODE'] }).catch(() => finish({ status: 'failed' }));
+      void plugin.startScan({ formats: ['QR_CODE'], resolution: ANDROID_SCAN_RESOLUTION_1080P }).catch(() => finish({ status: 'failed' }));
     }
 
     return await result;

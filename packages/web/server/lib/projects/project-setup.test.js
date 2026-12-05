@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'crypto';
 import os from 'os';
 import path from 'path';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'fs/promises';
 
 import { createProjectConfigRuntime } from './project-config.js';
 import { createProjectIdFromPath, projectPathFromId } from './project-id.js';
@@ -24,20 +25,24 @@ const emptyPersonal = {
   setupWorktree: [],
   setupWorktreeWait: null,
   setupWorktreeMode: 'append',
+  teardownWorktree: [],
+  createWorktreeCommand: '',
   projectActions: [],
   projectActionsPrimaryId: null,
   draftStarters: [],
   hiddenSharedActionIds: [],
   sharedTrust: null,
+  notesTodosInRepository: false,
 };
 
-const createRuntime = async () => {
+const createRuntime = async (deps = {}) => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'oc-project-setup-'));
   const runtime = createProjectConfigRuntime({
     fsPromises: await import('fs/promises'),
     path,
     projectsDirPath: path.join(tempRoot, 'projects'),
     createTaskID: () => 'task-fixed-id',
+    ...deps,
   });
   return {
     runtime,
@@ -109,21 +114,27 @@ describe('project setup sanitizers', () => {
       'setup-worktree': ['bun install'],
       'setup-worktree-wait': true,
       setupWorktreeMode: 'replace',
+      teardownWorktree: [' docker compose down ', ''],
+      createWorktreeCommand: ' git parhel add "$WORKTREE_PATH" "$WORKTREE_BRANCH" ',
       projectActions: [{ id: 'a', name: 'A', command: 'x' }],
       projectActionsPrimaryId: 'missing',
       draftStarters: [{ type: 'skill', name: 's' }],
       hiddenSharedActionIds: ['dev', '', 'dev', 7],
       sharedTrust: { hash: 'sha256:abc', trustedAt: 5 },
+      notesTodosInRepository: true,
       scheduledTasks: [{ id: 't' }],
     })).toEqual({
       setupWorktree: ['bun install'],
       setupWorktreeWait: true,
       setupWorktreeMode: 'replace',
+      teardownWorktree: ['docker compose down'],
+      createWorktreeCommand: 'git parhel add "$WORKTREE_PATH" "$WORKTREE_BRANCH"',
       projectActions: [{ id: 'a', name: 'A', command: 'x', icon: null }],
       projectActionsPrimaryId: null,
       draftStarters: [{ type: 'skill', name: 's' }],
       hiddenSharedActionIds: ['dev'],
       sharedTrust: { hash: 'sha256:abc', trustedAt: 5 },
+      notesTodosInRepository: true,
     });
     expect(projectSetupViewOf(null)).toEqual(emptyPersonal);
   });
@@ -141,6 +152,12 @@ describe('project setup sanitizers', () => {
       setupWorktreeMode: 'replace',
     });
     expect(projectSetupPatchToStored({})).toEqual({});
+    expect(projectSetupPatchToStored({ teardownWorktree: [' docker compose down ', ''] })).toEqual({ teardownWorktree: ['docker compose down'] });
+    expect(() => projectSetupPatchToStored({ teardownWorktree: 'docker compose down' })).toThrow('teardownWorktree must be');
+    expect(projectSetupPatchToStored({ createWorktreeCommand: ' git parhel add "$WORKTREE_PATH" ' })).toEqual({ createWorktreeCommand: 'git parhel add "$WORKTREE_PATH"' });
+    // An empty command removes the key, back to the built-in creation.
+    expect(projectSetupPatchToStored({ createWorktreeCommand: '  ' })).toEqual({ createWorktreeCommand: undefined });
+    expect(() => projectSetupPatchToStored({ createWorktreeCommand: ['git'] })).toThrow('createWorktreeCommand must be');
     expect(() => projectSetupPatchToStored({ setupWorktree: 'a' })).toThrow('setupWorktree must be');
     expect(() => projectSetupPatchToStored({ setupWorktreeWait: 'yes' })).toThrow('setupWorktreeWait must be');
     expect(() => projectSetupPatchToStored({ projectActions: {} })).toThrow('projectActions must be');
@@ -149,6 +166,10 @@ describe('project setup sanitizers', () => {
     expect(() => projectSetupPatchToStored({ setupWorktreeMode: 'merge' })).toThrow('setupWorktreeMode must be');
     expect(() => projectSetupPatchToStored({ sharedTrustHash: '' })).toThrow('sharedTrustHash must be');
     expect(projectSetupPatchToStored({ sharedTrustHash: null })).toEqual({ sharedTrust: undefined });
+    expect(projectSetupPatchToStored({ notesTodosInRepository: true })).toEqual({ notesTodosInRepository: true });
+    // Off removes the key: the personal file holds only what the user turned on.
+    expect(projectSetupPatchToStored({ notesTodosInRepository: false })).toEqual({ notesTodosInRepository: undefined });
+    expect(() => projectSetupPatchToStored({ notesTodosInRepository: 'yes' })).toThrow('notesTodosInRepository must be');
     expect(projectSetupPatchToStored({ sharedTrustHash: 'sha256:x' }).sharedTrust).toMatchObject({ hash: 'sha256:x' });
     expect(() => projectSetupPatchToStored([])).toThrow('patch must be');
   });
@@ -171,6 +192,7 @@ describe('shared project config', () => {
       version: 1,
       setupWorktree: ['bun install', ''],
       setupWorktreeWait: true,
+      teardownWorktree: ['docker compose down', ' '],
       projectActions: [{ id: 'dev', name: 'Dev', command: 'bun run dev' }, { id: '', name: 'x', command: 'y' }],
       draftStarters: [{ type: 'skill', name: 's' }],
       plansDir: 'docs/plans',
@@ -182,6 +204,7 @@ describe('shared project config', () => {
       config: {
         setupWorktree: ['bun install'],
         setupWorktreeWait: true,
+        teardownWorktree: ['docker compose down'],
         projectActions: [{ id: 'dev', name: 'Dev', command: 'bun run dev', icon: null }],
         draftStarters: [{ type: 'skill', name: 's' }],
         plansDir: 'docs/plans',
@@ -190,7 +213,7 @@ describe('shared project config', () => {
     expect(parseSharedProjectConfig('{"version":1}')).toEqual({
       status: 'ok',
       document: { version: 1 },
-      config: { setupWorktree: [], setupWorktreeWait: null, projectActions: [], draftStarters: [], plansDir: null },
+      config: { setupWorktree: [], setupWorktreeWait: null, teardownWorktree: [], projectActions: [], draftStarters: [], plansDir: null },
     });
   });
 
@@ -199,6 +222,7 @@ describe('shared project config', () => {
     expect(parseSharedProjectConfig('[]')).toEqual({ status: 'invalid', reason: 'not an object' });
     expect(parseSharedProjectConfig('{"version":2}').reason).toMatch(/unsupported version/);
     expect(parseSharedProjectConfig('{"version":1,"setupWorktree":"bun install"}').reason).toMatch(/setupWorktree must be/);
+    expect(parseSharedProjectConfig('{"version":1,"teardownWorktree":"docker compose down"}').reason).toMatch(/teardownWorktree must be/);
     expect(parseSharedProjectConfig('{"version":1,"plansDir":"/etc"}').reason).toMatch(/plansDir/);
   });
 
@@ -208,6 +232,7 @@ describe('shared project config', () => {
       config: {
         setupWorktree: ['bun install'],
         setupWorktreeWait: true,
+        teardownWorktree: ['docker compose down'],
         projectActions: [
           { id: 'dev', name: 'Dev', command: 'bun run dev', icon: null },
           { id: 'test', name: 'Test', command: 'bun test', icon: null },
@@ -220,6 +245,7 @@ describe('shared project config', () => {
     const personal = {
       ...emptyPersonal,
       setupWorktree: ['cp .env.example .env'],
+      teardownWorktree: ['rm -f .dev.pid'],
       projectActions: [{ id: 'test', name: 'My test', command: 'bun test --watch', icon: null }],
       projectActionsPrimaryId: 'test',
       draftStarters: [{ type: 'command', name: 'both' }, { type: 'command', name: 'mine' }],
@@ -229,6 +255,7 @@ describe('shared project config', () => {
     const merged = mergeProjectSetup(personal, shared);
     expect(merged.setupWorktree).toEqual(['bun install', 'cp .env.example .env']);
     expect(merged.setupWorktreeWait).toBe(true);
+    expect(merged.teardownWorktree).toEqual(['docker compose down', 'rm -f .dev.pid']);
     expect(merged.projectActions).toEqual([
       { id: 'dev', name: 'Dev', command: 'bun run dev', icon: null, source: 'shared' },
       { id: 'test', name: 'My test', command: 'bun test --watch', icon: null, source: 'personal' },
@@ -245,9 +272,17 @@ describe('shared project config', () => {
   });
 
   it('hashes the executable parts of the shared config, order-independent for actions', () => {
-    const base = { setupWorktree: ['bun install'], projectActions: [{ id: 'b', name: 'B', command: 'y', icon: null }, { id: 'a', name: 'A', command: 'x', icon: null }], draftStarters: [], plansDir: null, setupWorktreeWait: null };
+    const base = { setupWorktree: ['bun install'], teardownWorktree: [], projectActions: [{ id: 'b', name: 'B', command: 'y', icon: null }, { id: 'a', name: 'A', command: 'x', icon: null }], draftStarters: [], plansDir: null, setupWorktreeWait: null };
     const hash = sharedTrustHashOf(base);
     expect(hash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    // A trust answer recorded before teardown commands existed still matches.
+    const legacy = createHash('sha256').update(JSON.stringify({
+      setupWorktree: ['bun install'],
+      projectActions: [{ id: 'a', command: 'x' }, { id: 'b', command: 'y' }],
+    })).digest('hex');
+    expect(hash).toBe(`sha256:${legacy}`);
+    expect(sharedTrustHashOf({ ...base, teardownWorktree: ['docker compose down'] })).not.toBe(hash);
+    expect(sharedTrustHashOf({ ...base, setupWorktree: [], projectActions: [], teardownWorktree: ['docker compose down'] })).toMatch(/^sha256:/);
     expect(sharedTrustHashOf({ ...base, projectActions: [...base.projectActions].reverse() })).toBe(hash);
     // Renaming or re-describing does not change what runs; changing a command does.
     expect(sharedTrustHashOf({ ...base, projectActions: base.projectActions.map((a) => ({ ...a, name: 'Renamed', icon: 'rocket' })) })).toBe(hash);
@@ -257,7 +292,7 @@ describe('shared project config', () => {
   });
 
   it('reports trust: nothing to trust without executable shared parts, trusted only for the recorded hash', () => {
-    const inert = { status: 'ok', config: { setupWorktree: [], setupWorktreeWait: null, projectActions: [], draftStarters: [{ type: 'skill', name: 's' }], plansDir: null } };
+    const inert = { status: 'ok', config: { setupWorktree: [], setupWorktreeWait: null, teardownWorktree: [], projectActions: [], draftStarters: [{ type: 'skill', name: 's' }], plansDir: null } };
     expect(mergeProjectSetup(emptyPersonal, inert).trust).toEqual({ hash: null, trusted: true });
     expect(mergeProjectSetup(emptyPersonal, { status: 'missing' }).trust).toEqual({ hash: null, trusted: true });
 
@@ -268,11 +303,12 @@ describe('shared project config', () => {
     expect(mergeProjectSetup({ ...emptyPersonal, sharedTrust: { hash: 'sha256:stale', trustedAt: 1 } }, risky).trust.trusted).toBe(false);
   });
 
-  it('lets the personal wait flag and replace mode win over shared', () => {
-    const shared = { status: 'ok', config: { setupWorktree: ['bun install'], setupWorktreeWait: true, projectActions: [], draftStarters: [], plansDir: null } };
+  it('lets the personal wait flag and replace mode win over shared, and keeps the shared teardown in replace mode', () => {
+    const shared = { status: 'ok', config: { setupWorktree: ['bun install'], setupWorktreeWait: true, teardownWorktree: ['docker compose down'], projectActions: [], draftStarters: [], plansDir: null } };
     const merged = mergeProjectSetup({ ...emptyPersonal, setupWorktree: ['mine'], setupWorktreeWait: false, setupWorktreeMode: 'replace' }, shared);
     expect(merged.setupWorktree).toEqual(['mine']);
     expect(merged.setupWorktreeWait).toBe(false);
+    expect(merged.teardownWorktree).toEqual(['docker compose down']);
   });
 
   it('carries an invalid shared read through with its reason and merges nothing from it', () => {
@@ -285,7 +321,7 @@ describe('shared project config', () => {
 });
 
 describe('shared project config writes', () => {
-  const empty = { setupWorktree: [], setupWorktreeWait: null, projectActions: [], draftStarters: [], plansDir: null };
+  const empty = { setupWorktree: [], setupWorktreeWait: null, teardownWorktree: [], projectActions: [], draftStarters: [], plansDir: null };
 
   it('applies a patch over the current config and refuses wrong shapes', () => {
     const next = applySharedProjectSetupPatch({ ...empty, setupWorktree: ['old'] }, {
@@ -318,6 +354,16 @@ describe('shared project config writes', () => {
     ].join('\n'));
     expect(isSharedProjectConfigEmpty(empty)).toBe(true);
     expect(isSharedProjectConfigEmpty({ ...empty, setupWorktreeWait: false })).toBe(false);
+    expect(isSharedProjectConfigEmpty({ ...empty, teardownWorktree: ['docker compose down'] })).toBe(false);
+  });
+
+  it('writes teardown commands through a patch and back out of the file', () => {
+    const next = applySharedProjectSetupPatch(empty, { teardownWorktree: [' docker compose down ', ''] });
+    expect(next.teardownWorktree).toEqual(['docker compose down']);
+    expect(() => applySharedProjectSetupPatch(empty, { teardownWorktree: 'x' })).toThrow('teardownWorktree must be');
+    const text = serializeSharedProjectConfig(next);
+    expect(JSON.parse(text)).toEqual({ version: 1, teardownWorktree: ['docker compose down'] });
+    expect(parseSharedProjectConfig(text).config.teardownWorktree).toEqual(['docker compose down']);
   });
 });
 
@@ -392,6 +438,43 @@ describe('project setup runtime', () => {
       await runtime.updateProjectSetup('project-a', { projectActionsPrimaryId: null });
       expect(await readRaw('project-a')).not.toHaveProperty('projectActionsPrimaryId');
       expect((await runtime.readProjectSetup('project-a')).projectActionsPrimaryId).toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('turns repository notes and todos on per project through the switch, which commits the option', async () => {
+    const switched = [];
+    const { runtime, tempRoot, cleanup } = await createRuntime({
+      switchNotesTodosStorage: async (id, { enabled, file, commit }) => {
+        switched.push({ id, enabled, file });
+        await commit();
+      },
+    });
+    try {
+      const projectID = createProjectIdFromPath(path.join(tempRoot, 'repo'));
+      const file = path.join(tempRoot, 'repo', '.openchamber', 'notes-todos.json');
+      expect(await runtime.resolveNotesTodosFile(projectID)).toBeNull();
+      await runtime.updateProjectSetup(projectID, { notesTodosInRepository: true });
+      expect((await runtime.readProjectSetup(projectID)).personal.notesTodosInRepository).toBe(true);
+      expect(await runtime.resolveNotesTodosFile(projectID)).toBe(file);
+      await runtime.updateProjectSetup(projectID, { notesTodosInRepository: true });
+      await runtime.updateProjectSetup(projectID, { notesTodosInRepository: false });
+      expect(await runtime.resolveNotesTodosFile(projectID)).toBeNull();
+      expect(switched).toEqual([{ id: projectID, enabled: true, file }, { id: projectID, enabled: false, file }]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('keeps the option when the switch fails', async () => {
+    const { runtime, tempRoot, cleanup } = await createRuntime({
+      switchNotesTodosStorage: async () => { throw new Error('move failed'); },
+    });
+    try {
+      const projectID = createProjectIdFromPath(path.join(tempRoot, 'repo'));
+      await expect(runtime.updateProjectSetup(projectID, { notesTodosInRepository: true })).rejects.toThrow('move failed');
+      expect((await runtime.readProjectSetup(projectID)).personal.notesTodosInRepository).toBe(false);
     } finally {
       await cleanup();
     }
@@ -536,6 +619,69 @@ describe('project setup runtime', () => {
       await runtime.updateSharedProjectSetup(projectId, { plansDir: 'docs/plans' });
       expect(await runtime.resolveSharedPlansDir(projectId)).toBe(path.join(repo, 'docs', 'plans'));
       expect(await runtime.resolveSharedPlansDir('project-test')).toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('refuses a plans folder that a symbolic link leads out of the project', async () => {
+    const { runtime, tempRoot, cleanup } = await createRuntime();
+    try {
+      const repo = path.join(tempRoot, 'repo');
+      const outside = path.join(tempRoot, 'outside');
+      await mkdir(path.join(repo, '.openchamber'), { recursive: true });
+      await mkdir(outside, { recursive: true });
+      const projectId = createProjectIdFromPath(repo);
+      const outsideError = { code: 'plans_dir_outside_project' };
+
+      await symlink(outside, path.join(repo, '.openchamber', 'plans'), 'junction');
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject(outsideError);
+
+      await symlink(outside, path.join(repo, 'docs'), 'junction');
+      await runtime.updateSharedProjectSetup(projectId, { plansDir: 'docs/plans' });
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject(outsideError);
+
+      await symlink(path.join(tempRoot, 'gone'), path.join(repo, 'dangling'), 'junction');
+      await runtime.updateSharedProjectSetup(projectId, { plansDir: 'dangling/plans' });
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject(outsideError);
+
+      // A link that stays inside the project is followed, and a folder still to be created is fine.
+      await mkdir(path.join(repo, 'notes'));
+      await symlink(path.join(repo, 'notes'), path.join(repo, 'team'), 'junction');
+      await runtime.updateSharedProjectSetup(projectId, { plansDir: 'team/plans' });
+      expect(await runtime.resolveSharedPlansDir(projectId)).toBe(path.join(repo, 'notes', 'plans'));
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('refuses to resolve the plans folder when the shared file cannot tell where it is', async () => {
+    const fs = await import('fs/promises');
+    let readError = null;
+    const { runtime, tempRoot, cleanup } = await createRuntime({
+      fsPromises: { ...fs, readFile: (file, ...rest) => (readError && String(file).endsWith('project.json') ? Promise.reject(readError) : fs.readFile(file, ...rest)) },
+    });
+    try {
+      const repo = path.join(tempRoot, 'repo');
+      await mkdir(path.join(repo, '.openchamber'), { recursive: true });
+      const projectId = createProjectIdFromPath(repo);
+      const sharedFile = path.join(repo, '.openchamber', 'project.json');
+
+      await writeFile(sharedFile, JSON.stringify({ version: 1, plansDir: 'docs/plans' }));
+      readError = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject({ code: 'shared_config_invalid' });
+      readError = null;
+
+      await writeFile(sharedFile, '{ broken');
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject({ code: 'shared_config_invalid' });
+      await writeFile(sharedFile, JSON.stringify({ version: 1, plansDir: '../outside' }));
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject({ code: 'shared_config_invalid' });
+
+      // A mistake elsewhere in the file still leaves the plans folder known.
+      await writeFile(sharedFile, JSON.stringify({ version: 1, setupWorktree: 'bun install', plansDir: 'docs/plans' }));
+      expect(await runtime.resolveSharedPlansDir(projectId)).toBe(path.join(repo, 'docs', 'plans'));
+      await writeFile(sharedFile, JSON.stringify({ version: 1, setupWorktree: 'bun install' }));
+      expect(await runtime.resolveSharedPlansDir(projectId)).toBe(path.join(repo, '.openchamber', 'plans'));
     } finally {
       await cleanup();
     }

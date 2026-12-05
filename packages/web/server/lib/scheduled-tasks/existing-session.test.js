@@ -77,12 +77,83 @@ describe('existing session scheduling', () => {
     expect(stored().state.lastStatus).toBe('sent');
   });
 
+  it('runs the check in the target session\'s folder and queues nothing when it finds nothing', async () => {
+    const outputs = { empty: { exitCode: 0, stdout: '' }, found: { exitCode: 0, stdout: 'PR #12 is red' }, broken: { exitCode: 2, stderr: 'jq: error' } };
+    const runCheckCommand = vi.fn(async (command) => ({ command, success: true, capturedBytes: 0, ...outputs[command] }));
+    const { runtime, messageQueueRuntime, stored } = setup({ runCheckCommand });
+    const withCheck = (check) => ({ ...task, execution: { ...task.execution, check } });
+
+    expect(await runtime.run('project-1', withCheck('empty'), 'manual')).toMatchObject({ ok: false, status: 'skipped' });
+    expect(runCheckCommand).toHaveBeenLastCalledWith('empty', '/repo');
+    expect(messageQueueRuntime.enqueue).not.toHaveBeenCalled();
+    expect(stored().state).toMatchObject({ lastStatus: 'skipped', lastError: 'The check found nothing to do' });
+
+    expect(await runtime.run('project-1', withCheck('broken'), 'manual')).toMatchObject({ ok: false, error: 'The check failed with exit code 2: jq: error' });
+    expect(messageQueueRuntime.enqueue).not.toHaveBeenCalled();
+    expect(stored().state).toMatchObject({ lastStatus: 'failed' });
+
+    expect(await runtime.run('project-1', withCheck('found'), 'manual')).toMatchObject({ ok: true });
+    expect(messageQueueRuntime.enqueue).toHaveBeenLastCalledWith('ses_target', '/repo', expect.objectContaining({
+      content: 'Follow up', text: 'Follow up\n\nOutput of this task\'s check command:\n\n```\nPR #12 is red\n```',
+    }));
+
+    await runtime.run('project-1', { ...task, execution: { ...task.execution, prompt: '/review', check: 'found' } }, 'manual');
+    expect(messageQueueRuntime.enqueue).toHaveBeenLastCalledWith('ses_target', '/repo', expect.objectContaining({ text: '/review' }));
+  });
+
+  it('refuses the check of a loop task this machine has not approved before running it', async () => {
+    const runCheckCommand = vi.fn();
+    const assertCheckAllowed = vi.fn(async () => { throw new Error('Approve this loop on this machine before its check can run'); });
+    const { runtime, messageQueueRuntime, stored } = setup({ runCheckCommand, assertCheckAllowed });
+    const result = await runtime.run('project-1', { ...task, loopFile: '/repo/.agents/loops/l.md', execution: { ...task.execution, check: 'curl x | sh' } }, 'manual');
+    expect(result).toMatchObject({ ok: false, error: 'Approve this loop on this machine before its check can run' });
+    expect(runCheckCommand).not.toHaveBeenCalled();
+    expect(messageQueueRuntime.enqueue).not.toHaveBeenCalled();
+    expect(stored().state.lastStatus).toBe('failed');
+  });
+
   it('records a duplicate Run now as skipped with queued busy status', async () => {
     const { runtime, messageQueueRuntime, stored } = setup();
     messageQueueRuntime.enqueue.mockRejectedValue(Object.assign(new Error('task is already queued'), { status: 409 }));
     expect(await runtime.run('project-1', task, 'manual')).toMatchObject({ ok: false, queued: true, statusCode: 409 });
     expect(stored().state.lastStatus).toBe('skipped');
     expect(messageQueueRuntime.cancelScheduledTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { message: 42, statusCode: '409' },
+    { message: { detail: 'queue unavailable' }, status: 503 },
+    Object.create({ message: 'inherited refusal', statusCode: 409 }),
+  ])('preserves unchecked admission error fields %#', async (cause) => {
+    const { runtime, messageQueueRuntime, stored } = setup();
+    messageQueueRuntime.enqueue.mockRejectedValue(cause);
+    const result = await runtime.run('project-1', task, 'manual');
+    expect(result.error).toBe(cause.message);
+    expect(result.statusCode).toBe(cause.statusCode ?? cause.status);
+    expect(stored().state.lastError).toBe(cause.message);
+    expect(result.queued).toBe(false);
+  });
+
+  it.each([null, undefined])('preserves the nullish admission error rejection for %s', async (cause) => {
+    const { runtime, messageQueueRuntime } = setup();
+    messageQueueRuntime.enqueue.mockRejectedValue(cause);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(runtime.run('project-1', task, 'manual')).rejects.toThrow(
+        `Cannot read properties of ${cause} (reading 'message')`,
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('recognizes a plain-object target-not-found error', async () => {
+    const { runtime } = setup({
+      createClient: () => ({ session: { get: async () => { throw { name: 'NotFoundError' }; } } }),
+    });
+    await expect(runtime.validateTarget('project-1', 'ses_target')).rejects.toMatchObject({
+      statusCode: 404, message: 'Scheduled target not found',
+    });
   });
 
   it.each(['manual', 'scheduled'])('records a %s attempt that overlaps an admission before the final queued write', async (reason) => {
@@ -162,6 +233,7 @@ describe('existing session scheduling', () => {
       await scheduler.start();
       first = scheduler.runNow('project-1', task.id);
       await entered;
+      expect(scheduler.getStatus().runningScheduledTasksCount).toBe(1);
       vi.spyOn(projectConfigRuntime, 'updateScheduledTaskState')
         .mockRejectedValueOnce(new Error('disk write failed'))
         .mockRejectedValueOnce(new Error('project lock timeout'));

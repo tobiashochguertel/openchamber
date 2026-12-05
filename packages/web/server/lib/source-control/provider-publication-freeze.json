@@ -23,6 +23,9 @@
       "instances": {
         "format": "host",
         "defaultInstance": "github.com",
+        "defaultInstances": [
+          "github.com"
+        ],
         "multiple": true,
         "allowLoopbackHttp": false,
         "allowPort": false,
@@ -74,6 +77,15 @@
         ],
         "issue": [
           "/{owner}/{repo}/issues/{number}"
+        ],
+        "discussion": [
+          "/{owner}/{repo}/discussions/{number}"
+        ],
+        "commit": [
+          "/{owner}/{repo}/commit/{sha}"
+        ],
+        "user": [
+          "/{user}"
         ]
       },
       "features": {
@@ -81,12 +93,34 @@
         "referenceDetail": true,
         "listStatuses": true,
         "referencesAcross": true,
+        "reviewDraftFileComments": true,
+        "reviewDrafts": true,
         "startThread": false,
         "authorCanReview": false,
-        "projectUploads": false,
+        "projectUploads": true,
+        "absoluteProjectUploads": true,
         "issueCloseReason": true,
         "changeRequestTemplates": [],
-        "changeRequestPatch": true
+        "changeRequestPatch": true,
+        "reviews": true,
+        "discussions": true,
+        "issueEdit": true,
+        "changeRequestEdit": true,
+        "issueAssignees": true,
+        "issueCloseReasonWrite": true,
+        "baseChange": true,
+        "updateBranch": true,
+        "rebase": true,
+        "advancedSearch": true,
+        "commentEdit": true
+      },
+      "capabilities": {
+        "reviewThreads": {
+          "start": false,
+          "reply": true,
+          "resolve": true
+        },
+        "reviewDismiss": "others"
       }
     },
     {
@@ -111,6 +145,9 @@
       "instances": {
         "format": "origin",
         "defaultInstance": "https://gitlab.com",
+        "defaultInstances": [
+          "https://gitlab.com"
+        ],
         "multiple": true,
         "allowLoopbackHttp": true,
         "allowPort": true,
@@ -140,6 +177,11 @@
             "secret": false
           },
           {
+            "id": "sshUrl",
+            "kind": "instance-url",
+            "secret": false
+          },
+          {
             "id": "token",
             "kind": "personal-access-token",
             "secret": true
@@ -153,6 +195,12 @@
         "issue": [
           "/{namespace+}/{repo}/-/issues/{number}",
           "/{namespace+}/{repo}/-/work_items/{number}"
+        ],
+        "commit": [
+          "/{namespace+}/{repo}/-/commit/{sha}"
+        ],
+        "user": [
+          "/{user}"
         ]
       },
       "features": {
@@ -160,6 +208,8 @@
         "referenceDetail": false,
         "listStatuses": false,
         "referencesAcross": false,
+        "reviewDraftFileComments": true,
+        "reviewDrafts": true,
         "startThread": true,
         "authorCanReview": true,
         "projectUploads": true,
@@ -167,7 +217,23 @@
         "changeRequestTemplates": [
           ".gitlab/merge_request_templates/Default.md"
         ],
-        "changeRequestPatch": true
+        "changeRequestPatch": true,
+        "reviews": true,
+        "issueEdit": true,
+        "changeRequestEdit": true,
+        "issueAssignees": true,
+        "baseChange": true,
+        "updateBranch": false,
+        "rebase": true,
+        "commentEdit": true
+      },
+      "capabilities": {
+        "reviewThreads": {
+          "start": true,
+          "reply": true,
+          "resolve": true
+        },
+        "reviewDismiss": "own"
       }
     },
     {
@@ -192,6 +258,7 @@
       "instances": {
         "format": "origin",
         "defaultInstance": null,
+        "defaultInstances": [],
         "multiple": true,
         "allowLoopbackHttp": true,
         "allowPort": true,
@@ -200,9 +267,11 @@
       },
       "auth": {
         "methods": [
-          "pat"
+          "pat",
+          "cli"
         ],
         "cliTransport": false,
+        "cliName": "gt",
         "token": {
           "scopes": [
             "write:repository",
@@ -220,6 +289,11 @@
             "secret": false
           },
           {
+            "id": "sshUrl",
+            "kind": "instance-url",
+            "secret": false
+          },
+          {
             "id": "token",
             "kind": "personal-access-token",
             "secret": true
@@ -232,6 +306,12 @@
         ],
         "issue": [
           "/{owner}/{repo}/issues/{number}"
+        ],
+        "commit": [
+          "/{owner}/{repo}/commit/{sha}"
+        ],
+        "user": [
+          "/{user}"
         ]
       },
       "features": {
@@ -239,6 +319,8 @@
         "referenceDetail": false,
         "listStatuses": false,
         "referencesAcross": false,
+        "reviewDraftFileComments": false,
+        "reviewDrafts": true,
         "startThread": false,
         "authorCanReview": false,
         "projectUploads": false,
@@ -248,7 +330,24 @@
           ".gitea/PULL_REQUEST_TEMPLATE.md",
           ".github/pull_request_template.md"
         ],
-        "changeRequestPatch": true
+        "changeRequestPatch": true,
+        "reviews": true,
+        "issueEdit": true,
+        "changeRequestEdit": true,
+        "issueAssignees": true,
+        "baseChange": true,
+        "updateBranch": true,
+        "rebase": false,
+        "commentEdit": true
+      },
+      "capabilities": {
+        "reviewThreads": {
+          "start": false,
+          "reply": false,
+          "resolve": false
+        },
+        "reviewDismiss": "others",
+        "reviewUndismiss": true
       }
     }
   ],
@@ -269,6 +368,7 @@
       "issues": true,
       "changeRequests": true,
       "draftChangeRequests": true,
+      "draftConversion": true,
       "mergeChangeRequests": true,
       "mergeMethods": [
         "merge",
@@ -293,6 +393,7 @@
       "issues": true,
       "changeRequests": true,
       "draftChangeRequests": true,
+      "draftConversion": true,
       "mergeChangeRequests": true,
       "mergeMethods": [
         "merge",
@@ -316,6 +417,7 @@
       "issues": true,
       "changeRequests": true,
       "draftChangeRequests": true,
+      "draftConversion": true,
       "mergeChangeRequests": true,
       "mergeMethods": [
         "merge",
@@ -349,6 +451,7 @@
       "instances": {
         "format": "origin",
         "defaultInstance": null,
+        "defaultInstances": [],
         "multiple": true,
         "allowLoopbackHttp": true,
         "allowPort": true,
@@ -395,6 +498,8 @@
         "referenceDetail": false,
         "listStatuses": false,
         "referencesAcross": false,
+        "reviewDraftFileComments": true,
+        "reviewDrafts": true,
         "startThread": false,
         "authorCanReview": true,
         "projectUploads": false,
@@ -403,9 +508,18 @@
         "branchHeads": false,
         "submitRequirements": true,
         "changeRequestPatch": true,
+        "reviews": true,
         "reviewModel": "votes",
         "revisions": true,
-        "createByPush": true
+        "createByPush": true,
+        "commentEdit": false
+      },
+      "capabilities": {
+        "reviewThreads": {
+          "start": false,
+          "reply": true,
+          "resolve": false
+        }
       }
     },
     "capabilities": {
@@ -424,6 +538,7 @@
       "issues": false,
       "changeRequests": true,
       "draftChangeRequests": true,
+      "draftConversion": true,
       "mergeChangeRequests": true,
       "mergeMethods": [
         "submit"

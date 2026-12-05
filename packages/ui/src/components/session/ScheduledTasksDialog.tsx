@@ -32,8 +32,8 @@ import {
   type ScheduledTask,
   type ScheduledTaskStatus,
 } from '@/lib/scheduledTasksApi';
-import { ScheduledTaskEditorDialog } from './ScheduledTaskEditorDialog';
-import { canonicalizeTimezone } from '@/lib/timezones';
+import { ScheduledTaskNote } from './ScheduledTaskNote';
+import { ScheduledTaskEditorDialog, type ScheduledTaskScopeOption } from './ScheduledTaskEditorDialog';
 import { getModelDisplayName } from '@/lib/modelDisplay';
 import { agentLabel } from '@/lib/agentLabel';
 import { useAgentColors } from '@/hooks/useAgentColors';
@@ -43,21 +43,10 @@ import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { CHAT_DRAFT_PROJECT_ID } from '@/lib/chatDirectories';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { createTaskRequestGate, mayCommitTaskList, mayEndTaskLoad } from './scheduledTasksRequests';
+import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
+import { formatSchedule } from './scheduledTaskSchedule';
 
-const scheduleTimes = (task: ScheduledTask): string[] => {
-  const raw = Array.isArray(task.schedule.times)
-    ? task.schedule.times
-    : (task.schedule.time ? [task.schedule.time] : []);
-  const valid = raw.filter((value) => typeof value === 'string' && /^([01]\d|2[0-3]):([0-5]\d)$/.test(value));
-  return Array.from(new Set(valid)).sort((a, b) => a.localeCompare(b));
-};
 
-/**
- * What a task runs with, drawn the way the composer shows it: the provider's
- * logo before the model name, then the variant, then the agent with the
- * composer's agent icon in that agent's colour. Tasks that follow the session
- * defaults say so instead.
- */
 const TaskModelLine: React.FC<{ task: ScheduledTask }> = ({ task }) => {
   const { t } = useI18n();
   const getAgentColor = useAgentColors();
@@ -87,64 +76,6 @@ const TaskModelLine: React.FC<{ task: ScheduledTask }> = ({ task }) => {
   );
 };
 
-const formatSchedule = (task: ScheduledTask, t: ReturnType<typeof useI18n>['t']): string => {
-  const timesLabel = scheduleTimes(task).join(', ') || '--:--';
-  const formatWeekday = (value: number) => {
-    if (value === 0) return t('sessions.scheduledTasks.dialog.schedule.weekdayShort.sun');
-    if (value === 1) return t('sessions.scheduledTasks.dialog.schedule.weekdayShort.mon');
-    if (value === 2) return t('sessions.scheduledTasks.dialog.schedule.weekdayShort.tue');
-    if (value === 3) return t('sessions.scheduledTasks.dialog.schedule.weekdayShort.wed');
-    if (value === 4) return t('sessions.scheduledTasks.dialog.schedule.weekdayShort.thu');
-    if (value === 5) return t('sessions.scheduledTasks.dialog.schedule.weekdayShort.fri');
-    if (value === 6) return t('sessions.scheduledTasks.dialog.schedule.weekdayShort.sat');
-    return t('sessions.scheduledTasks.dialog.schedule.weekdayShort.unknown');
-  };
-  if (task.schedule.kind === 'daily') {
-    if (task.schedule.timezone) {
-      return t('sessions.scheduledTasks.dialog.schedule.dailyWithTimezone', {
-        time: timesLabel,
-        timezone: canonicalizeTimezone(task.schedule.timezone),
-      });
-    }
-    return t('sessions.scheduledTasks.dialog.schedule.daily', { time: timesLabel });
-  }
-  if (task.schedule.kind === 'weekly') {
-    const days = Array.isArray(task.schedule.weekdays)
-      ? task.schedule.weekdays.map((value) => formatWeekday(value)).join(', ')
-      : '';
-    if (task.schedule.timezone) {
-      return t('sessions.scheduledTasks.dialog.schedule.weeklyWithTimezone', {
-        days,
-        time: timesLabel,
-        timezone: canonicalizeTimezone(task.schedule.timezone),
-      });
-    }
-    return t('sessions.scheduledTasks.dialog.schedule.weekly', { days, time: timesLabel });
-  }
-  if (task.schedule.kind === 'once') {
-    const date = typeof task.schedule.date === 'string' && task.schedule.date.trim().length > 0
-      ? task.schedule.date
-      : t('sessions.scheduledTasks.dialog.schedule.unknownDate');
-    const time = typeof task.schedule.time === 'string' && task.schedule.time.trim().length > 0
-      ? task.schedule.time
-      : '--:--';
-    if (task.schedule.timezone) {
-      return t('sessions.scheduledTasks.dialog.schedule.onceWithTimezone', {
-        date,
-        time,
-        timezone: canonicalizeTimezone(task.schedule.timezone),
-      });
-    }
-    return t('sessions.scheduledTasks.dialog.schedule.once', { date, time });
-  }
-  if (task.schedule.timezone) {
-    return t('sessions.scheduledTasks.dialog.schedule.cronWithTimezone', {
-      cron: task.schedule.cron || '',
-      timezone: canonicalizeTimezone(task.schedule.timezone),
-    });
-  }
-  return t('sessions.scheduledTasks.dialog.schedule.cron', { cron: task.schedule.cron || '' });
-};
 
 const formatClockTime = (value: number | undefined, timeFormatPreference: TimeFormatPreference): string => {
   if (!value || !Number.isFinite(value)) {
@@ -209,40 +140,20 @@ const TaskTargetLine: React.FC<{ sessionId: string }> = ({ sessionId }) => {
   return <p className="truncate typography-meta text-muted-foreground">{t('sessions.scheduledTasks.editor.targetSession')}: {session?.title || sessionId}</p>;
 };
 
-// Next to "Paused" on a repository loop that waits for the user: the icon
-// says why, the sentence is its title. A loop the user paused has none.
 const LoopApprovalMark: React.FC<{ reason: NonNullable<ScheduledTask['loopApproval']> }> = ({ reason }) => {
   const { t } = useI18n();
   const label = reason === 'outdated'
     ? t('sessions.scheduledTasks.dialog.loopFile.changedSinceEnabled')
     : t('sessions.scheduledTasks.dialog.loopFile.enableOnThisComputer');
   return (
-    <span role="img" aria-label={label} title={label} className="inline-flex text-muted-foreground/70">
+    <span role="img" aria-label={label} title={label} className="inline-flex text-muted-foreground">
       <Icon name={reason === 'outdated' ? 'file-edit' : 'git-branch'} className="h-3.5 w-3.5" />
     </span>
   );
 };
 
-const toneStyle = (tone: StatusTone): React.CSSProperties => {
-  if (tone === 'muted') {
-    return {};
-  }
-  return {
-    color: `var(--status-${tone})`,
-    backgroundColor: `var(--status-${tone}-background)`,
-    borderColor: `var(--status-${tone}-border)`,
-  };
-};
-
-/** Why the page is being left: a started session or a loop file to edit
- *  takes over the screen, and each shell decides how to get there. */
 export type ScheduledTasksLeaveReason = 'session' | 'file';
 
-/**
- * The scheduled tasks page. `page` is the desktop surface that replaces the
- * chat area (scope list at the left, tasks at the right); `mobile` is the
- * single-column body of the mobile shell's fullscreen surface.
- */
 export function ScheduledTasksView({ layout, onLeave }: {
   layout: 'page' | 'mobile';
   onLeave: (reason: ScheduledTasksLeaveReason) => void;
@@ -256,26 +167,15 @@ export function ScheduledTasksView({ layout, onLeave }: {
   const { currentTheme } = useThemeSystem();
 
   const [selectedProjectID, setSelectedProjectID] = React.useState<string>('');
-  // Ownership of the task flow lives in refs, decided in one place:
-  // - `selectedProjectRef` mirrors the selection the moment it changes, so an
-  //   async continuation can compare against it without waiting for a render;
-  // - `listOwnerRef` is the project whose tasks the visible list holds — task
-  //   actions name it instead of re-deriving the project from the selection;
-  // - `taskRequestGate` numbers fetches per project, so a slow older response
-  //   cannot overwrite a newer one (`scheduledTasksRequests.ts`).
   const selectedProjectRef = React.useRef<string>('');
   const listOwnerRef = React.useRef<string>('');
   const [taskRequestGate] = React.useState(createTaskRequestGate);
   const editorOwnerRef = React.useRef<string>('');
   const [tasks, setTasks] = React.useState<ScheduledTask[]>([]);
-  // Start in loading state so the first frame after open shows the spinner,
-  // not an empty/select-project flash before the fetch effect runs.
   const [loading, setLoading] = React.useState(true);
   const [editorOpen, setEditorOpen] = React.useState(false);
   const [editorTask, setEditorTask] = React.useState<ScheduledTask | null>(null);
   const [mutatingTaskID, setMutatingTaskID] = React.useState<string | null>(null);
-  // Chats are scheduled like a project; each run starts a new chat. VS Code
-  // has no chats, so the entry exists everywhere else.
   const chatsAvailable = !isVSCodeRuntime();
 
   const selectedProject = React.useMemo(
@@ -290,7 +190,7 @@ export function ScheduledTasksView({ layout, onLeave }: {
     const fallbackIcon = projectIconName ? (
       <Icon name={projectIconName} className="h-3.5 w-3.5 shrink-0" style={iconColor ? { color: iconColor } : undefined} />
     ) : (
-      <Icon name="folder" className="h-3.5 w-3.5 shrink-0 text-muted-foreground/80"  style={iconColor ? { color: iconColor } : undefined}/>
+      <Icon name="folder" className="h-3.5 w-3.5 shrink-0 text-muted-foreground"  style={iconColor ? { color: iconColor } : undefined}/>
     );
 
     return (
@@ -316,16 +216,11 @@ export function ScheduledTasksView({ layout, onLeave }: {
     );
   }, [homeDirectory, currentTheme.metadata.variant, currentTheme.colors.surface.foreground]);
 
-  // Every selection change routes through here once, so the mirror ref and
-  // the state can never disagree about which scope is on screen.
   const selectProjectScope = React.useCallback((nextProjectID: string) => {
     selectedProjectRef.current = nextProjectID;
     setSelectedProjectID(nextProjectID);
   }, []);
 
-  // The only writer of the task list. It refuses a list that does not belong
-  // to the scope on screen: a project change is the selection's to answer,
-  // and a slow fetch for an earlier project has no say over this view.
   const commitTaskList = React.useCallback((projectID: string, nextTasks: ScheduledTask[]) => {
     if (!mayCommitTaskList(projectID, selectedProjectRef.current)) {
       return;
@@ -335,9 +230,6 @@ export function ScheduledTasksView({ layout, onLeave }: {
   }, []);
 
   const reloadTasks = React.useCallback(async (projectID: string, options?: { silent?: boolean }) => {
-    // A newer request for the same project supersedes an older one; a
-    // request for another project is answered by the selection, since
-    // commitTaskList refuses anything that is not on screen.
     if (!projectID) {
       commitTaskList('', []);
       setLoading(false);
@@ -350,7 +242,7 @@ export function ScheduledTasksView({ layout, onLeave }: {
     try {
       const nextTasks = await fetchScheduledTasks(projectID);
       if (!taskRequestGate.isLatest(projectID, request)) {
-        return; // A newer fetch for this project owns the list; drop this one.
+        return;
       }
       nextTasks.sort((a, b) => {
         if (a.enabled !== b.enabled) {
@@ -372,16 +264,12 @@ export function ScheduledTasksView({ layout, onLeave }: {
         commitTaskList(projectID, []);
       }
     } finally {
-      // The latest load for the scope on screen decides the spinner, silent
-      // or not. A response for another scope is refused by commitTaskList
-      // and must not clear the new selection's pending load either.
       if (mayEndTaskLoad(taskRequestGate, projectID, request, selectedProjectRef.current)) {
         setLoading(false);
       }
     }
   }, [commitTaskList, taskRequestGate, t]);
 
-  // Keyed on the stored list: a "Recent" reorder must not reset the chosen scope.
   React.useEffect(() => {
     const preferredProjectID = activeProject?.id || storedProjects[0]?.id || (chatsAvailable ? CHAT_DRAFT_PROJECT_ID : '');
     selectProjectScope(preferredProjectID);
@@ -417,19 +305,23 @@ export function ScheduledTasksView({ layout, onLeave }: {
     };
   }, [selectedProjectID, reloadTasks]);
 
-  const handleSaveTask = React.useCallback(async (taskDraft: Partial<ScheduledTask>) => {
-    // An existing task belongs to the scope whose list displayed it; a draft
-    // without an id is created in the selected scope. Acting on the owner
-    // keeps a scope switch made while the editor was open from misfiling a
-    // task into the other project.
-    const projectID = (taskDraft.id ? editorOwnerRef.current : '') || selectedProjectID;
+  const handleSaveTask = React.useCallback(async (taskDraft: Partial<ScheduledTask>, targetProjectID: string) => {
+    const ownerProjectID = taskDraft.id ? editorOwnerRef.current : '';
+    const projectID = targetProjectID || ownerProjectID || selectedProjectID;
     if (!projectID) {
       throw new Error(t('sessions.scheduledTasks.dialog.error.chooseProjectFirst'));
     }
-    await upsertScheduledTask(projectID, taskDraft);
-    // Refresh what is on screen: normally the scope that was just saved; if
-    // the user switched while the editor was open, the newer scope's list is
-    // what the view belongs to and it must stay consistent.
+    if (taskDraft.id && ownerProjectID && projectID !== ownerProjectID) {
+      const { id: originalTaskID, state: _state, ...movedTask } = taskDraft;
+      await upsertScheduledTask(projectID, movedTask);
+      try {
+        await deleteScheduledTask(ownerProjectID, originalTaskID);
+      } catch {
+        toast.error(t('sessions.scheduledTasks.dialog.toast.moveLeftOriginal'));
+      }
+    } else {
+      await upsertScheduledTask(projectID, taskDraft);
+    }
     if (selectedProjectID) {
       await reloadTasks(selectedProjectID);
     }
@@ -437,15 +329,11 @@ export function ScheduledTasksView({ layout, onLeave }: {
   }, [selectedProjectID, reloadTasks, t]);
 
   const handleToggleEnabled = React.useCallback(async (task: ScheduledTask, enabled: boolean) => {
-    // The row's own project decides where the mutation lands: a task shown
-    // under a scope belongs to that scope, even if the user has already
-    // switched and the selection now names another project.
     const projectID = listOwnerRef.current;
     if (!projectID) {
       return;
     }
     setMutatingTaskID(task.id);
-    // The reload brings the reason back if the server keeps the loop paused.
     setTasks((prev) => prev.map((item) => (item.id === task.id ? { ...item, enabled, loopApproval: undefined } : item)));
     try {
       if (task.loopFile) {
@@ -493,8 +381,6 @@ export function ScheduledTasksView({ layout, onLeave }: {
   const handleEditTask = React.useCallback((task: ScheduledTask) => {
     if (!task.loopFile) {
       setEditorTask(task);
-      // The editor saves into the task's own project, captured now, later
-      // switches of the selected scope must not redirect the save.
       editorOwnerRef.current = listOwnerRef.current;
       setEditorOpen(true);
       return;
@@ -508,16 +394,10 @@ export function ScheduledTasksView({ layout, onLeave }: {
     onLeave('file');
   }, [projects, onLeave]);
 
-  // The session of the task's latest run; a run records it as soon as it
-  // creates the session, so a running or failed run has one too. The session
-  // owns its directory: one in a linked worktree must not open on the
-  // project root, so the session's own record decides, not the selection.
   const openLastRunSession = React.useCallback((task: ScheduledTask) => {
     const sessionId = task.state?.lastSessionId;
     if (!sessionId) return;
     void openSessionFromRoute(sessionId);
-    // A run can create its session after the global list last loaded; that
-    // list cannot name the folder until it is fetched again.
     if (!useGlobalSessionsStore.getState().entityById.has(sessionId)) {
       void refreshGlobalSessions().then(() => openSessionFromRoute(sessionId));
     }
@@ -525,15 +405,18 @@ export function ScheduledTasksView({ layout, onLeave }: {
   }, [onLeave]);
 
   const handleRunNow = React.useCallback(async (task: ScheduledTask) => {
-    // Like every mutation here, the run belongs to the task's own project,
-    // not to whatever the selection has become since the list was rendered.
     const projectID = listOwnerRef.current;
     if (!projectID) {
       return;
     }
     setMutatingTaskID(task.id);
     try {
-      const { sessionId, directory, persistError } = await runScheduledTaskNow(projectID, task.id);
+      const { sessionId, directory, persistError, skipped } = await runScheduledTaskNow(projectID, task.id);
+      if (skipped) {
+        await reloadTasks(projectID, { silent: true });
+        toast.info(skipped);
+        return;
+      }
       await Promise.all([
         reloadTasks(projectID, { silent: true }),
         refreshGlobalSessions(),
@@ -544,7 +427,6 @@ export function ScheduledTasksView({ layout, onLeave }: {
         toast.success(t('sessions.scheduledTasks.dialog.toast.started'));
       }
       if (sessionId) {
-        // Jump straight into the started session.
         const project = projects.find((entry) => entry.id === projectID);
         useSessionUIStore.getState().setCurrentSession(sessionId, directory ?? project?.path ?? null);
         onLeave('session');
@@ -570,11 +452,15 @@ export function ScheduledTasksView({ layout, onLeave }: {
 
   const chatsLabel = (
     <span className="inline-flex min-w-0 items-center gap-1.5">
-      <Icon name="chat-4" className="h-3.5 w-3.5 shrink-0 text-muted-foreground/80" />
+      <Icon name="chat-4" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       <span className="truncate">{t('sessions.scheduledTasks.dialog.project.chats')}</span>
     </span>
   );
   const hasScopes = chatsAvailable || projects.length > 0;
+  const editorScopes: ScheduledTaskScopeOption[] = [
+    ...(chatsAvailable ? [{ id: CHAT_DRAFT_PROJECT_ID, label: chatsLabel }] : []),
+    ...projects.map((project) => ({ id: project.id, label: renderProjectLabel(project) })),
+  ];
 
   const projectSelector = (
     <div className="flex flex-col items-start gap-1">
@@ -598,7 +484,9 @@ export function ScheduledTasksView({ layout, onLeave }: {
           ) : selectedProject ? (
             <SelectValue>{renderProjectLabel(selectedProject)}</SelectValue>
           ) : (
-            <SelectValue placeholder={t('sessions.scheduledTasks.dialog.project.placeholder')} />
+            <SelectValue>
+              {hasScopes ? t('sessions.scheduledTasks.dialog.project.placeholder') : t('sessions.scheduledTasks.dialog.project.empty')}
+            </SelectValue>
           )}
         </SelectTrigger>
         <SelectContent>
@@ -689,15 +577,15 @@ export function ScheduledTasksView({ layout, onLeave }: {
                     {task.name}
                   </div>
                   <div className="typography-micro truncate text-muted-foreground">
-                    {formatSchedule(task, t)}
+                    {formatSchedule(task.schedule, t)}
                   </div>
-                  <div className="typography-micro flex min-w-0 items-center gap-1 text-muted-foreground/70" title={task.execution.useDefaults ? undefined : `${task.execution.providerID ?? ''}/${task.execution.modelID ?? ''}`}>
+                  <div className="typography-micro flex min-w-0 items-center gap-1 text-muted-foreground" title={task.execution.useDefaults ? undefined : `${task.execution.providerID ?? ''}/${task.execution.modelID ?? ''}`}>
                     <TaskModelLine task={task} />
                   </div>
                   {task.targetSessionId ? <TaskTargetLine sessionId={task.targetSessionId} /> : null}
                   {task.loopFile ? (
                     <div
-                      className="typography-micro truncate text-muted-foreground/70"
+                      className="typography-micro truncate text-muted-foreground"
                       title={task.loopFile}
                     >
                       {t('sessions.scheduledTasks.dialog.loopFile.note', { file: task.loopFile })}
@@ -730,7 +618,7 @@ export function ScheduledTasksView({ layout, onLeave }: {
                         <Icon name="loader-4" className="h-3.5 w-3.5 animate-spin" />
                         {t('sessions.scheduledTasks.dialog.lastRun.runningNow')}
                       </span>
-                    ) : lastAt ? (
+                    ) : lastAt || status === 'queued' ? (
                       <>
                         {meta.tone !== 'muted' ? (
                           <span
@@ -740,24 +628,32 @@ export function ScheduledTasksView({ layout, onLeave }: {
                             {meta.spin ? <Spinner className="h-3.5 w-3.5" /> : <Icon name={meta.Icon} className="h-3.5 w-3.5" />}
                             {statusLabel}
                           </span>
+                        ) : status !== 'idle' ? (
+                          <span>{statusLabel}</span>
                         ) : null}
-                        <span className="text-muted-foreground/50">·</span>
-                        <span>{formatRelativeTime(lastAt, t)}</span>
+                        {lastAt ? (
+                          <>
+                            <span className="text-muted-foreground/50">·</span>
+                            <span>{formatRelativeTime(lastAt, t)}</span>
+                          </>
+                        ) : null}
                       </>
                     ) : (
                       <span>{t('sessions.scheduledTasks.dialog.lastRun.never')}</span>
                     )}
                   </span>
+                  {task.state?.lastRunIsolated ? (
+                    <span className="inline-flex items-center gap-1.5" title={task.state?.lastRunBranch || undefined}>
+                      <Icon name="git-branch" className="h-3.5 w-3.5" />
+                      {task.state?.lastRunBranch
+                        ? t('sessions.scheduledTasks.dialog.lastRun.isolatedBranch', { branch: task.state.lastRunBranch })
+                        : t('sessions.scheduledTasks.dialog.lastRun.isolated')}
+                    </span>
+                  ) : null}
                 </div>
 
                 {task.state?.lastError ? (
-                  <div
-                    className={cn('mt-3 flex items-start gap-2 rounded-md border p-2 typography-micro', !task.enabled && 'opacity-60')}
-                    style={toneStyle('error')}
-                  >
-                    <Icon name="error-warning" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span className="min-w-0 break-words">{task.state.lastError}</span>
-                  </div>
+                  <ScheduledTaskNote message={task.state.lastError} tone={status === 'queued' ? 'warning' : status === 'skipped' ? 'muted' : 'error'} dimmed={!task.enabled} />
                 ) : null}
 
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
@@ -839,27 +735,23 @@ export function ScheduledTasksView({ layout, onLeave }: {
     <>
       {layout === 'mobile' ? (
         <div className="flex h-full min-h-0 flex-col">
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+          <ScrollableOverlay outerClassName="min-h-0 flex-1" className="space-y-4 px-4 py-4" disableHorizontal>
             <p className="typography-meta text-muted-foreground">{t('sessions.scheduledTasks.dialog.description')}</p>
             {projectSelector}
             {tasksList}
-          </div>
+          </ScrollableOverlay>
           <div
-            className="shrink-0 border-t border-border/70 px-4 pt-2"
+            className="shrink-0 border-t border-edge px-4 pt-2"
             style={{ paddingBottom: 'calc(0.5rem + var(--oc-safe-area-bottom, 0px))' }}
           >
             {newTaskButton('w-full')}
           </div>
         </div>
       ) : (
-        // Full-page surface replacing the chat area (mounted inside <main>).
-        // Master-detail: a scrollable scope list at the left, the selected
-        // scope's tasks at the right. The app Header shows the surface title,
-        // so the page itself only carries the close affordance.
         <div className="absolute inset-0 z-10 flex flex-col bg-background">
           <div className="flex min-h-0 flex-1">
-            <div className="flex w-60 flex-shrink-0 flex-col border-e border-border/50">
-              <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
+            <div className="flex w-60 flex-shrink-0 flex-col border-e border-edge">
+              <ScrollableOverlay outerClassName="flex-1 min-h-0" className="space-y-0.5 p-2" disableHorizontal>
                 {!hasScopes ? (
                   <div className="px-2 py-2 typography-meta text-muted-foreground">
                     {t('sessions.scheduledTasks.dialog.project.empty')}
@@ -867,19 +759,17 @@ export function ScheduledTasksView({ layout, onLeave }: {
                 ) : null}
                 {chatsAvailable ? renderScopeButton(CHAT_DRAFT_PROJECT_ID, chatsLabel) : null}
                 {projects.map((project) => renderScopeButton(project.id, renderProjectLabel(project)))}
-              </div>
+              </ScrollableOverlay>
             </div>
             <div className="flex min-w-0 flex-1 flex-col">
-              {/* Pages have no close button: you leave by picking a session,
-                  a draft, or another surface in the sidebar. */}
               <div className="flex items-center px-6 pt-3">
                 {newTaskButton()}
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+              <ScrollableOverlay outerClassName="min-h-0 flex-1" className="px-6 py-4" disableHorizontal>
                 <div className="mx-auto w-full max-w-3xl">
                   {tasksList}
                 </div>
-              </div>
+              </ScrollableOverlay>
             </div>
           </div>
         </div>
@@ -888,9 +778,8 @@ export function ScheduledTasksView({ layout, onLeave }: {
       <ScheduledTaskEditorDialog
         open={editorOpen}
         task={editorTask}
-        // The editor works in the task's own scope: an existing task keeps
-        // the project it was captured with even if the selection has moved.
         projectId={editorOwnerRef.current || selectedProjectID}
+        scopes={editorScopes}
         onOpenChange={setEditorOpen}
         onSave={handleSaveTask}
       />
@@ -898,8 +787,6 @@ export function ScheduledTasksView({ layout, onLeave }: {
   );
 }
 
-/** The desktop page, open while the UI store says so. The mobile shell mounts
- *  ScheduledTasksView in its own fullscreen surface instead. */
 export function ScheduledTasksDialog() {
   const open = useUIStore((state) => state.isScheduledTasksDialogOpen);
   const setOpen = useUIStore((state) => state.setScheduledTasksDialogOpen);

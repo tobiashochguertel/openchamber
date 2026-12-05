@@ -2,7 +2,8 @@ import * as React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
 import { Checkbox } from '@/components/ui/checkbox';
-import type { CISummary, Label, ChangeRequestListStatus, TrackerLabel, TrackerProgress } from '@/lib/api/types';
+import { useAvatarImage } from '@/hooks/useAvatarImage';
+import type { CISummary, Label, ChangeRequestListStatus, RepositoryDiscussionReference, TrackerLabel, TrackerProgress } from '@/lib/api/types';
 import { useI18n } from '@/lib/i18n';
 import { useSourceControlProvider } from '@/lib/source-control/providers/registry';
 import { useTrackerDescriptor } from '@/lib/trackers/registry';
@@ -26,7 +27,6 @@ const toLabels = (labels: ReadonlyArray<Label | TrackerLabel> | undefined): Chip
     (labels ?? []).map((label) => ({ name: label.name, color: labelColor(label.color) }))
 );
 
-// GitHub serves any size; a row needs 32 px (16 px at 2x), not the full image.
 const rowAvatarUrl = (url: string): string => {
     try {
         const parsed = new URL(url);
@@ -38,19 +38,21 @@ const rowAvatarUrl = (url: string): string => {
     }
 };
 
-/** Who an item belongs to: avatar, or the name's initial, then the name. */
-const RowPerson: React.FC<{ name: string; avatarUrl: string | null | undefined }> = ({ name, avatarUrl }) => (
-    <span className="inline-flex min-w-0 items-center gap-1">
-        {avatarUrl ? (
-            <img src={rowAvatarUrl(avatarUrl)} alt="" loading="lazy" className="size-4 shrink-0 rounded-full bg-surface-muted" />
-        ) : (
-            <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-surface-muted text-[0.625rem] leading-none">
-                {name.slice(0, 1).toUpperCase()}
-            </span>
-        )}
-        <span className="truncate">{name}</span>
-    </span>
-);
+export const RowPerson: React.FC<{ name: string; avatarUrl: string | null | undefined }> = ({ name, avatarUrl }) => {
+    const { broken, onError } = useAvatarImage(avatarUrl);
+    return (
+        <span className="inline-flex min-w-0 items-center gap-1">
+            {avatarUrl && !broken ? (
+                <img src={rowAvatarUrl(avatarUrl)} alt="" loading="lazy" className="size-4 shrink-0 rounded-full bg-surface-muted" onError={onError} />
+            ) : (
+                <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-surface-muted text-[0.625rem] leading-none">
+                    {name.slice(0, 1).toUpperCase()}
+                </span>
+            )}
+            <span className="truncate">{name}</span>
+        </span>
+    );
+};
 
 export const ReferenceLabelChips: React.FC<{ labels: ChipLabel[]; max?: number }> = ({ labels, max }) => {
     if (labels.length === 0) return null;
@@ -63,7 +65,7 @@ export const ReferenceLabelChips: React.FC<{ labels: ChipLabel[]; max?: number }
                     key={label.name}
                     className={cn('max-w-[9rem] truncate typography-micro', REFERENCE_META_TEXT)}
                 >
-                    {/* `align-middle` centres on the lowercase letters, not the line box. */}
+                    {}
                     <span
                         className="me-1 inline-block size-1.5 rounded-full align-middle"
                         style={{ backgroundColor: label.color ?? 'var(--surface-muted-foreground)' }}
@@ -76,7 +78,6 @@ export const ReferenceLabelChips: React.FC<{ labels: ChipLabel[]; max?: number }
     );
 };
 
-/** A parent item's children: finished of all, or only how many when not all were counted. */
 const SubIssueCount: React.FC<{ progress: TrackerProgress }> = ({ progress }) => {
     const { t } = useI18n();
     const label = progress.more
@@ -90,6 +91,13 @@ const SubIssueCount: React.FC<{ progress: TrackerProgress }> = ({ progress }) =>
     );
 };
 
+export const DiscussionCategory: React.FC<{ category: RepositoryDiscussionReference['category'] }> = ({ category }) => (
+    <span className="inline-flex min-w-0 max-w-[12rem] items-center gap-1">
+        {category.emoji ? <span aria-hidden className="shrink-0">{category.emoji}</span> : null}
+        <span className="truncate">{category.name}</span>
+    </span>
+);
+
 export const ChecksGlyph: React.FC<{ checks: CISummary | null }> = ({ checks }) => {
     if (!checks || checks.total === 0) return null;
     if (checks.state === 'failure') return <Icon name="close-circle" className="size-3.5 text-[var(--status-error)]" />;
@@ -100,13 +108,10 @@ export const ChecksGlyph: React.FC<{ checks: CISummary | null }> = ({ checks }) 
 
 type RowProps = {
     item: ReferencePickerItem;
-    /** An open PR's checks and mergeability, once they have arrived. */
     pullStatus: ChangeRequestListStatus | null;
     highlighted: boolean;
-    /** Null in single-choice mode, where rows have no checkbox. */
     checked: boolean | null;
     diffIncluded: boolean;
-    /** Names the repository on every row, as it does on a fork's upstream items: the list spans several. */
     showRepository?: boolean;
     now: number;
     onHighlight: () => void;
@@ -148,7 +153,6 @@ export const ReferencePickerRow = React.memo(function ReferencePickerRow({
             aria-selected={highlighted}
             className={cn(
                 'group flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2.5 transition-colors',
-                // The sidebar's session rows: the same tints for the chosen row and hover.
                 highlighted ? 'bg-interactive-selection/70 text-interactive-selection-foreground' : 'hover:bg-interactive-hover/60',
             )}
             onClick={onHighlight}
@@ -165,10 +169,10 @@ export const ReferencePickerRow = React.memo(function ReferencePickerRow({
                     <div className={cn('mb-0.5 flex min-w-0 items-center gap-1 typography-micro', REFERENCE_META_TEXT)}>
                         <Icon name="corner-down-right" className="size-3.5 shrink-0" />
                         <span className="shrink-0 font-mono">{tracker.parent.identifier}</span>
-                        <span className="truncate">{tracker.parent.title}</span>
+                        <span dir="auto" className="truncate">{tracker.parent.title}</span>
                     </div>
                 ) : null}
-                <div className={cn('typography-ui-header font-semibold line-clamp-2 break-words', !highlighted && 'text-foreground')}>{title}</div>
+                <div dir="auto" className={cn('typography-ui-header font-semibold line-clamp-2 break-words', !highlighted && 'text-foreground')}>{title}</div>
                 <div className={cn('mt-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 typography-micro', REFERENCE_META_TEXT)}>
                     <span className="font-mono">{id}</span>
                     {item.source === 'repository' && item.reference.author ? (
@@ -185,6 +189,17 @@ export const ReferencePickerRow = React.memo(function ReferencePickerRow({
                             <Icon name="chat-1" className="size-3.5" />
                             {item.reference.commentCount}
                         </span>
+                    ) : null}
+                    {item.source === 'repository' && item.reference.kind === 'discussion' ? (
+                        <>
+                            {item.reference.upvotes > 0 ? (
+                                <span className="inline-flex items-center gap-0.5" title={t('references.picker.discussion.upvotesTitle', { count: item.reference.upvotes })}>
+                                    <Icon name="arrow-up" className="size-3.5" />
+                                    {item.reference.upvotes}
+                                </span>
+                            ) : null}
+                            <DiscussionCategory category={item.reference.category} />
+                        </>
                     ) : null}
                     {item.source === 'repository' && item.reference.kind === 'pull' && diffIncluded ? (
                         <span className="inline-flex items-center gap-0.5" title={t('references.picker.preview.includeDiff')}>

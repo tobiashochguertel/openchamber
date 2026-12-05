@@ -17,6 +17,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionAutoCleanup } from '@/hooks/useSessionAutoCleanup';
+import { resetRetentionClock } from '@/sync/session-retention';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 
 const MIN_DAYS = 1;
@@ -38,8 +39,21 @@ export const SessionRetentionSettings: React.FC = () => {
   const setAutoDeleteAfterDays = useUIStore((state) => state.setAutoDeleteAfterDays);
   const setSessionRetentionAction = useUIStore((state) => state.setSessionRetentionAction);
   const setOnlyArchived = useUIStore((state) => state.setSessionRetentionOnlyArchived);
+  const sessionWorkEnabled = useUIStore((state) => state.sessionWorkEnabled);
+  const includeInWork = useUIStore((state) => state.sessionRetentionIncludeInWork);
+  const setIncludeInWork = useUIStore((state) => state.setSessionRetentionIncludeInWork);
+
+  const setAutoDeleteLastRunAt = useUIStore((state) => state.setAutoDeleteLastRunAt);
 
   const { candidates, isRunning, runCleanup, action, status } = useSessionAutoCleanup({ autoRun: false });
+
+  const handleAutoDeleteEnabledChange = React.useCallback((value: boolean) => {
+    if (value) {
+      resetRetentionClock();
+      setAutoDeleteLastRunAt(null);
+    }
+    setAutoDeleteEnabled(value);
+  }, [setAutoDeleteEnabled, setAutoDeleteLastRunAt]);
   const pendingCount = candidates.length;
 
   const handleRunCleanup = React.useCallback(async () => {
@@ -100,19 +114,32 @@ export const SessionRetentionSettings: React.FC = () => {
         <SettingsCheckboxRow
           settingsItem="sessions.auto-cleanup"
           checked={autoDeleteEnabled}
-          onChange={setAutoDeleteEnabled}
+          onChange={handleAutoDeleteEnabledChange}
           label={t('settings.openchamber.sessionRetention.field.enableAutoCleanup')}
           ariaLabel={t('settings.openchamber.sessionRetention.field.enableAutoCleanupAria')}
         />
+        {sessionWorkEnabled ? (
+          <SettingsCheckboxRow
+            settingsItem="sessions.retention-include-in-work"
+            checked={includeInWork}
+            disabled={onlyArchived}
+            onChange={setIncludeInWork}
+            label={t('settings.openchamber.sessionRetention.field.includeInWork')}
+            ariaLabel={t('settings.openchamber.sessionRetention.field.includeInWork')}
+            info={t('settings.openchamber.sessionRetention.field.includeInWorkInfo')}
+          />
+        ) : null}
       </div>
 
-      {/* The period, the target and the action also drive "Run cleanup now",
-          so they stay editable while auto-cleanup is off. */}
       <div>
         <SettingsFieldRow
           settingsItem="sessions.retention-only-archived"
           label={t('settings.layout.sessions.retention.target')}
-          info={t('settings.openchamber.sessionRetention.field.onlyArchivedDescription')}
+          info={t(onlyArchived
+            ? 'settings.openchamber.sessionRetention.field.archivedDescription'
+            : action === 'archive'
+              ? 'settings.openchamber.sessionRetention.field.unarchivedArchiveDescription'
+              : 'settings.openchamber.sessionRetention.field.unarchivedDeleteDescription')}
         >
           <SettingsChipGroup
             value={onlyArchived ? 'archived' : 'unarchived'}

@@ -8,10 +8,12 @@ Target: Forgejo 7.0 or newer (7.0 answers as Gitea 1.21, the oldest the Gitea mo
 
 ## Invariants
 
-- The descriptor is Gitea's with the id `forgejo`, the label, the mark (Forgejo's logo, CC BY-SA 4.0, credited where the path is defined), a placeholder, the pull request template paths Forgejo looks up, and one default instance, `https://codeberg.org`. Capabilities, auth methods, transport, limits, terminology and settings fields are Gitea's by construction (`...giteaDescriptor`), so the two providers cannot drift apart by accident.
+- The descriptor is Gitea's with the id `forgejo`, the label, the mark, a placeholder, the pull request template paths Forgejo looks up, and one default instance, `https://codeberg.org`. Capabilities, transport, limits, terminology and settings fields are Gitea's by construction (`...giteaDescriptor`), so the two providers cannot drift apart by accident. CLI authentication is disabled because [gt](https://gitea.com/gitea/gt) requires Gitea 28 or newer, which Forgejo does not report.
+- `FORGEJO_PATH` in `descriptor.ts` is Forgejo's logo by Caesar Schinas, scaled from 512x512 to 24x24 with adjusted inset and line weight, and remains [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- Pull request templates follow [Forgejo's lookup ordering](https://forgejo.org/docs/latest/user/issue-pull-request-templates/). YAML templates are forms.
 - Codeberg is a default instance: a `codeberg.org` remote is recognised before any account is connected (the client's default identities, `GET /api/source-control/instances`, `auth.ownsHost` in the server's change-request worktree), the Forgejo card lists it without the user typing it, and `builtInDefaultHosts` keeps an extension from claiming it. Nothing reaches Codeberg until the user opens the card (the card reads `GET /api/v1/version` for its capabilities, as the GitLab card does for gitlab.com) or connects an account.
 - Accounts live in `section('forgejo')` of `source-control-auth.json`; mutation kinds and digest fields are the standard table's, as Gitea's are, with Forgejo's actor in the digest (`mutation-digest-freeze.test.js` holds them).
-- An instance belongs to one card, the one its `/version` names: Forgejo's carries the Gitea version it is compatible with (`17.0.0+gitea-1.22.0`), Gitea's never does. Connecting a token on the other card refuses with `409 SOURCE_CONTROL_INSTANCE_OTHER_PROVIDER` and `provider: '<id>'` before anything is stored, and the Settings card names the right provider in its own words (`SourceControlInstanceOtherProviderError` in the web adapter).
+- An instance belongs to one card: the one Forgejo's own API namespace names, else the one its `/version` names. Forgejo serves `/api/forgejo/v1/version`, which no Gitea release serves, and that answer is Forgejo whatever it says; Forgejo 16 answers the Gitea-compatible `/version` with its own version alone (`16.0.6`), while the namespace still carries the Gitea version it is compatible with (`16.0.6+gitea-1.22.0`). A Gitea `/version` never carries that suffix. Connecting a token on the other card refuses with `409 SOURCE_CONTROL_INSTANCE_OTHER_PROVIDER` and `provider: '<id>'` before anything is stored, and the Settings card names the right provider in its own words (`SourceControlInstanceOtherProviderError` in the web adapter).
 - A version older than 7.0 is `400 UNSUPPORTED_PROVIDER_VERSION`, worded in Forgejo's numbering.
 - Errors a person reads name Forgejo: the client, resources and provider take the descriptor's label.
 
@@ -21,7 +23,7 @@ On 2026-10-23 Forgejo 15.0.10 and 17.0.0 (official linux-amd64 binaries, SQLite,
 
 The answers match Gitea 1.27's in every field the module reads, except:
 
-- `/version` is `<forgejo version>+gitea-1.22.0` on both; the Gitea module checks the Gitea version, and the suffix is what tells the two servers apart. Forgejo also serves `/api/forgejo/v1/version`, which the module does not read.
+- `/version` is `<forgejo version>+gitea-1.22.0` on both; the Gitea module checks the Gitea version, and the suffix is what tells the two servers apart. Forgejo also serves `/api/forgejo/v1/version`, which answers the same string; the module reads it only when `/version` names no edition. Forgejo 16.0.6 (git.jeremyk.net) answers the Gitea-compatible `/version` with `16.0.6` alone and the namespace with `16.0.6+gitea-1.22.0`; Codeberg's development build answers the suffix on both. Gitea answers the namespace with 404 (checked on gitea.com, 29.0.0).
 - A combined status with a `warning` reads `warning` (Gitea 1.27 says `failure`); the module counts a warning as a failure either way.
 - A newer review by the same user does not mark the older one `dismissed` (Gitea 1.27 does, 1.21 does not). Verdicts are read per review, as on 1.21.
 - Merging a pull request that is already merged answers 405 with an empty message, so the error reads "Forgejo request failed with status 405".
@@ -30,6 +32,8 @@ The answers match Gitea 1.27's in every field the module reads, except:
 The same as Gitea 1.27 on both: the direct `pulls/{base}/{head}` lookup with `owner:branch`, an encoded colon and a slash in a branch; `draft` ignored on create and `WIP:` / `[WIP]` as the draft marker; labels set by ids and by names, unknown ids dropped; review refusals (own pull request, request for changes without a body) and a review pinned to a foreign commit marked stale; `requested_reviewers` keeping a reviewer who reviewed after a 204 `DELETE`; statuses on a fork not shown on the base repository; issue comments ignoring paging; pull request commits newest first; `MAX_RESPONSE_ITEMS` 50 and the `Link` and `x-total-count` headers where Gitea sends them; the review-requested search; raw files at the fork head and the merge base from the base repository; the three token scopes the card asks for.
 
 Still unverified: Forgejo 7 to 14, Codeberg itself with a token (its `/version` was read anonymously and carries the Forgejo suffix), MySQL or PostgreSQL backends, Forgejo Actions statuses (Actions were off; statuses were posted through the API), and an instance whose SSH host differs from its web host.
+
+On 2026-11-25 Forgejo 9.0.3+gitea-1.22.0 (local, SQLite) was driven for the branch operations, which no earlier run covered: `/pr/base` retargeted a pull request from `dev` to `main` and the host answered `base.ref: main`; `/pr/update-branch` merged the base into the head (`06d65bb3` → `7402278a`, a `Merge branch 'main' into feature-a` commit whose parents carry the base commit); and a stale head was refused by the module's own pre-write `GET` before anything was sent, recorded as a definite failure because no request left the app, because `POST /pulls/{n}/update` takes no expected-head argument — issued directly with a moved head it answers `200` and moves the branch anyway, which is why an interrupted update's reconciliation stays `outcome-unknown` (`../gitea/DOCUMENTATION.md`). No Rebase is published for the edition, so the footer offers Update branch only. Re-checked on 2026-11-26 against the same host after the Gitea family gained a `classifyError` that reads a refusal made before the write as a definite failure: the refusal records `state: failed`, `failureStatus: 409`, `failureCode: SOURCE_CONTROL_MUTATION_TARGET_MISMATCH` with no `POST …/pulls/{n}/update` in the host's log, and the toast names the changed head rather than reporting an unknown outcome; the positive path still advanced `8ce1e70a` to a merge commit whose parents carry the advanced base.
 
 ## Enterprise mode
 
@@ -41,10 +45,16 @@ Forgejo is a destination for a token and for what the user writes into a pull re
 
 The recording found no difference in any field or route the module uses, so a dialect object would have been empty. Forgejo is Gitea's code with another descriptor and edition; a difference found later goes into the edition (`GITEA_EDITIONS`) where it is one place to read, and the shared folder the plan foresaw can wait for a second difference to share.
 
-### Why the server version decides the card and not the order of the registry
+### Why the server itself decides the card and not the order of the registry
 
-Both providers accept any origin, so a server connected on both cards would be claimed twice and the registry order would quietly pick one. `/version` is read on every connect anyway and says which server it is, so the card an instance belongs on is decided once, at connect, with a message naming the right card. Probing unknown remotes to guess their provider was rejected: an unknown host has no account to read with, and the probe would send requests to every host a repository names.
+Both providers accept any origin, so a server connected on both cards would be claimed twice and the registry order would quietly pick one. `/version` is read on every connect anyway, and Forgejo's own namespace is asked when it names no edition, so which server it is gets settled once, at connect, with a message naming the right card. Probing unknown remotes to guess their provider was rejected: an unknown host has no account to read with, and the probe would send requests to every host a repository names.
 
 ### Why Codeberg is a default instance
 
 Codeberg is the public Forgejo instance, the way gitlab.com is GitLab's: recognising its remotes without an account lets the app offer to connect, and listing it on the card means a token is all a Codeberg user enters.
+
+### Why provider options come from Gitea
+
+Forgejo selects the edition and defaults the descriptor. The Gitea family
+owns every other option, including the choice between supplying an auth store
+or a provider-specific store.

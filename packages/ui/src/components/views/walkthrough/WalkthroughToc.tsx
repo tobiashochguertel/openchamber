@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef } from 'react';
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
+import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { useI18n } from '@/lib/i18n';
 import { summarizeHunkFiles } from '@/lib/walkthrough/model';
 import { changedPathName } from '@/components/views/git/changesTree';
@@ -12,8 +13,9 @@ interface WalkthroughTocProps {
   view: WalkthroughView;
   activeStopId: string | null;
   visitedStopIds: ReadonlySet<string>;
+  reviewedPaths?: ReadonlySet<string>;
+  totalFileCount?: number;
   onSelectStop: (stopId: string) => void;
-  /** Column beside the stream at this width; omitted, the contents are a page of their own (the phone). */
   width?: number;
 }
 
@@ -30,6 +32,7 @@ const TocStop = ({
   stopView,
   isActive,
   isVisited,
+  reviewedPaths,
   onSelect,
   activeRef,
   page,
@@ -37,12 +40,15 @@ const TocStop = ({
   stopView: WalkthroughStopView;
   isActive: boolean;
   isVisited: boolean;
+  reviewedPaths?: ReadonlySet<string>;
   onSelect: () => void;
   activeRef: React.Ref<HTMLButtonElement>;
   page: boolean;
 }) => {
   const { t } = useI18n();
   const files = summarizeHunkFiles(stopView.hunks);
+  const allReviewed = files.length > 0 && Boolean(reviewedPaths) && files.every((file) => reviewedPaths?.has(file.path));
+  const done = allReviewed || isVisited;
 
   return (
     <li>
@@ -61,19 +67,19 @@ const TocStop = ({
         <span className="flex items-center gap-2">
           <span
             className={cn(
-              // A pill rather than a fixed circle: two-digit steps were cramped
-              // and visibly off-centre in a square.
               'typography-micro flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 tabular-nums',
               isActive
                 ? 'bg-interactive-selection-foreground/20'
-                : isVisited
+                : done
                   ? 'bg-status-success/15 text-status-success'
                   : 'oc-tile-inset text-muted-foreground'
             )}
           >
-            {isVisited && !isActive ? <Icon name="check" className="size-2.5" /> : stopView.position}
+            {done && !isActive ? <Icon name="check" className="size-2.5" /> : stopView.position}
           </span>
-          <span className={cn('truncate font-medium', page ? 'typography-ui-label' : 'typography-meta')}>{stopView.stop.title}</span>
+          <span className={cn('truncate font-medium', page ? 'typography-ui-label' : 'typography-meta', allReviewed && !isActive && 'text-muted-foreground')}>
+            {stopView.stop.title}
+          </span>
           {stopView.isStale && (
             <Icon
               name="error-warning"
@@ -82,8 +88,6 @@ const TocStop = ({
             />
           )}
         </span>
-        {/* One line: the first file's name says where the step lives, and a
-            full path cut from its end showed only the shared folders. */}
         {files.length > 0 && (
           <span
             className={cn('flex min-w-0 items-baseline gap-1.5 ps-6 text-muted-foreground', page ? 'typography-meta' : 'typography-micro')}
@@ -104,28 +108,35 @@ export const WalkthroughToc = memo(function WalkthroughToc({
   view,
   activeStopId,
   visitedStopIds,
+  reviewedPaths,
+  totalFileCount = 0,
   onSelectStop,
   width,
 }: WalkthroughTocProps) {
   const { t } = useI18n();
   const activeRef = useRef<HTMLButtonElement | null>(null);
   const page = width === undefined;
+  const reviewedCount = reviewedPaths?.size ?? 0;
 
-  // Scrolling the stream moves the active step, and past a certain point the
-  // highlighted row leaves the contents column entirely — the reader loses
-  // their place in the very thing meant to hold it. `nearest` keeps the move
-  // minimal, so clicking a row that is already visible does not jolt the list.
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: 'nearest' });
   }, [activeStopId]);
 
-  return (
-    <nav
-      className={cn('flex flex-col overflow-y-auto', page ? 'min-h-0 flex-1 px-3 py-3' : 'shrink-0 border-e border-border/60 p-2')}
-      style={page ? undefined : { width }}
+  const contents = (
+    <ScrollableOverlay
+      as="nav"
+      outerClassName="min-h-0 flex-1"
+      className={cn('flex flex-col', page ? 'px-3 py-3' : 'p-2')}
+      disableHorizontal
     >
       {view.walkthrough.focus && (
         <p className={cn('px-2 pb-3 pt-1 text-muted-foreground', page ? 'typography-ui-label' : 'typography-meta')}>{view.walkthrough.focus}</p>
+      )}
+      {reviewedCount > 0 && totalFileCount > 0 && (
+        <p className="typography-micro flex items-center gap-1.5 px-2 pb-2.5 tabular-nums text-muted-foreground">
+          <Icon name="checkbox-circle" className="size-3.5 shrink-0 text-[var(--status-success)]" />
+          <span>{t('diffView.reviewed.progress', { reviewed: reviewedCount, total: totalFileCount })}</span>
+        </p>
       )}
       {view.chapters.map(({ chapter, stops }) => (
         <section key={chapter.id} className="pb-3">
@@ -140,6 +151,7 @@ export const WalkthroughToc = memo(function WalkthroughToc({
                 stopView={stopView}
                 isActive={activeStopId === stopView.stop.id}
                 isVisited={visitedStopIds.has(stopView.stop.id)}
+                reviewedPaths={reviewedPaths}
                 onSelect={() => onSelectStop(stopView.stop.id)}
                 activeRef={activeRef}
                 page={page}
@@ -153,6 +165,13 @@ export const WalkthroughToc = memo(function WalkthroughToc({
           {t('walkthrough.toc.uncovered', { count: view.uncoveredHunks.length })}
         </p>
       )}
-    </nav>
+    </ScrollableOverlay>
+  );
+
+  if (page) return contents;
+  return (
+    <div className="flex shrink-0 flex-col border-e border-edge" style={{ width }}>
+      {contents}
+    </div>
   );
 });

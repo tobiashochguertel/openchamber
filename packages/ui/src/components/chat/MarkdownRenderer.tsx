@@ -3,11 +3,8 @@ import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { cn } from '@/lib/utils';
 import { getLoadedMarkdownRendererModule, loadMarkdownRendererModule } from './markdownRendererLoader';
-import type { MarkdownRendererProps, SimpleMarkdownRendererProps as SimpleRendererProps } from './MarkdownRendererImpl';
+import type { MarkdownContentProps, MarkdownRendererProps, SimpleMarkdownRendererProps as SimpleRendererProps } from './MarkdownRendererImpl';
 
-// Thin lazy wrapper around the MarkdownRenderer implementation.
-// Streamdown, its official plugins and beautiful-mermaid load on demand, keeping the
-// initial bundle lean.
 
 const MarkdownRendererLazy = lazyWithChunkRecovery(() =>
   loadMarkdownRendererModule().then((m) => ({ default: m.MarkdownRenderer }))
@@ -17,7 +14,11 @@ const SimpleMarkdownRendererLazy = lazyWithChunkRecovery(() =>
   loadMarkdownRendererModule().then((m) => ({ default: m.SimpleMarkdownRenderer }))
 );
 
-const fallback = <div className="break-words w-full min-w-0" />;
+const MarkdownContentLazy = lazyWithChunkRecovery(() =>
+  loadMarkdownRendererModule().then((m) => ({ default: m.MarkdownContent }))
+);
+
+const fallback = <div data-chat-quote-pending className="break-words w-full min-w-0" />;
 
 const fallbackContentClassName = (variant: unknown): string => {
   if (variant === 'tool') return 'markdown-content markdown-tool';
@@ -31,7 +32,7 @@ const MobileMarkdownFallback = (props: { content?: unknown; className?: unknown;
   }
 
   return (
-    <div className={cn('break-words w-full min-w-0 whitespace-pre-wrap', fallbackContentClassName(props.variant), typeof props.className === 'string' ? props.className : undefined)}>
+    <div data-chat-quote-pending className={cn('break-words w-full min-w-0 whitespace-pre-wrap', fallbackContentClassName(props.variant), typeof props.className === 'string' ? props.className : undefined)}>
       {props.content}
     </div>
   );
@@ -47,6 +48,16 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = (props) => {
   );
 };
 
+export const MarkdownContent: React.FC<MarkdownContentProps> = (props) => {
+  const [loaded] = React.useState(getLoadedMarkdownRendererModule);
+  if (loaded) return <loaded.MarkdownContent {...props} />;
+  return (
+    <React.Suspense fallback={fallback}>
+      <MarkdownContentLazy {...props} />
+    </React.Suspense>
+  );
+};
+
 type SimpleMarkdownRendererProps = SimpleRendererProps & {
   fallbackContent?: React.ReactNode;
 };
@@ -55,7 +66,7 @@ export const SimpleMarkdownRenderer: React.FC<SimpleMarkdownRendererProps> = ({ 
   const loaded = getLoadedMarkdownRendererModule();
   if (loaded) return <loaded.SimpleMarkdownRenderer {...props} />;
   return (
-    <React.Suspense fallback={fallbackContent ?? <MobileMarkdownFallback {...props} />}>
+    <React.Suspense fallback={fallbackContent == null ? <MobileMarkdownFallback {...props} /> : <div data-chat-quote-pending>{fallbackContent}</div>}>
       <SimpleMarkdownRendererLazy {...props} />
     </React.Suspense>
   );

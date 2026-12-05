@@ -1,4 +1,5 @@
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { readAssetBlob } from '@/lib/runtime-asset';
 import { getRuntimeUrlResolver, type RuntimeUrlResolver } from '@/lib/runtime-url';
 import { isFilePathWithinDirectory, toAbsoluteFilePath } from '@/lib/path-utils';
 
@@ -103,7 +104,6 @@ const validateDataImage = async (source: string): Promise<void> => {
   await validateImageBlob(new Blob([bytes]), match[1].toLowerCase());
 };
 
-/** A grant request the server refused; `status` is its HTTP status. */
 export class ImageGrantRequestError extends Error {
   constructor(readonly status: number) {
     super(`Unable to prepare images (${status})`);
@@ -127,7 +127,6 @@ export const prepareLocalMarkdownImages = async ({
   directory: string;
   sessionId: string;
   messageId: string;
-  /** The openchamber_render call whose page names the sources: the server then shows them up to the page's weight budget. */
   callId?: string;
   signal: AbortSignal;
 }): Promise<Map<string, PreparedMarkdownImage>> => {
@@ -152,7 +151,6 @@ export const prepareLocalMarkdownImages = async ({
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ directory, messageId, callId, sources }),
-      // The grant is issued by the server that holds the file: a space's for a space directory.
       directory,
       signal,
     },
@@ -212,16 +210,10 @@ export const resolveMarkdownImageSource = async (
   throw new Error('Local image has not been prepared');
 };
 
-/**
- * Reads an image through `/api/fs/raw` and returns it as a data URL, after the
- * same size and signature checks a drawn image gets. For a page that cannot
- * load the asset URL itself: an `openchamber_render` page runs in an opaque
- * origin, and the asset URL would hand its script the URL auth token.
- */
-const loadRawImageAsDataUrl = async (
+const loadRawImageBlob = async (
   query: { path: string; directory: string; allowOutsideWorkspace?: string; outsideFileGrant?: string },
   signal: AbortSignal,
-): Promise<string> => {
+): Promise<Blob> => {
   const response = await runtimeFetch('/api/fs/raw', { query, signal });
   if (!response.ok) throw new Error(`Unable to load image (${response.status})`);
 
@@ -231,17 +223,17 @@ const loadRawImageAsDataUrl = async (
     throw new Error('Image is too large');
   }
 
-  const blob = await response.blob();
+  const blob = await readAssetBlob(response, MAX_MARKDOWN_IMAGE_BYTES, signal);
   await validateImageBlob(blob, mimeType);
   throwIfAborted(signal);
-  return blobToDataUrl(blob);
+  return blob;
 };
 
-/**
- * VS Code has no OpenChamber server route for message-scoped temporary-file
- * grants. Preserve its existing workspace-only gallery path through the local
- * filesystem bridge, including the same size and signature validation.
- */
+const loadRawImageAsDataUrl = async (
+  query: { path: string; directory: string; allowOutsideWorkspace?: string; outsideFileGrant?: string },
+  signal: AbortSignal,
+): Promise<string> => blobToDataUrl(await loadRawImageBlob(query, signal));
+
 export const resolveWorkspaceMarkdownImageSource = async (
   source: string,
   directory: string,
@@ -281,7 +273,25 @@ export const getPreparedMarkdownImageUrl = (
   },
   );
 
-/** A prepared local image as a data URL, for a page that cannot load the asset URL (see loadRawImageAsDataUrl). */
+export const loadMessageImageBlob = async ({ source, directory, sessionId, messageId, signal }: {
+  source: string;
+  directory: string;
+  sessionId: string;
+  messageId: string;
+  signal: AbortSignal;
+}): Promise<Blob> => {
+  const resolver = getRuntimeUrlResolver();
+  const prepared = (await prepareLocalMarkdownImages({ sources: [source], directory, sessionId, messageId, signal })).get(source);
+  if (prepared?.status !== 'ready') throw new Error('Image is unavailable');
+  if (getRuntimeUrlResolver() !== resolver) throw new DOMException('Runtime changed', 'AbortError');
+  return loadRawImageBlob({
+    path: prepared.path,
+    directory,
+    allowOutsideWorkspace: prepared.outsideFileGrant ? 'true' : undefined,
+    outsideFileGrant: prepared.outsideFileGrant,
+  }, signal);
+};
+
 export const loadPreparedImageAsDataUrl = (
   image: Extract<PreparedMarkdownImage, { status: 'ready' }>,
   directory: string,

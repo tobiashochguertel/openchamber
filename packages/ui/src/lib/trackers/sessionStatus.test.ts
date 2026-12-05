@@ -56,12 +56,14 @@ describe('postTrackerSessionStarted', () => {
   const posts: string[] = [];
   const unexpected = (): never => { throw new Error('Unexpected tracker call'); };
   const trackers: TrackerAPI = {
+    authConnectToken: unexpected,
+    authSaveOAuthClient: unexpected,
     sessionStatusPost: async (provider, input) => {
       posts.push(`${provider}:${input.identifier}`);
       return { connected: true, posted: true, commentId: null };
     },
     providers: unexpected, authStatus: unexpected, authStart: unexpected, authDisconnect: unexpected,
-    authActivate: unexpected, list: unexpected, refreshListReads: unexpected, get: unexpected, states: unexpected,
+    authActivate: unexpected, list: unexpected, refreshListReads: unexpected, refreshItemReads: unexpected, get: unexpected, states: unexpected,
     updateState: unexpected, mappingGet: unexpected, mappingSet: unexpected, preferencesGet: unexpected,
     preferencesSet: unexpected,
   };

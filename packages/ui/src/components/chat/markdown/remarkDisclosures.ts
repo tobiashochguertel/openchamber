@@ -1,4 +1,4 @@
-import type { Root, RootContent, Paragraph, Parent } from 'mdast';
+import type { Heading, PhrasingContent, Root, RootContent, Parent } from 'mdast';
 import type { Processor } from 'unified';
 
 function isMarkdownRoot(tree: ReturnType<Processor['parse']>): tree is Root {
@@ -25,6 +25,15 @@ function rebasePositions(tree: Root | RootContent, source: string, offset: numbe
   walk(tree);
 }
 
+const headingTag = /^(\s*<h([1-6])(?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>=]+))?)*\s*>)([\s\S]*?)<\/h\2\s*>\s*$/i;
+const headingDepths: Heading['depth'][] = [1, 2, 3, 4, 5, 6];
+
+interface DisclosureSummary extends Parent {
+  type: 'ocDisclosureSummary';
+  children: Array<PhrasingContent | Heading>;
+  data: { hName: 'summary' };
+}
+
 interface Disclosure extends Parent {
   type: 'ocDisclosure';
   children: RootContent[];
@@ -33,11 +42,9 @@ interface Disclosure extends Parent {
 
 declare module 'mdast' {
   interface BlockContentMap { ocDisclosure: Disclosure }
-  interface RootContentMap { ocDisclosure: Disclosure }
+  interface RootContentMap { ocDisclosure: Disclosure; ocDisclosureSummary: DisclosureSummary }
 }
 
-// The scanner only identifies the disclosure boundary. Its body and summary
-// go back through the same CommonMark parser, including nested disclosures.
 function disclosureEnd(source: string, start: number) {
   const markers = /(^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n|$))|(`+)|(<\/?details\b[^>]*>)/gim;
   markers.lastIndex = start;
@@ -72,15 +79,13 @@ export function remarkDisclosures(this: Processor) {
   const parse = (source: string): Root => {
     const tree = this.parse(source);
     if (!isMarkdownRoot(tree)) throw new Error('Disclosure parsing requires a Markdown root');
-    // Micromark consumes an initial BOM without counting it in positions.
-    // Restore local source coordinates before mapping into the parent source.
+    // external: https://github.com/micromark/micromark/blob/main/packages/micromark/dev/lib/preprocess.js Micromark omits the initial BOM, so nested positions need local source coordinates restored.
     if (source.startsWith('\uFEFF')) rebasePositions(tree, source, 1);
     return tree;
   };
   const transform = (tree: Root | RootContent, source: string): void => {
     if (!('children' in tree)) return;
     const children: RootContent[] = tree.children;
-    // Reparse only this container, with one level of quote markers removed.
     if (tree.type === 'blockquote') {
       const start = tree.position?.start?.offset;
       const end = tree.position?.end?.offset;
@@ -126,15 +131,19 @@ export function remarkDisclosures(this: Processor) {
       const body = parse(bodySource);
       transform(body, bodySource);
       rebasePositions(body, source, bodyStart);
-      const summarySource = match[2] ?? '';
-      const summaryTree = parse(summarySource);
       const summaryMarker = /<summary\s*>/i.exec(match[0]);
       const summaryStart = start + (summaryMarker?.index ?? 0) + (summaryMarker?.[0].length ?? 0);
-      rebasePositions(summaryTree, source, summaryStart);
+      const summarySource = match[2] ?? '';
+      const tag = headingTag.exec(summarySource);
+      const textSource = tag ? tag[3] : summarySource;
+      const summaryTree = parse(textSource);
+      rebasePositions(summaryTree, source, summaryStart + (tag?.[1].length ?? 0));
       const first = summaryTree.children[0];
-      const summary: Paragraph = {
-        type: 'paragraph', data: { hName: 'summary' },
-        children: first?.type === 'paragraph' ? first.children : [{ type: 'text', value: summarySource }],
+      const text = first?.type === 'paragraph' ? first.children : [{ type: 'text' as const, value: textSource }];
+      const depth = headingDepths.find((value) => String(value) === tag?.[2]);
+      const summary: DisclosureSummary = {
+        type: 'ocDisclosureSummary', data: { hName: 'summary' },
+        children: depth ? [{ type: 'heading', depth, children: text }] : text,
       };
       const disclosure: Disclosure = { type: 'ocDisclosure', data: { hName: 'details', hProperties: match[1] ? { open: true } : {} }, children: [summary, ...body.children] };
       let count = 1;

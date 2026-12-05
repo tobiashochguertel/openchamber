@@ -5,9 +5,13 @@ let runtimeKey = "url:https://instance-a"
 let isInitialized = true
 const fetched: string[] = []
 
-type StubPayload = { usageDropdownProviders: string[] } | ProviderResult
+type StubPayload = { usageDropdownProviders: string[] } | { extensions: never[] } | ProviderResult
 let quotaRequestsFail = false
+let savedDropdown = ["claude"]
 let quotaFails = false;
+// What `/api/quota/providers` names; null answers 500, as a restarting OpenCode does.
+let configuredProviders: string[] | null = []
+let listGate: Promise<void> | null = null
 // Holds a quota request open until the test lets it answer.
 let quotaGate: (() => Promise<void>) | null = null
 const json = (body: StubPayload) => new Response(
@@ -27,7 +31,11 @@ mock.module("@/lib/runtime-fetch", () => ({
   runtimeFetch: async (path: string) => {
     fetched.push(path)
     if (quotaRequestsFail) throw new Error("network down")
-    if (path.startsWith("/api/config/settings")) return json({ usageDropdownProviders: ["claude"] })
+    if (path.startsWith("/api/config/settings")) return json({ usageDropdownProviders: savedDropdown })
+    // The extensions' usage providers, read beside the settings; none installed here.
+    if (path === "/api/quota/extensions") return json({ extensions: [] })
+    if (path === "/api/quota/providers" && listGate) await listGate
+    if (path === "/api/quota/providers") return configuredProviders ? Response.json({ providers: configuredProviders }) : new Response("{}", { status: 500 })
     if (quotaGate) await quotaGate()
     // A reachable instance reporting a provider failure, which is different
     // from the transport failure `quotaRequestsFail` models.
@@ -43,6 +51,7 @@ mock.module("@/stores/useConfigStore", () => ({
 }))
 
 const { useQuotaStore } = await import("./useQuotaStore")
+const { invalidateSettingsCache } = await import("@/lib/persistence")
 
 describe("Usage quotas are loaded once per ready instance", () => {
   beforeEach(() => {
@@ -50,7 +59,21 @@ describe("Usage quotas are loaded once per ready instance", () => {
     isInitialized = true
     fetched.length = 0
     quotaRequestsFail = false
+    configuredProviders = ["claude"]
+    savedDropdown = ["claude"]
+    invalidateSettingsCache()
     useQuotaStore.getState().resetForRuntimeSwitch()
+  })
+
+  test("a saved selection of only removed providers loads as empty without a quota request", async () => {
+    savedDropdown = ["google", "antigravity"]
+    await useQuotaStore.getState().ensureLoadedForRuntime({ refresh: true })
+
+    const state = useQuotaStore.getState()
+    expect(state.dropdownProviderIds).toEqual([])
+    expect(state.loadedRuntimeKey).toBe(runtimeKey)
+    expect(state.lastUpdated).not.toBeNull()
+    expect(fetched.filter((path) => path.startsWith("/api/quota/") && path !== "/api/quota/extensions")).toEqual([])
   })
 
   test("nothing is fetched while the instance has not reported itself initialised", async () => {
@@ -128,7 +151,7 @@ describe("Usage quotas are loaded once per ready instance", () => {
       useQuotaStore.getState().ensureLoadedForRuntime(),
     ])
 
-    expect(fetched.filter((path) => path.startsWith("/api/quota/"))).toHaveLength(1)
+    expect(fetched.filter((path) => path === "/api/quota/claude")).toHaveLength(1)
   })
 
   test("a switch drops the previous instance's display settings", async () => {
@@ -145,6 +168,94 @@ describe("Usage quotas are loaded once per ready instance", () => {
   })
 })
 
+describe("Quotas are requested only for providers with a credential", () => {
+  const requested = () => fetched.filter((path) => path.startsWith("/api/quota/") && path !== "/api/quota/providers" && path !== "/api/quota/extensions")
+
+  beforeEach(() => {
+    fetched.length = 0
+    quotaRequestsFail = false
+    quotaFails = false
+    configuredProviders = ["claude", "github-copilot-addon"]
+    useQuotaStore.getState().resetForRuntimeSwitch()
+  })
+
+  test("one list read replaces a request per unconfigured provider, and they still have results", async () => {
+    await useQuotaStore.getState().fetchAllQuotas()
+
+    expect(requested()).toEqual(["/api/quota/claude"])
+    const { results } = useQuotaStore.getState()
+    expect(results.find((entry) => entry.providerId === "claude")?.configured).toBe(true)
+    expect(results.find((entry) => entry.providerId === "codex")).toMatchObject({ configured: false, usage: null, error: "Not configured" })
+  })
+
+  test("a list that failed asks every provider and reads as no credential on none", async () => {
+    configuredProviders = null
+    await useQuotaStore.getState().fetchQuotas(["claude", "codex"])
+
+    expect(requested()).toEqual(["/api/quota/claude", "/api/quota/codex"])
+  })
+
+  test("a removed credential clears the sample and the error of the account it belonged to", async () => {
+    await useQuotaStore.getState().fetchQuotas(["claude"])
+    useQuotaStore.setState({ refreshErrors: { claude: "boom" }, error: "boom" })
+    configuredProviders = []
+    await useQuotaStore.getState().fetchQuotas(["claude"])
+
+    const state = useQuotaStore.getState()
+    expect(state.results.find((entry) => entry.providerId === "claude")?.configured).toBe(false)
+    expect(state.refreshErrors).toEqual({})
+    expect(state.error).toBeNull()
+  })
+
+  test("an instance with no credentials counts as answered, so the load is not retried", async () => {
+    configuredProviders = []
+    await useQuotaStore.getState().ensureLoadedForRuntime()
+
+    expect(useQuotaStore.getState().loadedRuntimeKey).toBe(runtimeKey)
+    expect(requested()).toEqual([])
+  })
+
+  test("a load whose configured providers all failed stays unloaded, so the next ask retries", async () => {
+    configuredProviders = ["claude"]
+    quotaRequestsFail = false
+    const failing = useQuotaStore.getState().fetchProviderQuota
+    useQuotaStore.setState({ fetchProviderQuota: async () => false })
+    await useQuotaStore.getState().ensureLoadedForRuntime()
+    useQuotaStore.setState({ fetchProviderQuota: failing })
+
+    expect(useQuotaStore.getState().loadedRuntimeKey).toBeNull()
+  })
+
+  test("overlapping loads share one list read and show as loading while it runs", async () => {
+    let release = () => {}
+    listGate = new Promise((resolve) => { release = resolve })
+    const load = useQuotaStore.getState().fetchAllQuotas()
+    const second = useQuotaStore.getState().fetchAllQuotas()
+    await Promise.resolve()
+
+    expect(useQuotaStore.getState().isLoading).toBe(true)
+    release()
+    listGate = null
+    await Promise.all([load, second])
+    expect(fetched.filter((path) => path === "/api/quota/providers")).toHaveLength(1)
+    expect(useQuotaStore.getState().isLoading).toBe(false)
+  })
+
+  test("an instance with no credentials stops showing as loading", async () => {
+    configuredProviders = []
+    await useQuotaStore.getState().fetchQuotas(["claude"])
+
+    expect(useQuotaStore.getState().isLoading).toBe(false)
+  })
+
+  test("an account switch goes straight to the provider it names", async () => {
+    configuredProviders = []
+    await useQuotaStore.getState().fetchQuotas(["claude"], { invalidate: true })
+
+    expect(fetched).toEqual(["/api/quota/claude"])
+  })
+})
+
 describe("A provider-account switch re-reads the trackers", () => {
   beforeEach(() => {
     runtimeKey = "url:https://instance-a"
@@ -153,6 +264,7 @@ describe("A provider-account switch re-reads the trackers", () => {
     quotaRequestsFail = false
     quotaFails = false
     quotaGate = null
+    configuredProviders = ["claude"]
     useQuotaStore.getState().resetForRuntimeSwitch()
   })
 
