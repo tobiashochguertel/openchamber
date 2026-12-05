@@ -1,5 +1,5 @@
 diff --git c/packages/docs/content/docs/preview.mdx w/packages/docs/content/docs/preview.mdx
-index d8b1f0603..25c07b7b1 100644
+index 437c55c185..410b5ac681 100644
 --- c/packages/docs/content/docs/preview.mdx
 +++ w/packages/docs/content/docs/preview.mdx
 @@ -11,6 +11,8 @@ When you start a dev server, OpenChamber can open it right inside the app instea
@@ -12,18 +12,18 @@ index d8b1f0603..25c07b7b1 100644
  
  - you press **Open preview** on a local address in the terminal
 diff --git c/packages/ui/src/components/browser/BrowserEmptyState.tsx w/packages/ui/src/components/browser/BrowserEmptyState.tsx
-index d0ba6bf93..fe43f95e2 100644
+index ab5f2e1e9b..d10b9ee48f 100644
 --- c/packages/ui/src/components/browser/BrowserEmptyState.tsx
 +++ w/packages/ui/src/components/browser/BrowserEmptyState.tsx
-@@ -6,6 +6,7 @@ import { Icon } from '@/components/icon/Icon';
- import { OpenChamberLogo } from '@/components/ui/OpenChamberLogo';
+@@ -8,6 +8,7 @@ import { OpenChamberLogo } from '@/components/ui/OpenChamberLogo';
+ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
  import { useI18n } from '@/lib/i18n';
  import {
 +  devServerContextLabel,
    fetchDevServers,
+   groupDevServersByFolder,
    mergeDevServerCandidates,
-   placeDevServerCandidates,
-@@ -21,6 +22,10 @@ import { isSpaceDirectory } from '@/lib/spaces/space-route';
+@@ -27,6 +28,10 @@ import { isSpaceDirectory } from '@/lib/spaces/space-route';
  import { useSpaceMarkLabel } from '@/lib/spaces/space-mark';
  import { useSpaceDirectoryStopped } from '@/lib/spaces/spaces-store';
  import { hideDevServerPort, showHiddenDevServerPorts, useHiddenDevServerPorts } from '@/lib/browser/hiddenDevServers';
@@ -31,29 +31,12 @@ index d0ba6bf93..fe43f95e2 100644
 +import { isDevServerVisibleByRules, useDevServerFilterRules } from '@/lib/browser/devServerFilters';
 +import { DevServerLabelDialog } from './DevServerLabelDialog';
 +import { DevServerSettingsDialog } from './DevServerSettingsDialog';
+ import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
  
- /**
-  * What the panel shows before anything is loaded.
-@@ -31,16 +36,6 @@ import { hideDevServerPort, showHiddenDevServerPorts, useHiddenDevServerPorts }
-  * mean very different things to someone whose dev server is definitely up.
-  */
  
--/** The base path a server is served under, or '' when it sits at the root. */
--const pathLabel = (url: string): string => {
--  try {
--    const path = new URL(url).pathname;
--    return path === '/' ? '' : path;
--  } catch {
--    return '';
--  }
--};
--
- /**
-  * Re-checked while the panel shows this tab: a project's servers appear seconds
-  * apart. A closed panel or a background tab asks nothing, since every look makes
-@@ -122,14 +117,23 @@ export const BrowserEmptyState: React.FC<{
-   // user started it, so it is no longer noise. Servers started outside every
-   // project wait behind the same "show hidden" link as ports the user hid.
+@@ -103,16 +108,26 @@ export const BrowserEmptyState: React.FC<{
+     directory,
+   }), [actionUrls, announced, directory, discovery, folders]);
    const hiddenPorts = useHiddenDevServerPorts();
 +  const labels = useDevServerLabels();
 +  const filterRules = useDevServerFilterRules();
@@ -62,35 +45,37 @@ index d0ba6bf93..fe43f95e2 100644
    const [showOutsideWork, setShowOutsideWork] = React.useState(false);
    const visibleCandidates = React.useMemo(
 -    () => candidates.filter((candidate) => candidate.announced || (
--      !hiddenPorts.includes(candidate.port) && (showOutsideWork || !candidate.outsideWork)
++    () => candidates.filter((candidate) => (candidate.announced || (
+       !hiddenPorts.includes(candidate.port)
+       && (showOutsideWork || (!candidate.outsideWork && !candidate.notWebPage && !candidate.browserProcess))
 -    )),
 -    [candidates, hiddenPorts, showOutsideWork],
-+    () => candidates.filter((candidate) =>
-+      (candidate.announced || (
-+        !hiddenPorts.includes(candidate.port) && (showOutsideWork || !candidate.outsideWork)
-+      ))
-+      && isDevServerVisibleByRules(candidate, filterRules),
-+    ),
++    )) && isDevServerVisibleByRules(candidate, filterRules)),
 +    [candidates, hiddenPorts, showOutsideWork, filterRules],
    );
+   const groups = React.useMemo(() => groupDevServersByFolder(visibleCandidates), [visibleCandidates]);
 -  const hiddenCount = candidates.length - visibleCandidates.length;
++  // The "show hidden" button only undoes ports the user hid and noise the list
++  // filters out; a rule-hidden server stays hidden until the rule changes, so
++  // rule-hidden rows never enter the count.
 +  const hiddenCount = candidates.filter(
-+    (candidate) => !candidate.announced && hiddenPorts.includes(candidate.port),
++    (candidate) => !visibleCandidates.includes(candidate)
++      && isDevServerVisibleByRules(candidate, filterRules),
 +  ).length;
+   const unreachableHere = (url: string): boolean => remoteOnly && isLoopbackUrl(url);
  
    return (
-     // The whole panel must not scroll: a centred column that overflows clips its
-@@ -144,18 +148,33 @@ export const BrowserEmptyState: React.FC<{
+@@ -125,11 +140,24 @@ export const BrowserEmptyState: React.FC<{
  
        {candidates.length > 0 ? (
-         <div className="flex min-h-0 w-full max-w-sm flex-col gap-1">
--          <span className="shrink-0 typography-micro text-start text-muted-foreground">
+         <div className="flex min-h-0 w-full max-w-lg flex-col gap-1 text-start">
+-          <span className="shrink-0 px-2 pb-1 typography-micro text-muted-foreground">
 -            {announced.length > 0
 -              ? t('contextPanel.browser.devServers.justStarted')
 -              : t('contextPanel.browser.devServers.title')}
 -          </span>
-+          <div className="flex shrink-0 items-center justify-between gap-2">
-+            <span className="typography-micro text-start text-muted-foreground">
++          <div className="flex shrink-0 items-center justify-between gap-2 pe-0.5 ps-2 pb-1">
++            <span className="typography-micro text-muted-foreground">
 +              {announced.length > 0
 +                ? t('contextPanel.browser.devServers.justStarted')
 +                : t('contextPanel.browser.devServers.title')}
@@ -107,74 +92,52 @@ index d0ba6bf93..fe43f95e2 100644
 +              <Icon name="settings-3" className="size-3.5" aria-hidden="true" />
 +            </Button>
 +          </div>
-           {remoteOnly && !spaceUnreachable ? (
-             <span className="shrink-0 pb-1 text-start typography-micro text-muted-foreground">
+           {!spaceUnreachable && visibleCandidates.some((candidate) => unreachableHere(candidate.url)) ? (
+             <span className="shrink-0 px-2 pb-1 typography-micro text-muted-foreground">
                {t('contextPanel.browser.devServers.remoteOnly')}
-             </span>
-           ) : null}
-           <div className="flex min-h-0 flex-col gap-1 overflow-y-auto pe-0.5">
--            {visibleCandidates.map((candidate) => (
-+            {visibleCandidates.map((candidate) => {
-+              const customLabel = labels[String(candidate.port)];
-+              return (
-               <div key={candidate.port} className="group/server flex shrink-0 items-center gap-1">
-                 <Button
-                   type="button"
-@@ -165,6 +184,7 @@ export const BrowserEmptyState: React.FC<{
-                   // tooltips of the two marks that say why the row does not open.
-                   className={cn('min-w-0 flex-1 justify-start gap-2', remoteOnly && 'cursor-default opacity-60')}
-                   aria-disabled={remoteOnly || undefined}
-+                  title={customLabel ? candidate.url : undefined}
-                   onClick={() => {
-                     if (remoteOnly) return;
-                     // The offer is answered; leaving it up would keep suggesting
-@@ -185,10 +205,7 @@ export const BrowserEmptyState: React.FC<{
-                   ) : (
-                     <Icon name="global" className="size-3.5 shrink-0" aria-hidden="true" />
-                   )}
--                  <span className="truncate">
--                    {browserUrlLabel(candidate.url) || candidate.url}
--                    <span className="typography-micro text-muted-foreground">{pathLabel(candidate.url)}</span>
--                  </span>
-+                  <span className="truncate">{customLabel ?? (browserUrlLabel(candidate.url) || candidate.url)}</span>
-                   {spaceUnreachable ? (
-                     <span
-                       className="ms-auto shrink-0 text-muted-foreground"
-@@ -206,7 +223,22 @@ export const BrowserEmptyState: React.FC<{
-                       <Icon name="folder" className="size-3 shrink-0" aria-hidden="true" />
-                       <span className="truncate" dir="auto">{candidate.folderName}</span>
-                     </span>
--                  ) : null}
-+                  ) : (
-+                    <span className="ms-auto truncate typography-micro text-muted-foreground">
-+                      {devServerContextLabel(candidate)}
-+                    </span>
-+                  )}
-+                </Button>
-+                <Button
-+                  type="button"
-+                  variant="ghost"
-+                  size="icon"
-+                  className="size-7 shrink-0 text-muted-foreground opacity-0 group-hover/server:opacity-100 focus-visible:opacity-100"
-+                  onClick={() => setNameTarget(candidate.port)}
-+                  aria-label={t('contextPanel.browser.devServers.name', { port: candidate.port })}
-+                  title={t('contextPanel.browser.devServers.name', { port: candidate.port })}
-+                >
-+                  <Icon name="pencil" className="size-3.5" aria-hidden="true" />
-                 </Button>
-                 {candidate.announced ? null : (
-                   <Button
-@@ -222,7 +254,8 @@ export const BrowserEmptyState: React.FC<{
-                   </Button>
-                 )}
-               </div>
--            ))}
-+            );
-+            })}
-           </div>
-           {hiddenCount > 0 ? (
-             <Button
-@@ -248,6 +281,18 @@ export const BrowserEmptyState: React.FC<{
+@@ -151,7 +179,8 @@ export const BrowserEmptyState: React.FC<{
+                   {group.servers.map((candidate) => {
+                     const unreachable = unreachableHere(candidate.url);
+                     const address = `${browserUrlLabel(candidate.url) || candidate.url}${pathLabel(candidate.url)}`;
+-                    const title = candidate.page?.title || candidate.command || address;
++                    const customLabel = labels[String(candidate.port)];
++                    const title = customLabel ?? (candidate.page?.title || devServerContextLabel(candidate) || address);
+                     return (
+                       <div key={candidate.port} className="group/server relative flex items-center">
+                         <button
+@@ -162,7 +191,7 @@ export const BrowserEmptyState: React.FC<{
+                             unreachable ? 'cursor-default opacity-60 oc-title-rest' : 'oc-title-rest hover:text-foreground focus-visible:text-foreground',
+                           )}
+                           aria-disabled={unreachable || undefined}
+-                          title={[candidate.page?.title, candidate.command].filter(Boolean).join(' · ') || undefined}
++                          title={customLabel ? candidate.url : ([candidate.page?.title, candidate.command].filter(Boolean).join(' · ') || undefined)}
+                           onClick={() => {
+                             if (unreachable) return;
+                             clearAnnouncedDevServers(directory);
+@@ -207,6 +236,22 @@ export const BrowserEmptyState: React.FC<{
+                             </span>
+                           )}
+                         </button>
++                        <Tooltip>
++                          <TooltipTrigger asChild>
++                            <Button
++                              type="button"
++                              variant="ghost"
++                              size="icon"
++                              data-name-port=""
++                              className="absolute end-8 size-7 shrink-0 text-muted-foreground opacity-0 group-hover/server:opacity-100 focus-visible:opacity-100 pointer-coarse:static pointer-coarse:size-11 pointer-coarse:opacity-100"
++                              onClick={() => setNameTarget(candidate.port)}
++                              aria-label={t('contextPanel.browser.devServers.name', { port: candidate.port })}
++                            >
++                              <Icon name="pencil" className="size-3.5" aria-hidden="true" />
++                            </Button>
++                          </TooltipTrigger>
++                          <TooltipContent sideOffset={6}>{t('contextPanel.browser.devServers.name', { port: candidate.port })}</TooltipContent>
++                        </Tooltip>
+                         {candidate.announced ? null : (
+                           <Tooltip>
+                             <TooltipTrigger asChild>
+@@ -256,6 +301,18 @@ export const BrowserEmptyState: React.FC<{
            {t('contextPanel.browser.devServers.unavailable')}
          </span>
        ) : null}
@@ -194,10 +157,10 @@ index d0ba6bf93..fe43f95e2 100644
    );
  };
 diff --git c/packages/ui/src/lib/browser/devServers.test.ts w/packages/ui/src/lib/browser/devServers.test.ts
-index 4cd924c8d..14276f149 100644
+index 561ba328de..f815b4f531 100644
 --- c/packages/ui/src/lib/browser/devServers.test.ts
 +++ w/packages/ui/src/lib/browser/devServers.test.ts
-@@ -58,6 +58,39 @@ describe('dev server candidates', () => {
+@@ -77,6 +77,31 @@ describe('dev server candidates', () => {
      expect(merged.map((entry) => entry.port)).toEqual([3000, 4323]);
    });
  
@@ -226,24 +189,16 @@ index 4cd924c8d..14276f149 100644
 +    expect(merged.find((entry) => entry.port === 8080)?.forward?.host).toBe('app.internal');
 +  });
 +
-+  test('has no command for a server known only from its announcement', () => {
-+    const merged = mergeDevServerCandidates({
-+      announced: ['http://localhost:4323'],
-+      discovered: null,
-+    });
-+    expect(merged[0]?.command).toBe('');
-+  });
-+
    test('is empty when neither source has anything', () => {
      expect(mergeDevServerCandidates({ announced: [], discovered: null })).toEqual([]);
      expect(mergeDevServerCandidates({ announced: [], discovered: [] })).toEqual([]);
 diff --git c/packages/ui/src/lib/browser/devServers.ts w/packages/ui/src/lib/browser/devServers.ts
-index 4c1e620d0..759a360d4 100644
+index a11eec7dda..79a4422a21 100644
 --- c/packages/ui/src/lib/browser/devServers.ts
 +++ w/packages/ui/src/lib/browser/devServers.ts
-@@ -10,15 +10,38 @@ import { z } from 'zod';
- import { normalizePath } from '@/lib/pathNormalization';
- import { runtimeFetch } from '@/lib/runtime-fetch';
+@@ -8,17 +8,40 @@ const pageSchema = z.object({
+   icon: z.string().startsWith('data:image/').nullable().catch(null),
+ });
  
 +export type DevServerDockerInfo = {
 +  readonly id: string;
@@ -261,8 +216,8 @@ index 4c1e620d0..759a360d4 100644
    port: z.number().int().positive(),
    url: z.string().min(1),
    command: z.string(),
-   /** The folder the process runs in; absent where the server could not tell. */
    directory: z.string().min(1).optional(),
+   page: pageSchema.nullable().optional(),
 +  docker: z.object({
 +    id: z.string(),
 +    name: z.string(),
@@ -276,12 +231,14 @@ index 4c1e620d0..759a360d4 100644
 +  cwd: z.string().optional(),
  });
  
+ type DevServerPage = z.infer<typeof pageSchema>;
+ 
 -type DiscoveredDevServer = z.infer<typeof discoveredServerSchema>;
 +export type DiscoveredDevServer = z.infer<typeof discoveredServerSchema>;
  
  export type DevServerDiscovery =
    | { readonly kind: 'loading' }
-@@ -78,13 +101,42 @@ export const probeLoopbackStatus = async (url: string): Promise<number | null> =
+@@ -63,13 +86,41 @@ export const probeLoopbackStatus = async (url: string): Promise<number | null> =
    }
  };
  
@@ -289,18 +246,26 @@ index 4c1e620d0..759a360d4 100644
 +export type DevServerCandidate = {
    readonly url: string;
    readonly port: number;
-+  /** The owning process's command name, or '' when discovery did not supply one. */
-+  readonly command?: string;
-   /** Present when a server announced this address itself. */
    readonly announced: boolean;
-   /** The folder the process runs in, when discovery could tell. */
++  /** The owning process's command name, or '' when discovery did not supply one. */
+   readonly command?: string;
    readonly directory?: string;
+   readonly page?: DevServerPage | null;
 +  readonly docker?: DevServerDockerInfo;
 +  readonly forward?: DevServerForwardInfo;
 +  readonly source?: 'docker' | 'forward' | 'system' | 'process';
 +  readonly project?: string;
 +  readonly commandLine?: string;
 +  readonly cwd?: string;
++};
++
++const pathLabel = (url: string): string => {
++  try {
++    const path = new URL(url).pathname;
++    return path === '/' ? '' : path;
++  } catch {
++    return '';
++  }
 +};
 +
 +/**
@@ -313,34 +278,18 @@ index 4c1e620d0..759a360d4 100644
 +  if (candidate.forward) return `${candidate.forward.host}:${candidate.forward.port}`;
 +  if (candidate.project) return candidate.project;
 +  return candidate.command || pathLabel(candidate.url);
-+};
-+
-+const pathLabel = (url: string): string => {
-+  try {
-+    const path = new URL(url).pathname;
-+    return path === '/' ? '' : path;
-+  } catch {
-+    return '';
-+  }
  };
  
  const portOf = (url: string): number | null => {
-@@ -125,7 +177,7 @@ export const mergeDevServerCandidates = ({
- 
-   if (!discovered) {
-     return [...announcedByPort.entries()]
--      .map(([port, url]) => ({ url, port, announced: true }))
-+      .map(([port, url]) => ({ url, port, command: '', announced: true }))
-       .sort((left, right) => left.port - right.port);
-   }
- 
-@@ -135,8 +187,15 @@ export const mergeDevServerCandidates = ({
+@@ -115,10 +166,16 @@ export const mergeDevServerCandidates = ({
        return {
-         url: announcedUrl ?? server.url,
+         url: announcedUrl ?? actionUrlByPort.get(server.port) ?? server.url,
          port: server.port,
-+        command: server.command,
-         announced: announcedUrl !== undefined,
+-        announced: announcedUrl !== undefined,
+         command: server.command,
++        announced: announcedUrl !== undefined,
          directory: server.directory,
+         page: server.page,
 +        docker: server.docker,
 +        forward: server.forward,
 +        source: server.source,
@@ -351,7 +300,7 @@ index 4c1e620d0..759a360d4 100644
      })
      .sort((left, right) => {
 diff --git c/packages/ui/src/lib/browser/hiddenDevServers.test.ts w/packages/ui/src/lib/browser/hiddenDevServers.test.ts
-index 146f00715..2b07d3f48 100644
+index 146f00715c..2b07d3f48f 100644
 --- c/packages/ui/src/lib/browser/hiddenDevServers.test.ts
 +++ w/packages/ui/src/lib/browser/hiddenDevServers.test.ts
 @@ -1,6 +1,11 @@
@@ -397,10 +346,10 @@ index 146f00715..2b07d3f48 100644
 +  });
  });
 diff --git c/packages/ui/src/lib/browser/hiddenDevServers.ts w/packages/ui/src/lib/browser/hiddenDevServers.ts
-index 661fb9bf0..32447bd6e 100644
+index 4b36f8bd97..b03a4415b3 100644
 --- c/packages/ui/src/lib/browser/hiddenDevServers.ts
 +++ w/packages/ui/src/lib/browser/hiddenDevServers.ts
-@@ -62,6 +62,18 @@ export const showHiddenDevServerPorts = (): void => {
+@@ -54,6 +54,18 @@ export const showHiddenDevServerPorts = (): void => {
    write(next);
  };
  
@@ -420,10 +369,10 @@ index 661fb9bf0..32447bd6e 100644
    listeners.add(listener);
    return () => { listeners.delete(listener); };
 diff --git c/packages/ui/src/lib/i18n/messages/ar.ts w/packages/ui/src/lib/i18n/messages/ar.ts
-index 420f82431..20c09629c 100644
+index d9136a259c..71587c500a 100644
 --- c/packages/ui/src/lib/i18n/messages/ar.ts
 +++ w/packages/ui/src/lib/i18n/messages/ar.ts
-@@ -3808,6 +3808,39 @@ export const dict = {
+@@ -3963,6 +3963,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'إخفاء المنفذ {port} من هذه القائمة',
    'contextPanel.browser.devServers.showHiddenSingle': 'إظهار {count} منفذ مخفي',
    'contextPanel.browser.devServers.showHiddenPlural': 'إظهار {count} منافذ مخفية',
@@ -464,10 +413,10 @@ index 420f82431..20c09629c 100644
    'sessions.sidebar.header.displayMode.showChats': 'إظهار قسم المحادثات',
    'sessions.scheduledTasks.editor.useDefaults.label': 'استخدام الإعدادات الافتراضية للجلسة',
 diff --git c/packages/ui/src/lib/i18n/messages/de.ts w/packages/ui/src/lib/i18n/messages/de.ts
-index 906d1b14a..97026aa19 100644
+index 3da0cd2b0f..7dc99a55da 100644
 --- c/packages/ui/src/lib/i18n/messages/de.ts
 +++ w/packages/ui/src/lib/i18n/messages/de.ts
-@@ -3879,6 +3879,39 @@ export const dict = {
+@@ -4081,6 +4081,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': 'Port {port} in dieser Liste ausblenden',
    'contextPanel.browser.devServers.showHiddenSingle': '{count} ausgeblendeten Port anzeigen',
    'contextPanel.browser.devServers.showHiddenPlural': '{count} ausgeblendete Ports anzeigen',
@@ -508,10 +457,10 @@ index 906d1b14a..97026aa19 100644
    'sessions.sidebar.header.displayMode.showChats': 'Chat-Bereich anzeigen',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Sitzungsstandards verwenden',
 diff --git c/packages/ui/src/lib/i18n/messages/en.ts w/packages/ui/src/lib/i18n/messages/en.ts
-index 5d8e451c4..b3372161e 100644
+index c98d35c999..64d4419a08 100644
 --- c/packages/ui/src/lib/i18n/messages/en.ts
 +++ w/packages/ui/src/lib/i18n/messages/en.ts
-@@ -3881,6 +3881,39 @@ export const dict = {
+@@ -4083,6 +4083,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': 'Hide port {port} from this list',
    'contextPanel.browser.devServers.showHiddenSingle': 'Show {count} hidden port',
    'contextPanel.browser.devServers.showHiddenPlural': 'Show {count} hidden ports',
@@ -552,10 +501,10 @@ index 5d8e451c4..b3372161e 100644
    'sessions.sidebar.header.displayMode.showChats': 'Show chats section',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Use session defaults',
 diff --git c/packages/ui/src/lib/i18n/messages/es.ts w/packages/ui/src/lib/i18n/messages/es.ts
-index 943b09442..6489a4d8a 100644
+index a49062e680..c6e3ff56af 100644
 --- c/packages/ui/src/lib/i18n/messages/es.ts
 +++ w/packages/ui/src/lib/i18n/messages/es.ts
-@@ -3882,6 +3882,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4084,6 +4084,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'Ocultar el puerto {port} de esta lista',
    'contextPanel.browser.devServers.showHiddenSingle': 'Mostrar {count} puerto oculto',
    'contextPanel.browser.devServers.showHiddenPlural': 'Mostrar {count} puertos ocultos',
@@ -596,10 +545,10 @@ index 943b09442..6489a4d8a 100644
    'sessions.sidebar.header.displayMode.showChats': 'Mostrar sección de chats',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Usar los valores predeterminados de sesión',
 diff --git c/packages/ui/src/lib/i18n/messages/fr.ts w/packages/ui/src/lib/i18n/messages/fr.ts
-index 6e4b45626..64abcc953 100644
+index 8b1e6239bb..804c271b6b 100644
 --- c/packages/ui/src/lib/i18n/messages/fr.ts
 +++ w/packages/ui/src/lib/i18n/messages/fr.ts
-@@ -3880,6 +3880,39 @@ export const dict = {
+@@ -4082,6 +4082,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': 'Masquer le port {port} de cette liste',
    'contextPanel.browser.devServers.showHiddenSingle': 'Afficher {count} port masqué',
    'contextPanel.browser.devServers.showHiddenPlural': 'Afficher {count} ports masqués',
@@ -640,10 +589,10 @@ index 6e4b45626..64abcc953 100644
    'sessions.sidebar.header.displayMode.showChats': 'Afficher la section des chats',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Utiliser les valeurs par défaut des sessions',
 diff --git c/packages/ui/src/lib/i18n/messages/he.ts w/packages/ui/src/lib/i18n/messages/he.ts
-index 214772774..9f17d8155 100644
+index 15e1f53f89..74912c5a4b 100644
 --- c/packages/ui/src/lib/i18n/messages/he.ts
 +++ w/packages/ui/src/lib/i18n/messages/he.ts
-@@ -3808,6 +3808,39 @@ export const dict = {
+@@ -3962,6 +3962,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': 'הסתר את פורט {port} מהרשימה',
    'contextPanel.browser.devServers.showHiddenSingle': 'הצג פורט מוסתר {count}',
    'contextPanel.browser.devServers.showHiddenPlural': 'הצג {count} פורטים מוסתרים',
@@ -684,10 +633,10 @@ index 214772774..9f17d8155 100644
    'sessions.sidebar.header.displayMode.showChats': 'הצג את מקטע הצ\'אטים',
    'sessions.scheduledTasks.editor.useDefaults.label': 'השתמש בברירות המחדל של ההפעלה',
 diff --git c/packages/ui/src/lib/i18n/messages/ja.ts w/packages/ui/src/lib/i18n/messages/ja.ts
-index 12817812c..46c224895 100644
+index 4022e0ad44..ecca5a89f7 100644
 --- c/packages/ui/src/lib/i18n/messages/ja.ts
 +++ w/packages/ui/src/lib/i18n/messages/ja.ts
-@@ -3881,6 +3881,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4083,6 +4083,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'ポート {port} をこの一覧から隠す',
    'contextPanel.browser.devServers.showHiddenSingle': '隠したポート {count} 件を表示',
    'contextPanel.browser.devServers.showHiddenPlural': '隠したポート {count} 件を表示',
@@ -728,10 +677,10 @@ index 12817812c..46c224895 100644
    'sessions.sidebar.header.displayMode.showChats': 'チャットセクションを表示',
    'sessions.scheduledTasks.editor.useDefaults.label': 'セッションの既定値を使う',
 diff --git c/packages/ui/src/lib/i18n/messages/ko.ts w/packages/ui/src/lib/i18n/messages/ko.ts
-index a52d8a249..1621b02d2 100644
+index 96a95824d6..dacd7cc4c8 100644
 --- c/packages/ui/src/lib/i18n/messages/ko.ts
 +++ w/packages/ui/src/lib/i18n/messages/ko.ts
-@@ -3881,6 +3881,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4083,6 +4083,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': '이 목록에서 포트 {port} 숨기기',
    'contextPanel.browser.devServers.showHiddenSingle': '숨긴 포트 {count}개 표시',
    'contextPanel.browser.devServers.showHiddenPlural': '숨긴 포트 {count}개 표시',
@@ -772,10 +721,10 @@ index a52d8a249..1621b02d2 100644
    'sessions.sidebar.header.displayMode.showChats': '채팅 섹션 표시',
    'sessions.scheduledTasks.editor.useDefaults.label': '세션 기본값 사용',
 diff --git c/packages/ui/src/lib/i18n/messages/nl.ts w/packages/ui/src/lib/i18n/messages/nl.ts
-index bb3791fb7..b47475625 100644
+index 1fc073268e..0a013c11de 100644
 --- c/packages/ui/src/lib/i18n/messages/nl.ts
 +++ w/packages/ui/src/lib/i18n/messages/nl.ts
-@@ -3881,6 +3881,39 @@ export const dict = {
+@@ -4083,6 +4083,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': 'Poort {port} in deze lijst verbergen',
    'contextPanel.browser.devServers.showHiddenSingle': '{count} verborgen poort tonen',
    'contextPanel.browser.devServers.showHiddenPlural': '{count} verborgen poorten tonen',
@@ -816,10 +765,10 @@ index bb3791fb7..b47475625 100644
    'sessions.sidebar.header.displayMode.showChats': 'Chatsectie tonen',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Standaardinstellingen voor sessies gebruiken',
 diff --git c/packages/ui/src/lib/i18n/messages/pl.ts w/packages/ui/src/lib/i18n/messages/pl.ts
-index 5dbd111c1..87a27140e 100644
+index 1c50d74cab..9ce8e09f24 100644
 --- c/packages/ui/src/lib/i18n/messages/pl.ts
 +++ w/packages/ui/src/lib/i18n/messages/pl.ts
-@@ -3886,6 +3886,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4088,6 +4088,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'Ukryj port {port} na tej liście',
    'contextPanel.browser.devServers.showHiddenSingle': 'Pokaż ukryte porty: {count}',
    'contextPanel.browser.devServers.showHiddenPlural': 'Pokaż ukryte porty: {count}',
@@ -860,10 +809,10 @@ index 5dbd111c1..87a27140e 100644
    'sessions.sidebar.header.displayMode.showChats': 'Pokaż sekcję czatów',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Używaj domyślnych ustawień sesji',
 diff --git c/packages/ui/src/lib/i18n/messages/pt-BR.ts w/packages/ui/src/lib/i18n/messages/pt-BR.ts
-index ae32b2ba4..6fd06fe06 100644
+index 99c0847aff..f40b1f6d6b 100644
 --- c/packages/ui/src/lib/i18n/messages/pt-BR.ts
 +++ w/packages/ui/src/lib/i18n/messages/pt-BR.ts
-@@ -3882,6 +3882,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4084,6 +4084,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'Ocultar a porta {port} desta lista',
    'contextPanel.browser.devServers.showHiddenSingle': 'Mostrar {count} porta oculta',
    'contextPanel.browser.devServers.showHiddenPlural': 'Mostrar {count} portas ocultas',
@@ -904,10 +853,10 @@ index ae32b2ba4..6fd06fe06 100644
    'sessions.sidebar.header.displayMode.showChats': 'Mostrar seção de chats',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Usar os padrões de sessão',
 diff --git c/packages/ui/src/lib/i18n/messages/tr.ts w/packages/ui/src/lib/i18n/messages/tr.ts
-index a820dc7d8..8e6129636 100644
+index 08000999f2..1efb7d4b43 100644
 --- c/packages/ui/src/lib/i18n/messages/tr.ts
 +++ w/packages/ui/src/lib/i18n/messages/tr.ts
-@@ -3879,6 +3879,39 @@ export const dict = {
+@@ -4081,6 +4081,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': '{port} bağlantı noktasını bu listede gizle',
    'contextPanel.browser.devServers.showHiddenSingle': '{count} gizli bağlantı noktasını göster',
    'contextPanel.browser.devServers.showHiddenPlural': '{count} gizli bağlantı noktasını göster',
@@ -948,10 +897,10 @@ index a820dc7d8..8e6129636 100644
    'sessions.sidebar.header.displayMode.showChats': 'Sohbetler bölümünü göster',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Oturum varsayılanlarını kullan',
 diff --git c/packages/ui/src/lib/i18n/messages/uk.ts w/packages/ui/src/lib/i18n/messages/uk.ts
-index f7848ce6d..4be2736c0 100644
+index f4befaa50b..2fa9f7a39b 100644
 --- c/packages/ui/src/lib/i18n/messages/uk.ts
 +++ w/packages/ui/src/lib/i18n/messages/uk.ts
-@@ -3882,6 +3882,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4084,6 +4084,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'Сховати порт {port} з цього списку',
    'contextPanel.browser.devServers.showHiddenSingle': 'Показати приховані порти: {count}',
    'contextPanel.browser.devServers.showHiddenPlural': 'Показати приховані порти: {count}',
@@ -992,10 +941,10 @@ index f7848ce6d..4be2736c0 100644
    'sessions.sidebar.header.displayMode.showChats': 'Показувати розділ чатів',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Використовувати типові налаштування сесії',
 diff --git c/packages/ui/src/lib/i18n/messages/zh-CN.ts w/packages/ui/src/lib/i18n/messages/zh-CN.ts
-index 8f088ee16..92a760e00 100644
+index f15a4b2730..3b551469f1 100644
 --- c/packages/ui/src/lib/i18n/messages/zh-CN.ts
 +++ w/packages/ui/src/lib/i18n/messages/zh-CN.ts
-@@ -3882,6 +3882,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4084,6 +4084,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': '从此列表中隐藏端口 {port}',
    'contextPanel.browser.devServers.showHiddenSingle': '显示 {count} 个已隐藏端口',
    'contextPanel.browser.devServers.showHiddenPlural': '显示 {count} 个已隐藏端口',
@@ -1036,10 +985,10 @@ index 8f088ee16..92a760e00 100644
    'sessions.sidebar.header.displayMode.showChats': '显示聊天分区',
    'sessions.scheduledTasks.editor.useDefaults.label': '使用会话默认设置',
 diff --git c/packages/ui/src/lib/i18n/messages/zh-TW.ts w/packages/ui/src/lib/i18n/messages/zh-TW.ts
-index e1486bb23..a4fd40a39 100644
+index 0199bcbfba..078f09de1a 100644
 --- c/packages/ui/src/lib/i18n/messages/zh-TW.ts
 +++ w/packages/ui/src/lib/i18n/messages/zh-TW.ts
-@@ -3881,6 +3881,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4083,6 +4083,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': '從此清單隱藏連接埠 {port}',
    'contextPanel.browser.devServers.showHiddenSingle': '顯示 {count} 個已隱藏連接埠',
    'contextPanel.browser.devServers.showHiddenPlural': '顯示 {count} 個已隱藏連接埠',
@@ -1079,19 +1028,49 @@ index e1486bb23..a4fd40a39 100644
    'sidebarFilesTree.menu.openInDefaultApp': '以預設應用程式開啟',
    'sessions.sidebar.header.displayMode.showChats': '顯示聊天區段',
    'sessions.scheduledTasks.editor.useDefaults.label': '使用工作階段預設值',
-diff --git c/packages/web/server/lib/dev-servers/routes.js w/packages/web/server/lib/dev-servers/routes.js
-index dd0a1e777..f67434801 100644
---- c/packages/web/server/lib/dev-servers/routes.js
-+++ w/packages/web/server/lib/dev-servers/routes.js
-@@ -19,6 +19,7 @@ import {
+diff --git c/packages/web/server/lib/dev-servers/routes.test.js w/packages/web/server/lib/dev-servers/routes.test.js
+index dd6f32a3d0..2a84f81a75 100644
+--- c/packages/web/server/lib/dev-servers/routes.test.js
++++ w/packages/web/server/lib/dev-servers/routes.test.js
+@@ -87,8 +87,23 @@ describe('dev-server discovery on Linux', () => {
+     expect(result).toEqual({
+       ok: true,
+       servers: [
+-        { port: 5173, pid: 10, command: 'node', directory: '/project', url: 'http://localhost:5173/' },
+-        { port: 8080, pid: null, command: '', url: 'http://localhost:8080/' },
++        {
++          port: 5173,
++          pid: 10,
++          command: 'node',
++          directory: '/project',
++          url: 'http://localhost:5173/',
++          source: 'process',
++          cwd: '/project',
++          project: 'project',
++        },
++        {
++          port: 8080,
++          pid: null,
++          command: '',
++          url: 'http://localhost:8080/',
++          source: 'process',
++        },
+       ],
+     });
+   });
+diff --git c/packages/web/server/lib/dev-servers/routes.ts w/packages/web/server/lib/dev-servers/routes.ts
+index 05fc80bf23..b3ca68f570 100644
+--- c/packages/web/server/lib/dev-servers/routes.ts
++++ w/packages/web/server/lib/dev-servers/routes.ts
+@@ -13,6 +13,7 @@ import {
    parseProcNetTcpListeners,
    selectDevServerCandidates,
  } from './parse.js';
 +import { enrichServers } from './enrich.js';
  
  const SCAN_TIMEOUT_MS = 2_500;
- /** Enumeration is cheap but not free; a short cache absorbs panel re-renders. */
-@@ -130,13 +131,16 @@ export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.
+ const CACHE_TTL_MS = 3_000;
+@@ -139,13 +140,16 @@ export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.
          return result;
        }
  
@@ -1107,5 +1086,5 @@ index dd0a1e777..f67434801 100644
 +        runCommand: (command, args, timeoutMs) => runCommand(spawn, command, args, timeoutMs),
 +      });
  
-       const value = { ok: true, servers };
+       const value: DevServerDiscoveryResult = { ok: true, servers };
        cache = { at: now, value };

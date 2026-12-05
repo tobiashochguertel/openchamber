@@ -1,25 +1,45 @@
 import os from 'node:os';
-/**
- * Best-effort context for discovered dev servers.
- *
- * Discovery reports the socket's owning process, which says little when the
- * owner is a forwarder: Docker publishes through colima's ssh mux, so every
- * container listener reads "ssh". Enrichment attaches the context that makes
- * a row identifiable — the container that published the port, or the -L
- * target an ssh process forwards to. Every lookup is optional; a missing
- * tool or a failed parse only means fewer fields, never a failed scan.
- */
 
 const DOCKER_TIMEOUT_MS = 2_000;
 const PS_TIMEOUT_MS = 1_000;
 
-/**
- * Host-side port of one `docker ps` Ports entry, e.g.
- * `127.0.0.1:34130->80/tcp`, `[::]:8080->80/tcp`, `34130->80/tcp`.
- * @param {string} entry
- * @returns {number|null}
- */
-export const parseDockerPortEntry = (entry) => {
+export interface DockerContainerInfo {
+  id: string;
+  name: string;
+  image: string;
+  labels: Record<string, string>;
+}
+
+interface DockerPsEntry extends DockerContainerInfo {
+  hostPorts: number[];
+}
+
+export interface SshForwardTarget {
+  host: string;
+  port: number;
+}
+
+export type DevServerSource = 'docker' | 'forward' | 'system' | 'process';
+
+export interface DevServerEnrichment {
+  source: DevServerSource;
+  commandLine?: string;
+  cwd?: string;
+  docker?: DockerContainerInfo;
+  forward?: SshForwardTarget;
+  project?: string;
+}
+
+interface EnrichableDevServer {
+  port: number;
+  pid: number | null;
+  command: string;
+  directory?: string;
+}
+
+type RunCommand = (command: string, args: string[], timeoutMs: number) => Promise<string | null>;
+
+export const parseDockerPortEntry = (entry: string): number | null => {
   const hostPart = entry.split('->')[0]?.trim();
   if (!hostPart) return null;
   const match = hostPart.match(/(\d+)(?:-\d+)?$/);
@@ -28,17 +48,12 @@ export const parseDockerPortEntry = (entry) => {
   return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
 };
 
-/**
- * One `docker ps --format` output line (tab-separated) into a container entry.
- * @param {string} line
- * @returns {{ id: string, name: string, image: string, labels: Record<string, string>, hostPorts: number[] }|null}
- */
-export const parseDockerPsLine = (line) => {
+export const parseDockerPsLine = (line: string): DockerPsEntry | null => {
   const fields = line.split('\t');
   if (fields.length < 4) return null;
-  const [id, name, image, portsField, labelsField = ''] = fields;
-  if (!name) return null;
-  const labels = {};
+  const [id, name, image, portsField = '', labelsField = ''] = fields;
+  if (!id || !name || !image) return null;
+  const labels: Record<string, string> = {};
   for (const pair of labelsField.split(',')) {
     const index = pair.indexOf('=');
     if (index > 0) labels[pair.slice(0, index)] = pair.slice(index + 1);
@@ -46,17 +61,12 @@ export const parseDockerPsLine = (line) => {
   const hostPorts = portsField
     .split(',')
     .map((entry) => parseDockerPortEntry(entry))
-    .filter((port) => port !== null);
+    .filter((port): port is number => port !== null);
   return { id, name, image, labels, hostPorts };
 };
 
-/**
- * `docker ps` output into a port → container map.
- * @param {string} text
- * @returns {Map<number, { id: string, name: string, image: string, labels: Record<string, string> }>}
- */
-export const parseDockerPorts = (text) => {
-  const ports = new Map();
+export const parseDockerPorts = (text: string): Map<number, DockerContainerInfo> => {
+  const ports = new Map<number, DockerContainerInfo>();
   for (const line of text.split('\n')) {
     const container = parseDockerPsLine(line.trim());
     if (!container) continue;
@@ -66,22 +76,15 @@ export const parseDockerPorts = (text) => {
   return ports;
 };
 
-/**
- * Local forward specs of an ssh command line, e.g.
- * `ssh -L 8080:app.internal:80 -L 127.0.0.1:2222:vm:22 ...`
- * maps the local listen port onto `{ host, port }`.
- * @param {string} args
- * @returns {Map<number, { host: string, port: number }>}
- */
-export const parseSshForwards = (args) => {
-  const forwards = new Map();
+export const parseSshForwards = (args: string): Map<number, SshForwardTarget> => {
+  const forwards = new Map<number, SshForwardTarget>();
   const tokens = args.split(/\s+/);
   for (let i = 0; i < tokens.length; i += 1) {
-    let spec = null;
-    if (tokens[i] === '-L') spec = tokens[i + 1];
-    else if (tokens[i].startsWith('-L') && tokens[i].length > 2) spec = tokens[i].slice(2);
+    const token = tokens[i];
+    let spec: string | null = null;
+    if (token === '-L') spec = tokens[i + 1] ?? null;
+    else if (token?.startsWith('-L') && token.length > 2) spec = token.slice(2);
     if (!spec) continue;
-    // [bind:]localPort:host:remotePort — an IPv6 bind arrives bracketed
     let rest = spec;
     if (rest.startsWith('[')) {
       const close = rest.indexOf(']');
@@ -90,7 +93,6 @@ export const parseSshForwards = (args) => {
     }
     const parts = rest.split(':').filter((part) => part !== '');
     if (parts.length < 3 || parts.length > 4) continue;
-    // Three parts: port:host:rport. Four: bind:port:host:rport.
     const offset = parts.length - 3;
     const localPort = Number(parts[offset]);
     const remoteHost = parts[offset + 1];
@@ -106,12 +108,7 @@ export const parseSshForwards = (args) => {
   return forwards;
 };
 
-/**
- * Published host port → container info, or an empty map when docker is absent
- * or the daemon does not answer.
- * @param {(command: string, args: string[], timeoutMs: number) => Promise<string|null>} runCommand
- */
-export const collectDockerPorts = async (runCommand) => {
+export const collectDockerPorts = async (runCommand: RunCommand): Promise<Map<number, DockerContainerInfo>> => {
   const output = await runCommand(
     'docker',
     ['ps', '--format', '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Labels}}'],
@@ -120,38 +117,26 @@ export const collectDockerPorts = async (runCommand) => {
   return output === null ? new Map() : parseDockerPorts(output);
 };
 
-/**
- * pid → full argv for a set of pids, one `ps` call.
- * @param {(command: string, args: string[], timeoutMs: number) => Promise<string|null>} runCommand
- * @param {number[]} pids
- * @returns {Promise<Map<number, string>>}
- */
-export const collectProcessArgs = async (runCommand, pids) => {
-  const args = new Map();
+export const collectProcessArgs = async (runCommand: RunCommand, pids: number[]): Promise<Map<number, string>> => {
+  const args = new Map<number, string>();
   if (pids.length === 0) return args;
   const output = await runCommand('ps', ['-p', pids.join(','), '-o', 'pid=,args='], PS_TIMEOUT_MS);
   if (output === null) return args;
   for (const line of output.split('\n')) {
     const match = line.trim().match(/^(\d+)\s+(.*)$/);
-    if (match) args.set(Number(match[1]), match[2]);
+    if (match && match[1] && match[2]) args.set(Number(match[1]), match[2]);
   }
   return args;
 };
 
-/**
- * pid → working directory, one `lsof` call across all pids.
- * @param {(command: string, args: string[], timeoutMs: number) => Promise<string|null>} runCommand
- * @param {number[]} pids
- * @returns {Promise<Map<number, string>>}
- */
-export const collectProcessCwds = async (runCommand, pids) => {
-  const cwds = new Map();
+export const collectProcessCwds = async (runCommand: RunCommand, pids: number[]): Promise<Map<number, string>> => {
+  const cwds = new Map<number, string>();
   if (pids.length === 0) return cwds;
   const output = await runCommand(
     'lsof', ['-a', '-d', 'cwd', '-p', pids.join(','), '-F', 'pn'], PS_TIMEOUT_MS,
   );
   if (output === null) return cwds;
-  let pid = null;
+  let pid: number | null = null;
   for (const line of output.split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
     else if (line.startsWith('n') && pid !== null) cwds.set(pid, line.slice(1));
@@ -159,12 +144,8 @@ export const collectProcessCwds = async (runCommand, pids) => {
   return cwds;
 };
 
-/**
- * Local forward port → target for every ssh-like listener owner.
- * @param {Map<number, string>} processArgs
- */
-export const collectSshForwards = (processArgs) => {
-  const forwards = new Map();
+export const collectSshForwards = (processArgs: Map<number, string>): Map<number, SshForwardTarget> => {
+  const forwards = new Map<number, SshForwardTarget>();
   for (const args of processArgs.values()) {
     for (const [localPort, target] of parseSshForwards(args)) {
       forwards.set(localPort, target);
@@ -173,36 +154,34 @@ export const collectSshForwards = (processArgs) => {
   return forwards;
 };
 
-// Binaries that live under the OS trees — listening here is macOS plumbing,
-// not anything the user started.
 const SYSTEM_PATH_PATTERN = /^\/(System\/(Library|CoreServices)|usr\/(lib|sbin|libexec))\//;
 
-const sourceOf = ({ docker, forward, argv }) => {
+const sourceOf = ({ docker, forward, argv }: {
+  docker: DockerContainerInfo | null;
+  forward: SshForwardTarget | null;
+  argv: string | null;
+}): DevServerSource => {
   if (docker) return 'docker';
   if (forward) return 'forward';
   if (argv && SYSTEM_PATH_PATTERN.test(argv)) return 'system';
   return 'process';
 };
 
-// A project's name: the compose project for containers, the working directory
-// basename for processes. A bare root or the home dir carries no signal.
-const projectOf = ({ docker, cwd }) => {
+const projectOf = ({ docker, cwd }: {
+  docker: DockerContainerInfo | null;
+  cwd: string | null;
+}): string | null => {
   if (docker) return docker.labels['com.docker.compose.project'] ?? null;
   if (!cwd || cwd === '/' || cwd === os.homedir()) return null;
   const base = cwd.replace(/\/+$/, '').split('/').pop();
   return base || null;
 };
 
-/**
- * Attach `docker` / `forward` / `source` / `project` / `commandLine` / `cwd`
- * context to discovered servers.
- * @param {Array<{ port: number, pid: number|null, command: string }>} servers
- * @param {{ runCommand: (command: string, args: string[], timeoutMs: number) => Promise<string|null> }} tools
- */
-export const enrichServers = async (servers, { runCommand }) => {
+export const enrichServers = async <T extends EnrichableDevServer>(
+  servers: T[],
+  { runCommand }: { runCommand: RunCommand },
+): Promise<Array<T & DevServerEnrichment>> => {
   const pids = [...new Set(servers.map((server) => server.pid).filter((pid) => pid !== null))];
-  // Discovery already attaches `directory` from its own cwd lookup; only the
-  // servers it could not resolve need a second lsof here.
   const cwdPids = [...new Set(
     servers.filter((server) => server.directory === undefined)
       .map((server) => server.pid).filter((pid) => pid !== null),
@@ -214,16 +193,16 @@ export const enrichServers = async (servers, { runCommand }) => {
   ]);
   const forwards = collectSshForwards(processArgs);
   return servers.map((server) => {
-    const docker = dockerPorts.get(server.port);
+    const docker = dockerPorts.get(server.port) ?? null;
     const forward = docker ? null : forwards.get(server.port) ?? null;
     const argv = server.pid === null ? null : processArgs.get(server.pid) ?? null;
     const cwd = server.directory ?? (server.pid === null ? null : processCwds.get(server.pid) ?? null);
-    const enriched = {
+    const enriched: T & DevServerEnrichment = {
       ...server,
       source: sourceOf({ docker, forward, argv }),
-      commandLine: argv ?? undefined,
-      cwd: cwd ?? undefined,
     };
+    if (argv) enriched.commandLine = argv;
+    if (cwd) enriched.cwd = cwd;
     if (docker) enriched.docker = docker;
     if (forward) enriched.forward = forward;
     const project = projectOf({ docker, cwd });
