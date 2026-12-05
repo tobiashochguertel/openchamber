@@ -87,8 +87,23 @@ describe('dev-server discovery on Linux', () => {
     expect(result).toEqual({
       ok: true,
       servers: [
-        { port: 5173, pid: 10, command: 'node', directory: '/project', url: 'http://localhost:5173/' },
-        { port: 8080, pid: null, command: '', url: 'http://localhost:8080/' },
+        {
+          port: 5173,
+          pid: 10,
+          command: 'node',
+          directory: '/project',
+          url: 'http://localhost:5173/',
+          source: 'process',
+          cwd: '/project',
+          project: 'project',
+        },
+        {
+          port: 8080,
+          pid: null,
+          command: '',
+          url: 'http://localhost:8080/',
+          source: 'process',
+        },
       ],
     });
   });

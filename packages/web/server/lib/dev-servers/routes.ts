@@ -13,6 +13,7 @@ import {
   parseProcNetTcpListeners,
   selectDevServerCandidates,
 } from './parse.js';
+import { enrichServers } from './enrich.js';
 
 const SCAN_TIMEOUT_MS = 2_500;
 const CACHE_TTL_MS = 3_000;
@@ -139,13 +140,16 @@ export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.
         return result;
       }
 
-      const servers = selectDevServerCandidates(result.listeners, {
+      const rawServers = selectDevServerCandidates(result.listeners, {
         ownPorts,
         ownPids: [process.pid],
       }).map((entry) => ({
         ...entry,
         url: `http://localhost:${entry.port}/`,
       }));
+      const servers = await enrichServers(rawServers, {
+        runCommand: (command, args, timeoutMs) => runCommand(spawn, command, args, timeoutMs),
+      });
 
       const value: DevServerDiscoveryResult = { ok: true, servers };
       cache = { at: now, value };
