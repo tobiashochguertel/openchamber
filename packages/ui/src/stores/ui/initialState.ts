@@ -154,6 +154,7 @@ export const createInitialUIState = (): Pick<UIStore,
   | 'diffFileTreeWidth'
   | 'walkthroughTocWidth'
   | 'gitChangesViewMode'
+  | 'gitShowAllRepositories'
   | 'lastGitPanelScope'
   | 'toolJsonViewMode'
   | 'isTimelineDialogOpen'
@@ -167,6 +168,8 @@ export const createInitialUIState = (): Pick<UIStore,
   | 'mobileKeepScreenAwake'
   | 'questionsInChat'
   | 'notifyOnCompletion'
+  | 'notifyOnWorkDone'
+  | 'notifyOnWaitingOnYou'
   | 'notifyOnPullRequests'
   | 'notifyOnError'
   | 'notifyOnQuestion'
@@ -223,6 +226,8 @@ export const createInitialUIState = (): Pick<UIStore,
   | 'showToolFileIcons'
   | 'showTurnChangedFiles'
   | 'keepEarlierReplies'
+  | 'keepStepNotes'
+  | 'expandAllSteps'
   | 'timeFormatPreference'
   | 'weekStartPreference'
   | 'desktopWindowControlsPosition'
@@ -387,6 +392,7 @@ export const createInitialUIState = (): Pick<UIStore,
   diffFileTreeWidth: 240,
   walkthroughTocWidth: 224,
   gitChangesViewMode: 'flat',
+  gitShowAllRepositories: true,
   lastGitPanelScope: 'working',
   toolJsonViewMode: 'summary',
   isTimelineDialogOpen: false,
@@ -400,6 +406,8 @@ export const createInitialUIState = (): Pick<UIStore,
   mobileKeepScreenAwake: 'off',
   questionsInChat: false,
   notifyOnCompletion: true,
+  notifyOnWorkDone: false,
+  notifyOnWaitingOnYou: false,
   notifyOnPullRequests: true,
   notifyOnError: true,
   notifyOnQuestion: true,
@@ -408,6 +416,8 @@ export const createInitialUIState = (): Pick<UIStore,
     error: { ...EMPTY_NOTIFICATION_TEMPLATES.error },
     question: { ...EMPTY_NOTIFICATION_TEMPLATES.question },
     subtask: { ...EMPTY_NOTIFICATION_TEMPLATES.subtask },
+    workDone: { ...EMPTY_NOTIFICATION_TEMPLATES.workDone },
+    waitingOnYou: { ...EMPTY_NOTIFICATION_TEMPLATES.waitingOnYou },
   },
   summarizeLastMessage: false,
   summaryThreshold: 200,
@@ -461,6 +471,8 @@ export const createInitialUIState = (): Pick<UIStore,
   showToolFileIcons: true,
   showTurnChangedFiles: false,
   keepEarlierReplies: true,
+  keepStepNotes: false,
+  expandAllSteps: false,
   timeFormatPreference: 'auto',
   weekStartPreference: 'auto',
   desktopWindowControlsPosition: 'right',
