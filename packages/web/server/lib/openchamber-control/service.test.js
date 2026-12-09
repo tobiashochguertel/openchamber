@@ -632,12 +632,13 @@ describe('OpenChamber control service', () => {
     await service.execute('session.create', { title: 'Side task', prompt: 'Go' }, '/repo', { contextSessionId: 'ses_caller' });
     expect(sessionService.create).toHaveBeenCalledWith({ directory: '/repo', title: 'Side task', prompt: 'Go', promptedBySessionId: 'ses_caller' });
 
+    sessionService.send.mockResolvedValue({ sessionId: 'ses_other', directory: '/repo', promptDispatched: true });
     await service.execute('session.send', { sessionId: 'ses_other', directory: '/repo', prompt: 'Go' }, '/repo', { contextSessionId: 'ses_caller' });
-    expect(sessionService.send).toHaveBeenLastCalledWith('ses_other', { directory: '/repo', prompt: 'Go', promptedBySessionId: 'ses_caller' });
+    expect(sessionService.send).toHaveBeenLastCalledWith('ses_other', { directory: '/repo', prompt: 'Go', promptedBySessionId: 'ses_caller' }, 'ses_caller');
 
     // A session prompting itself has nothing to link back to.
     await service.execute('session.send', { sessionId: 'ses_caller', directory: '/repo', prompt: 'Go' }, '/repo', { contextSessionId: 'ses_caller' });
-    expect(sessionService.send).toHaveBeenLastCalledWith('ses_caller', { directory: '/repo', prompt: 'Go' });
+    expect(sessionService.send).toHaveBeenLastCalledWith('ses_caller', { directory: '/repo', prompt: 'Go' }, 'ses_caller');
   });
 
   it('names the calling session\'s task, and says so when the server cannot', async () => {
@@ -980,6 +981,15 @@ describe('OpenChamber control service', () => {
       client.session.get.mockRejectedValue(tagged('InvalidRequestError', 'Expected a string starting with "ses"'));
       await expect(service.execute('session.status', { sessionId: 'abc', directory: '/repo' }))
         .rejects.toMatchObject({ statusCode: 404, message: 'Session not found: abc' });
+    });
+
+    it('confirms deletion to a hub even when the deleted session no longer supplies a directory', async () => {
+      const { service, client } = createService();
+      client.session.get.mockRejectedValue(tagged('SessionNotFoundError', 'gone'));
+      client.session.list.mockResolvedValue({ data: [] });
+      await expect(service.execute('session.status', { sessionId: 'ses_deleted' }, undefined, {
+        hubCaller: { hub: 'hub-id', hubLabel: 'Laptop' },
+      })).rejects.toMatchObject({ statusCode: 404, code: 'session_not_found' });
     });
 
     it.each(reads)('%s %j keeps a failed lookup apart from not found', async (action, extra) => {
@@ -2174,13 +2184,14 @@ describe('returning a dispatched session result', () => {
     expect(client.session.active).not.toHaveBeenCalled();
   });
 
-  it('hands the end-of-run baseline to the delivery and keeps it from the agent', async () => {
-    const { service, dispatchResults, sessionService } = createReturningService();
-    sessionService.send.mockResolvedValue({ sessionId: 'ses_child', directory: '/repo', promptDispatched: true, baselineIdleRecordId: 'msg_idle_old' });
+  it('hands the end-of-run baseline and the original Auto choice to a later result delivery', async () => {
+    const { service, dispatchResults, sessionService, client } = createReturningService();
+    client.session.get.mockResolvedValue({ id: 'ses_child', metadata: { openchamber: { chosenByAuto: true } } });
+    sessionService.send.mockResolvedValue({ action: 'send', sessionId: 'ses_child', directory: '/repo', promptDispatched: true, baselineIdleRecordId: 'msg_idle_old' });
     const result = await service.execute('session.send', { sessionId: 'ses_child', prompt: 'Again', returnResult: true }, '/repo', { contextSessionId: 'ses_parent' });
 
     expect(dispatchResults.register).toHaveBeenCalledWith({
-      parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 1_000, afterIdleId: 'msg_idle_old',
+      parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 1_000, afterIdleId: 'msg_idle_old', chosenByAuto: true,
     });
     expect(result).not.toHaveProperty('baselineIdleRecordId');
   });
@@ -2422,6 +2433,8 @@ describe('pr.unwatch', () => {
         await expect(run('wait.start', { source: 'pr', args: { url: URL_9 } })).resolves.toMatchObject({ watching: { url: URL_9, number: 9 } });
         await run('wait.start', { source: 'pr', args: JSON.stringify({ url: URL_7 }) });
         await run('wait.start', { source: ' pr ', url: URL_8 });
+        await expect(run('wait.start', { source: 'pr', args: JSON.stringify({ url: URL_9, ulr: URL_8 }) }))
+          .rejects.toMatchObject({ statusCode: 400, message: 'Unknown argument "ulr"; a pull request wait takes url' });
         expect(watched()).toEqual([7, 8, 9]);
         expect(extensionWaits.startWait).not.toHaveBeenCalled();
         await expect(run('wait.start', { source: 'pr', args: {} })).rejects.toMatchObject({ statusCode: 400 });
@@ -2542,7 +2555,9 @@ describe('render.page with share', () => {
       const { service, sharePages, dataDir } = await createShareService();
       const result = await service.execute('render.page', { html: page, title: 'Schema', share: { recipients: ['Yulia', 'Denis'] } }, '/repo', call);
 
-      expect(result).toMatchObject({ title: 'Schema', shared: { recipients: ['Yulia', 'Denis'] } });
+      expect(result).toMatchObject({ title: 'Schema', shared: { recipients: [
+        { label: 'Yulia', status: 'preparing' }, { label: 'Denis', status: 'preparing' },
+      ] } });
       expect(Date.parse(result.shared.expiresAt)).toBeGreaterThan(Date.now());
       expect(result.note).toContain('https images');
       const group = await sharePages.getGroup('ses_1', 'call_1');
@@ -2580,7 +2595,7 @@ describe('render.page with share', () => {
 
       process.env.OPENCHAMBER_RELAY_URL = 'wss://relay.acme.test/ws';
       const result = await service.execute('render.page', { html: page, title: 'T', share: { recipients: ['Yulia'] } }, '/repo', call);
-      expect(result.shared.recipients).toEqual(['Yulia']);
+      expect(result.shared.recipients).toEqual([{ label: 'Yulia', status: 'preparing' }]);
     } finally {
       restoreEnv();
     }

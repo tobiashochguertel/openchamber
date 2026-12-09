@@ -89,9 +89,13 @@ constructor retains its existing `Object.assign` behavior.
   `minutes`, `question`, `at`; the stored `afterIdleId` is left out), so a lead reads its children's states in one
   call; a call without a calling session is a `400`. The same module hands
   `report.send` to `session-report.js`: the `openchamber_report` tool of a
-  session another agent runs. It checks the input (`state` with `summary` of
-  at most 600 characters; `waiting` needs `waitingFor` and whole `minutes`
-  from 1 to 1440; `needs-decision` needs `question`), answers a mismatch with
+  session another agent runs. It checks the input (`state` with non-empty
+  `summary`; `waiting` needs `waitingFor` and whole `minutes`
+  from 1 to 1440; `needs-decision` needs `question`; text fields have no
+  character cap because models cannot count characters reliably and burn retries
+  on a hard limit, while silent truncation risks dropping a question or result;
+  brevity is guided in the tool description and the child note), answers a
+  mismatch with
   a 400 that says what to fix, and refuses with a 403 a session that is not
   an operator child, also when the link went between the read and the write,
   and a session with an OpenCode `parentID`: a subagent of a child copies the
@@ -530,7 +534,7 @@ constructor retains its existing `Object.assign` behavior.
   for that model, then the profile's `lastUsedEfforts` entry, then Default. A
   send that names no model keeps the session's own selection, and a remembered
   level the model no longer lists is ignored.
-- `session.create` with `worktree` and `existingBranch` checks out that branch in existing mode (`{ mode: 'existing', name, existingBranch, setUpstream }`) and refuses `branch` or `startRef` alongside it (`400`), matching `session.moveToWorktree`. A blank or non-string `existingBranch`, or one without `worktree`, is a `400` naming the field, and `session.send` or `session.fork` refuses it (`400`); `session.moveToWorktree` keeps its own handling. Resolving `existingBranch` on create never fetches: the session service checks the exact local branch ref, then the exact remote-tracking ref, and a branch that is neither is a `409` telling the caller to fetch it through a Git network operation and retry, before any worktree or session exists. A new-branch create with a remote `startRef` still fetches that ref as before.
+- `session.create` with `worktree` and `existingBranch` checks out that branch in existing mode (`{ mode: 'existing', name, existingBranch, setUpstream }`) and refuses `branch` or `startRef` alongside it (`400`), matching `session.moveToWorktree`. A blank or non-string `existingBranch`, or one without `worktree`, is a `400` naming the field, and `session.send` or `session.fork` refuses it (`400`); `session.moveToWorktree` keeps its own handling. Resolving `existingBranch` on create never fetches: the session service checks the exact local branch ref, then the exact remote-tracking ref, and a branch that is neither is a `409` telling the caller to fetch it through a Git network operation and retry, before any worktree or session exists. A new-branch create normally fetches a remote `startRef`. Satellite starts use the locally available commit and refresh the satellite's refs independently.
 - `session.create` with `pullRequest` passes the number, and `worktree` and
   `branch` as folder and local-branch names, to the session service, which
   creates the worktree through the injected `createChangeRequestWorktree`
@@ -709,7 +713,11 @@ constructor retains its existing `Object.assign` behavior.
 - `session.send` to an archived top-level session restores it, with its
   archived subsessions, once OpenCode accepts the prompt, as a send from the
   composer does: the user follows that session and would otherwise find it
-  only in the archive. A failed restore is logged and leaves the send standing.
+  only in the archive. A send from the owner to its archived `ownWork` child
+  restores just that child and registers result delivery again, unless
+  `returnResult: false` or `wait: true` was supplied. The dispatch's pre-send
+  idle record is the baseline for a new registration. A failed restore is
+  logged and leaves the send standing.
 - `session.create`, `session.send` and `session.fork` called from a session
   pass that session as `promptedBySessionId` (except a send to the caller
   itself). The session service records it on the prompt's message as
@@ -1171,6 +1179,12 @@ sessions and In work. The link is OpenChamber metadata, as for workflow
 agents, and never OpenCode's `parentID`: OpenCode wakes a `parentID` parent
 with a subagent report (`<background-result kind="subagent">`) after every round, while an operator decides when
 it reads its workers (`returnResult`, `session.messages`).
+
+### Why a machine's session is created through the control route and owned by the hub's record
+
+On another machine the hub uses that machine's own `session.create` for worktree setup and model selection. The machine accepts `remoteOwner` and `requireSlot` only from an authenticated hub and takes the hub identity from its client record. `remote-children.ts` gives the session an owner and operator rules only for `ownWork`. Result registration precedes the initial prompt. A failed dispatch releases the slot, unregisters delivery, removes the pending ownership note, and restores ordinary permissions. For an owned child that started silently, `session.send` can register delivery from the pre-prompt idle record. That request must name the existing owner and come from its hub.
+
+The hub side of the same actions (`target`, `machines.list`, session actions by id of a machine's session, Auto) is `../nodes/machine-work.ts`, injected as `machineWork`; `models.search` lives in `model-search.ts` so `service.ts` stays within its size.
 
 ### Why Chats uses an explicit destination id
 

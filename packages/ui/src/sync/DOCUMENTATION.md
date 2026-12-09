@@ -36,7 +36,7 @@ Bootstrap disposal, stream reconnect and the watchdog share recovery state for t
 
 ### Why transcript order follows server sequence
 
-OpenCode pages are ordered by insertion sequence, while message timestamps can contain clock skew and sortable ID prefixes can roll over. The loader reverses descending pages into transcript order, merges overlapping windows by identity, and decides which held records survive a replacing window from the read itself, never from their clocks. Live messages append in event order; a delivery moves a pending record to its admission position, and same-millisecond synthetic context is inserted before an already optimistic prompt.
+OpenCode pages are ordered by insertion sequence, while message timestamps can contain clock skew and sortable ID prefixes can roll over. The loader reverses descending pages into transcript order, merges overlapping windows by identity, and decides which held records survive a replacing window from the read itself, never from their clocks. Live messages append in event order, above any record still waiting in the inbox: OpenCode admits a waiting record after everything already in the transcript, so appended below it a reply's next step sat under a prompt it did not answer and jumped over it at delivery, which moved the chat by a row. A history page with no record in common with the transcript goes above the waiting records for the same reason, and a delivery is placed again even when its creation time did not change, so a record admitted ahead of an older waiting one does not stay below it. A delivery moves a pending record to its admission position, and same-millisecond synthetic context is inserted before an already optimistic prompt.
 
 ### Why inbox replay follows the held record's state
 
@@ -84,7 +84,7 @@ Ordinary sessions archive together per directory with one request and one reconc
 
 Metadata updates send a recursive merge patch, including explicit nulls for deleted keys, so another feature's nested siblings survive. Link changes send the operation to the server's write queue, where a fresh read determines the list; a display-only record read happens before the write so its failure cannot report a link that already landed.
 
-Pin edits and fork pin repair are the only conditional metadata writes: they send the record the edit was computed from and retry against the current record after a conflict, because a pin list is replaced whole. Every other edit stays on the plain merge route, whose server side effects (such as starting a goal) the conditional route does not run. When an older server lacks the conditional route, a pin edit falls back to the plain merge; fork repair does not, because its replacement list could erase a concurrent pin. Pin edits carry the runtime they started on and stop, without retry or fallback, once the user switches servers. A UI fork is selected only after inheritance, including pin repair, has finished.
+Pin edits, fork pin repair and goal edits are the only conditional metadata writes: they send the record the edit was computed from and retry against the current record after a conflict. A pin list is replaced whole, and a goal edit applies only to the goal the dialog showed, so a goal that completed or was replaced meanwhile refuses the edit at the write. A goal edit takes the conditional route only when the server confirmed the goal on the objective write, because the same server version makes that route tell the goal loop about the goal it wrote, as the plain merge route does. After an unconfirmed write (an older server, a failed objective write, VS Code without the objective route) the edit decides on its read and takes the plain merge. Every other edit stays on the plain merge route. When an older server lacks the conditional route, a pin edit falls back to the plain merge; fork repair does not, because its replacement list could erase a concurrent pin. Pin edits carry the runtime they started on and stop, without retry or fallback, once the user switches servers. A UI fork is selected only after inheritance, including pin repair, has finished.
 
 ### Why workbook decompression uses a Bun-specific path and not Blob workers everywhere
 
@@ -104,7 +104,7 @@ The session record is written by three paths: live `session.patched` events, the
 
 The read follows what is on screen. Context sources in Work Status (the desktop panel or overlay, and the mobile Status pane) register demand for their session (`useSessionRecordDemand`) while the panel is visible and the section is enabled in the layout. The main chat column (`useSessionRecordRefresh` in `ChatContainer`) reads its session's record once per visit: a visit starts when the column is active, shows that session and the session has demand, and ends when any of those stops, so A → draft → A or hiding and showing the section starts a new one. Pinned columns and mini chat have no Work Status and never read. A visit that starts without a renderable snapshot is a cold open: the `syncSession` it triggers already fetches the record, so the visit records itself and does not read, even once the snapshot becomes renderable.
 
-A visit costs one `getSession` (retried up to three attempts on a transient failure, as every sync read is), plus one unscoped `getSessionUnscoped` lookup in `session-read-directory.ts` when the global session index does not know the session's directory yet. It never reads the history. A read already in flight for the same session joins it, and a running `syncSession` for it skips the read. A failed read changes nothing.
+A visit costs one `getSession` (retried up to three attempts on a transient failure, as every sync read is), plus one unscoped `getSessionUnscoped` lookup in `session-read-directory.ts` for a hub session whose directory the global index does not know yet. A machine selection stays on that machine. The visit never reads the history. A read already in flight for the same session joins it, and a running `syncSession` for it skips the read. A failed read changes nothing.
 
 The server's copy wins over both a partial event history and a persisted snapshot, but not over a write that landed while the read was in flight. The read keeps the row it saw when it started and reconciles field by field: a top-level field the shown row still holds unchanged takes the server's value, and a field something else changed meanwhile keeps that write. That covers live `session.patched` events (a usage patch keeps its cost and tokens while the fetched metadata still lands) and local writes that do not bump `sessionEventRevision`, such as an action mirroring its response through `updateLiveSession`. A session with no row in the store (one still being created from a draft) is not read; the chat column also skips the visit while the draft send is pending, since the create response brings the record. A fetched record that is archived is not written: leaving the active list belongs to the archive event in `event-reducer.ts`, which runs the cache cleanup only on the unarchived → archived transition. This repairs the next showing of a session; a session that stays on screen through a missed event is not re-read, and no off-screen resync exists.
 
@@ -294,7 +294,7 @@ OpenCode reads every `file://` attachment whole, detects its type from the bytes
 
 So on the desktop a file past `MAX_INLINE_ATTACHMENT_BYTES`, or one `attachment-files.ts` cannot prepare, attaches as a short `text/plain` note that gives its path and size, with `agentPath` set to that path and no size limit. The agent reads what it needs with its own tools. The note is a plain data URL attachment, so the chip, queue, drafts, restore and resend need no case of their own. Outside the desktop OpenCode may not share the disk, so these files are refused or fail intake as before.
 
-A HEIC the bundled decoder cannot read (`HeicConversionError`, Apple's HDR gain-map photos) goes as the same note in every runtime, and the agent converts the file it names with its own tools. On the desktop the note names the file's own path. Everywhere else the store holds the original bytes in the draft (`saveOnSend`) and writes nothing; Send or Queue writes them into OpenCode's temp folder, so the file lands on the machine OpenCode runs on, and the note names that copy. A file shared from another app (`addAttachedFile`'s `shared` option) is held the same way. The `shared` option lets a shared file land in the draft it names even when the user switched drafts while it was read, which an ordinary read treats as stale. Nothing reaches OpenCode's machine before Send. `addAttachedFile`'s `saveOnSend` option holds a file in the draft: `reference` keeps the original bytes (`saveOnSend`: an unreadable HEIC, an Office document attached as is, an image saved as a file for a model that cannot read images), and `copy` prepares the file as usual and marks it `saveCopyOnSend` (an image saved as a file for a model that reads images). A held file over the 20 MB send limit is refused by name before it is read; a `copy` image too large to attach inline is held as a `reference`. A `reference` keeps its bytes even on the desktop with a native path, because a desktop app can run against an OpenCode on another machine. `saveAttachmentsHeldForSend` writes the held files the outgoing message cites (the caller passes their ids, so a file whose citation the user deleted is neither written nor able to block the send) where OpenCode runs when Send, Queue or a parallel launch starts, bound to the runtime instance captured when it starts; a second call for the same draft while one is running gets the same result instead of writing again, and the writer (`lib/opencode/temp-files.ts`) replaces the characters a Windows filesystem cannot hold in a name (`<>:"|?*`), and swaps each `reference` for its path reference and each `copy` for the file plus a path note to the saved copy under the same name, so the file's one citation sends both. A write that fails keeps the file held and names it, and the send stops. The reference keeps the held original as its `original`, marked `saveOnSend`, so a queued message's Edit puts the document back held for Send instead of the reference to a copy already written. A `copy` needs no `original`: the queued file is the original, and Edit gets it back with the note to its copy, so a resend writes nothing again. The enqueue request carries originals only while it stays under 40 MiB, below the server's 50 MB JSON parser limit; an original past that is left out and Edit gets the path note, so two large documents still queue instead of failing with 413 after they were written. An image inside a document that cannot be converted keeps the older behavior and refuses the whole document, because the dropped file in that case is the document, not the HEIC.
+A HEIC the bundled decoder cannot read (`HeicConversionError`, Apple's HDR gain-map photos) goes as the same note in every runtime, and the agent converts the file it names with its own tools. On the desktop the note names the file's own path. Everywhere else the store holds the original bytes in the draft (`saveOnSend`) and writes nothing; Send or Queue writes them into OpenCode's temp folder, so the file lands on the machine OpenCode runs on, and the note names that copy. A file shared from another app (`addAttachedFile`'s `shared` option) is held the same way. The `shared` option lets a shared file land in the draft it names even when the user switched drafts while it was read, which an ordinary read treats as stale. Nothing reaches OpenCode's machine before Send. `addAttachedFile`'s `saveOnSend` option holds a file in the draft: `reference` keeps the original bytes (`saveOnSend`: an unreadable HEIC, an Office document attached as is, an image saved as a file for a model that cannot read images), and `copy` prepares the file as usual and marks it `saveCopyOnSend` (an image saved as a file for a model that reads images). A held file over the 20 MB send limit is refused by name before it is read; a `copy` image too large to attach inline is held as a `reference`. A `reference` keeps its bytes even on the desktop with a native path, because a desktop app can run against an OpenCode on another machine. `saveAttachmentsHeldForSend` writes the held files the outgoing message cites (the caller passes their ids, so a file whose citation the user deleted is neither written nor able to block the send) where OpenCode runs when Send, Queue or a parallel launch starts (the composer passes the folder of its session, or of the draft's chosen place, so a machine session's files land on that machine), bound to the runtime instance captured when it starts; a second call for the same draft while one is running gets the same result instead of writing again, and the writer (`lib/opencode/temp-files.ts`) replaces the characters a Windows filesystem cannot hold in a name (`<>:"|?*`), and swaps each `reference` for its path reference and each `copy` for the file plus a path note to the saved copy under the same name, so the file's one citation sends both. A write that fails keeps the file held and names it, and the send stops. The reference keeps the held original as its `original`, marked `saveOnSend`, so a queued message's Edit puts the document back held for Send instead of the reference to a copy already written. A `copy` needs no `original`: the queued file is the original, and Edit gets it back with the note to its copy, so a resend writes nothing again. The enqueue request carries originals only while it stays under 40 MiB, below the server's 50 MB JSON parser limit; an original past that is left out and Edit gets the path note, so two large documents still queue instead of failing with 413 after they were written. An image inside a document that cannot be converted keeps the older behavior and refuses the whole document, because the dropped file in that case is the document, not the HEIC.
 
 An attachment whose input type the selected model does not support goes as a path note (`model-attachment-paths.ts`). This includes images sent to text-only models and PDFs sent to models without PDF input. `routeMessage` converts files for prompts and commands, and the composer converts queued files before handing them to the server queue, which bypasses `routeMessage`. The note keeps the attachment's filename and links to its location so the agent can open it with tools. A data URL is written into a fresh folder under OpenCode's temp directory for each attachment, avoiding collisions even when names repeat. Each write is bound to the runtime instance captured when the send or queue began: after a switch it writes nothing to the new instance, and the send stops with the draft kept for its own instance. A `file://` reference already on OpenCode's machine supplies its own path; VS Code file references can carry `text/plain` MIME, so image and PDF extensions also identify them. A write failure aborts the send with `AttachmentPathSaveError`; the composer restores its attachments and text and shows a localized toast. A failed queue conversion leaves the draft intact. A converted queued attachment keeps the picked bytes as `original`, which the server queue stores but never delivers; Edit puts the original back in the composer, so a later model that reads it gets the file itself. Every path note, this conversion's and the desktop and Send-time references `input-store.ts` makes, carries `PATH_NOTE_MEDIA_TYPE` in its data URL, and the conversion passes such a note through unchanged: it is `text/plain`, so for a model whose metadata lists no text input it would otherwise be saved again under the original file's name and give the agent a second path to the note itself. The parameter rides the data URL rather than a field because sends, the server queue and a queued item's own Send only carry `mime`, `url` and `filename`; OpenCode decodes any `data:<type>;base64,` URL and reads the type from the part's `mime`. A reference an older build stored in the queue has a plain `text/plain` data URL; `toAttachedFile` recognizes it by the path fields every reference carries (a local `text/plain` attachment whose `agentPath` equals its `serverPath`) and gives it the marker when the queue hands it back. A note restored from a sent message by Edit or fork (`addRestoredAttachment`) also comes back as plain `text/plain`, because OpenCode stores the file part without the parameter, and a #7309 note keeps the original file's name rather than a path; `withRestoredPathNoteMarker` recognizes it by the opening every note OpenChamber writes starts with (`File on disk: ` or `File saved on disk: `, built in `attachment-files.ts`) and gives it the marker back. A text file of the user's own that starts with the same words would be taken for a note; the cost is that a model without text input gets its text unconverted. Media OpenCode's runner does not hand to the model (audio, video, and images other than PNG, JPEG, GIF and WebP) go as a path note even when the model lists their input type, because OpenCode would drop them. Links and folder references have no input type and pass through. Unknown metadata, `openchamber/auto` included, keeps sending original file parts, except binary bytes no input type covers, which always go as a path.
 
@@ -390,7 +390,16 @@ folds into the completed compaction that carries its exact settlement
 it settles, so an empty native summary matches and two compactions with the
 same summary do not; a page's record takes the place of an event-derived copy
 left when the started event was missed; and a running compaction that started
-after the ended event was emitted is never the one it settles. A delta replaces the session's message
+after the ended event was emitted is never the one it settles. A failed event
+converges the same way, with one more condition. A failure has no summary, and
+two attempts can fail with the same reason, error, cost and tokens, so a failed
+event or copy also has to belong to that attempt: the record started no later
+than the failure, and the transcript holds no record created between the two.
+A failure this client never saw start, after other records, keeps its own card
+until a page returns its record. An older page never folds a failed compaction
+the transcript already holds: there that compaction can be a stored record,
+whose time is the attempt's start, so nothing lies between it and an identical
+attempt that ran right before it, and folding would drop a real card. A delta replaces the session's message
 array, so it clones the `message` slice like `message.updated` does. The
 timeline notice shows the summary as it grows (open while it streams only when
 "Expand reasoning while it streams" is on) and collapses it behind a toggle
@@ -534,6 +543,15 @@ answer lists no restored file and a reverted turn has no snapshot; a revert that
 restored files, or whose turns all have snapshots and edited nothing, stays silent
 about files.
 
+OpenCode's restore deletes a file a reverted turn created and keeps the folder it
+was in, and it never touches a folder made without files or the ignored files a
+turn wrote. After each stage, in the session and in each descendant it cascades
+to, `revert-stage.ts` sends the staged revert's `deleted` paths and each reverted
+turn's span (its prompt to its last reply, open for a turn the revert stopped) to
+`POST /api/fs/reverted-folders/remove`, which removes the folders the turns made
+(`packages/web/server/lib/fs`). A failed request is logged and
+leaves the folders; the revert stands.
+
 ### Why the reverted turns are read again from OpenCode
 
 The loaded messages come from pages the OpenChamber server strips of snapshots
@@ -582,6 +600,12 @@ The walk reads a snapshot, and a fork without `before` copies what the parent ho
 
 The composer's Stop and Esc go through `stopCurrentOperation` (`prompt-take-back.ts`). When the latest prompt has no answer yet (no answer text and no tool call after it; reasoning does not count, and no shell, compaction, synthetic or skill record ran since, `unanswered-prompt.ts`), the stop interrupts, waits up to 5 seconds for the live status to go idle (no take-back when it does not), rereads the tail, checks that the same prompt is still the unanswered one, then stages and at once commits a revert at that prompt's transcript cut with `files: false` and puts its text, files and context chips back into the composer. Every other stop (a subagent, a goal, an operator, the read-only banner, a revert's own abort) keeps `abortCurrentOperation`. The take-back is skipped for a subagent session, a session with a staged revert, a non-empty follow-up queue, a prompt still waiting in OpenCode's inbox, or a composer that already holds text, files or comments, so it never overwrites what the user is typing.
 
+Both of its interrupts, the take-back's and the plain stop's, pass `resume`, as OpenCode's own app and TUI do: every steered item still waiting for the stopped step to end (the user's message, a child session's report, a pull request or extension wake, an answer-later reply, a steered `/compact`) goes to the model right after the stop, and with nothing steered the run just stops. A plain interrupt left such a message in OpenCode's inbox until the next send, while the chat showed it as sent and no reply came. A user message waiting in the inbox already skips the take-back, and a resumed background item adds a record after the prompt, so the take-back's reread finds the prompt answered and leaves it. OpenChamber's own follow-up queue never reaches OpenCode's inbox before the turn ends, so Queue mode behaves the same either way. The other stops listed above interrupt without `resume`, because they end the work for good.
+
+### Why Stop resumes every steered item and not only the user's own message
+
+Stop passes `resume` without looking at the inbox, so a waiting background item (a child's report, a wake) also starts the next turn. Resuming only when the user's own steered message waits would keep Stop a full stop in that case, at the cost of an inbox read before every Stop and a rule OpenCode's own app does not have. The maintainer chose OpenCode's behavior: a steered item was meant to reach the agent at the next step, and Stop ends the step, not the work the item asks for.
+
 ### Why the Reverted bar stays hidden for a take-back
 
 The prompt is already back in the composer, so a bar offering to restore it would undo the take-back. Staging emits `session.revert.staged` before the commit clears it, so the bar would flash; `revert-bar-visibility.ts` hides it for that one session and cut. The cut's message is deleted by the commit, so the entry never matches again; a failed commit shows the bar again and clears the staged revert.
@@ -603,8 +627,13 @@ reports the authoritative state.
 
 `session-admission.ts` owns admission of host sessions whose folder is outside
 the registered project and worktree topology. The raw global cache stays
-complete for cleanup and lineage. Managed chats and isolated spaces retain their
-own directory ownership.
+complete for cleanup and lineage. Managed chats, isolated spaces and other
+machines retain their own directory ownership: a folder of another server
+(`upstreamKeyOf` is not the host) is always admitted, because that server
+decides what it lists and trusts, and this computer can neither register nor
+trust a `/nodes/` key as a project of its own. Before this, opening a machine
+session went the trust-and-register way, which never admits a key, and the chat
+fell back to a new-session draft.
 
 A folder is registered in two cases only: the user opens a session there
 (`setCurrentSession`), or this client sees OpenCode move
@@ -659,7 +688,16 @@ nearest admitted ancestor's folder (`resolveAdmittedLineageDirectory` in
 `session-admission-rule.ts`): the sidebar lists it under that parent, opening
 it from the sidebar or Work Status selects it with the ancestor's folder,
 `gateSelection` keeps it, a pinned column reads it there, and `useSync` reads
-its transcript there. Its own folder is never registered and no OpenCode
+its transcript there. `handleEvent` writes its live state (status, messages,
+requests) to that folder's store as well, whichever folder the event names, so a
+reader of that state resolves the folder with `sessionReadDirectory`. The global
+status and request indexes keep it under its own folder: a snapshot of the
+ancestor's folder settles the entries indexed under that folder, and it does not
+cover the child. OpenCode lists pending requests per folder, so a refresh of the
+ancestor's store asks the child's own folder for the child's requests, and only
+while the child runs or waits: listing a folder starts OpenCode in it. Reading
+through the ancestor is not a move, so `useSync` adopts no folder from it. Its
+own folder is never registered and no OpenCode
 location starts in it, so its chat takes no prompts whatever the subagent
 setting says (`resolveChatPromptReadOnly`): a prompt runs in the session's own
 folder. Its banner names the folder and says whether it no longer exists
@@ -741,7 +779,7 @@ attachment, routing, open chat, queue, tab and folders all stayed at the
 source. A record that already holds the destination, as after this client's
 own move, gives no second move.
 
-Opening a session (`syncSession`) and pending-form recovery
+Opening a hub session (`syncSession`) and pending-form recovery
 (`recoverPendingQuestions`) resolve their directory through
 `resolveSessionReadDirectory` (`session-read-directory.ts`) before they read.
 It takes the directory from the global session record, which follows a move;
@@ -753,6 +791,13 @@ read that finishes after a runtime switch, including a round trip back to the
 same runtime, adopts nothing and the caller stops before it touches or
 creates a store.
 
+A machine row can open from a cached session only when the row and the record
+name the same machine. A missing record or a same-ID record elsewhere needs
+a lookup on the clicked machine. Once its directory is selected, the chat
+reads the transcript there while the session detail read goes to that
+machine's root. A different directory in the detail response follows the
+ordinary move path.
+
 `loadMore` and `prefetchSession` do not resolve: they take the directory the
 caller passes, which is the directory an open chat already reads from. A move
 invalidates the session's message loads in both the source and the
@@ -760,10 +805,33 @@ destination (`relocateSession`), so an older-page or prefetch request still
 in flight for the source is discarded rather than committed, and the next
 request goes to the destination the chat now follows.
 
+A move of a session on another server (a space or a machine) names the
+session's current folder as its source (`moveSession`'s `fromDirectory`, sent
+as the directory scope), so the hub routes the move to the server that holds
+the session instead of guessing from the id; a move on this computer stays
+unscoped.
+
 The local (VS Code) message queue is keyed by directory as well, and
 `relocateSession` moves the session's queued messages and their in-flight
 marks to the destination key (`followSessionMove`). The server-owned queue is
 rekeyed by the server and arrives as a broadcast.
+
+### Why the app's directory follows a moved session
+
+When the open session moves to an admitted folder, `setSessionDirectory`
+switches the app's directory to the destination and activates its catalog with
+the composer's model, effort and agent carried over (`keepSelection`). A
+destination not admitted yet is opened through admission instead; one that
+waits for nested-repository trust is followed only while no model list has
+loaded, as before. Leaving the app in the
+source folder whenever its model list had loaded was the earlier rule, chosen
+so the session kept its model: the app then kept reading a folder no session
+used, saved it as the directory to restore, and the next launch started
+OpenCode and its local MCP servers there (#7951). Switching the directory
+without carrying the selection was rejected: a destination last used with
+another model showed that model for the moved session. Checking the stored
+directory at launch was tried in #7958 and dropped, because the app reads from
+the stored folder before any answer arrives.
 
 ### Why admission reacts to moves and not to the session list
 
@@ -944,6 +1012,16 @@ Keeping it whole made each agent step cost more the longer the chat ran, until a
 
 Hover and neighbour prefetches request 100 records (50 on constrained surfaces). On web and desktop a cold open the user starts (a click, or the prefetch a pressed sidebar row starts, which the click then takes over) asks for OpenCode's page of 200 at once and keeps the newest 100, or back to the tenth newest prompt when the turns are longer, with a history cursor below the cut, so a session whose ten turns span 101 to 200 records opens after one request instead of two. Constrained surfaces keep their 50-record first page, which saves data on a phone where most sessions fit it. Every load, when the page holds fewer than ten user prompts, extends it backward through the server cursor until ten prompts are present, history is complete, or the window holds 300 records (200 constrained). Each extension page is sized from the prompt density already fetched, with 20% headroom, and a window without any prompt asks for OpenCode's maximum page of 200, so a long session needs one more round trip instead of one per hundred records. No request asks for more than 200 records, OpenCode's limit. The record ceiling never stops the window before the newest user prompt: the timeline groups records into turns by their prompt, so a window holding none renders an empty chat, and a last turn longer than the ceiling is read back to its prompt. Nothing already downloaded is requested again, and the window publishes once. History readers such as export need only one prompt boundary. Interactive history loading requests 100 older records per action; if the batch does not start on a user prompt it reads up to two more whole pages, keeps every fetched record, and stops, unless the batch still holds no user prompt at all, in which case it keeps reading until one arrives so the action always adds a visible turn. The server cursor stays authoritative, the batch publishes once, and a failed follow-up read preserves the previous history and cursor. Overlapping demands share that batch. Programmatic prepend compensation and the settling guard cannot trigger another batch. On desktop an underfilled pinned viewport requests one batch per opened session; the load-older button remains available on every runtime while coverage is incomplete. Explicit complete-history readers use 100-record pages until complete without turn alignment. Exports and title-context reads hold a loader history lease until their result has been copied out.
 
+Machine cold opens and pressed-row prefetches start with 30 records on web,
+desktop and mobile. An assistant-only page extends to the latest prompt
+before publication, since the timeline needs a prompt to render a turn.
+When fewer than ten turns fit, the loader prepends older history separately.
+The first page exposes its real continuation even while the prepend is in
+flight. Blocked inbox reads do not delay this prepend. Foreground initial
+loads read the inbox alongside history and use that one answer for both
+seeding and settling pending candidates; a cancelled ID cannot be seeded by
+an older read. Failed inbox reads leave pending records alone.
+
 ### Global session list
 
 Use `useGlobalSessionsStore` when the UI needs a **shared global session cache**.
@@ -1049,7 +1127,7 @@ which `lib/spaces/space-route.ts` turns into that header for a space. Rules that
 mark: a session of a space whose answer was not `complete` may be missing from
 the snapshot without being deleted, so the authoritative cleanup skips it; the
 event pipeline hands the host's `openchamber:space-stream` announcement to
-`sync-context.tsx`, which marks a lost stream as stale and, when it is back,
+`upstream-stream-follow.ts`, which marks a lost stream as stale and, when it is back,
 re-reads that one space's directories with `refreshSessionsForDirectories`,
 whose answer marks the space reachable again; a stream back on a space the
 journey list holds as stopped means it was started from another window, so
@@ -1058,7 +1136,7 @@ project the space was made from, which the mark names; `space-catalog-sync.ts`
 reads the catalogs this page loaded for a space's folders again when that
 space's project first becomes known, since a space made while the page is
 open is chatted in before the list names it; a stopped space is skipped. While the journey list says a space is stopped or
-its container is gone (`isSpaceDirectoryStopped`), the active-session
+its container is gone (`isDirectoryOffline` in `lib/locations/liveness.ts`, which also covers a machine the `nodes` mark does not list as online), the active-session
 watchdog skips that space's directories, status poll, stale resync and child
 discovery alike, because every request would be the dispatcher's refusal
 and a log line on the host; the sessions keep the status they last reported,
@@ -1108,6 +1186,34 @@ that space to the archive directory once the global list names it, which may
 be a later page than the one that dropped the mark. A reset of the store, a
 runtime switch or the switch turned off, empties the lists without deleting
 anything and forgets nothing.
+
+**Machines.** The first global page also carries the host's `nodes` mark: one
+entry per machine it forwards to, with its reach (`checking`, `online`, `unreachable`,
+`needs_update`, `refused`), the state of its last list answer and its projects.
+`globalSessions.ts` hands it to `lib/locations/nodes-store.ts` on every global
+first page; a page without the field keeps the last known machines, an empty
+list clears them, a runtime switch resets them. A machine's sessions and events
+arrive with `/nodes/<id>/…` directories, which route like a space's. The same
+rules as for a space follow from the mark through `lib/locations/liveness.ts`:
+cleanup skips a machine whose list is not `complete`, and polls, reconnect
+resync and prefetch skip a machine marked `unreachable`, `needs_update` or `refused`. A machine still checking can be read. `openchamber:node-stream`
+(`{ nodeId, state }`) marks a lost stream stale and the machine unreachable,
+reads the global head again (the mark changes only there) and, when the stream
+is back, marks it online again, re-reads that machine's loaded directories and
+its message queue. The live stream is the earliest word on reach; the head
+read that follows replaces the guess with the server's mark.
+
+A `list` hint reads up to 100 recent rows from the named machine's cache through the global session route with `x-openchamber-machine-head`. It updates only that machine. A complete slice may remove absent rows; partial, stale and unknown slices keep older active and archived rows. A hint received during initial pagination can commit once the first page has been applied. The full snapshot preserves those later mutations when the remaining hub pages arrive.
+
+The server-owned message queue has one owner per server (`upstreamKeyOf`): the
+host, each space and each machine number their own revisions. A snapshot, a
+revision or a broadcast of one owner (`spaceId` or `nodeId` on
+`openchamber:message-queue.updated`, neither for the host) never clears or
+outdates another owner's sessions, and each owner's snapshot is read from its
+own server (`upstreamRootDirectory`), once when it first appears and again after
+a reconnect: the hub's stream, the machine's OpenCode stream
+(`openchamber:node-stream`) or the machine's control connection
+(`openchamber:node-queue-stream`), which carries the queue's broadcasts.
 
 The host also announces each step of a creation as
 `openchamber:space-progress`; the pipeline hands it to `sync-context.tsx`, which
@@ -1184,7 +1290,19 @@ children would read as their deletion and clear their tabs, folders and drafts.
   whose session saw an event after its read began is read again, and an
   otherwise fresh record corrects the map (parent, archived state). Probe
   rejections are forgotten when the sidebar's filter changes or the session
-  changes.
+  changes. A held child restored from the saved session list has no cost,
+  tokens or permissions, and no roots-only list replaces it, so a load for
+  demand or for an action reads it like a child that is not held and replaces
+  it (`isLoaded`), the open session and its ancestors included; it stays held
+  afterwards. The open session's subtree
+  load is tried again after 1, 2, 4, 8, 15 and 30 seconds when it fails (a
+  failed read, a record that changed twice during its read), until the session
+  changes (`session-load-retry.ts`; a load that fails because the map is not
+  ready is left to the map's own retry, which applies the demand again): its
+  cost readout shows nothing while a child is unread
+  (`getUnloadedChildIds`, `components/chat/work-status/DOCUMENTATION.md`), and
+  a load that failed once used to leave the session at the cost of the few
+  children already held.
 - **What loads everything it acts on.** A lineage action loads its lineage
   first and stops when that fails. `ensureChildrenLoaded` resolves true only
   when every indexed child down the tree is held (false for a failed list, a
@@ -1363,11 +1481,13 @@ Per-directory snapshots only cover directories with a store, and on mobile that 
 
 Directories that are not bootstrapped get their initial activity from the host instead: `host-session-status-seed.ts` fetches `/api/sessions/status`, the cross-project map the OpenChamber host keeps from its single upstream event stream, after each global session load. One request, no OpenCode instance creation. The seed is additive only. It adds busy entries (retry collapses to busy; the next live event restores details) for sessions the client has not observed itself, resolves each session's directory from the global session cache, skips entries the host last updated more than 30 minutes ago, and never clears anything: the host payload carries no directory, so absence proves nothing. A live event that arrived first wins. In VS Code the webview shim answers the same route from the extension host's activity watcher, whose phases collapse busy and retry and settle themselves, so every entry it reports is current. The host also reads OpenCode's running list each time its event stream connects and marks those sessions busy, so a turn that started before the host (an external OpenCode, or a host restarted mid-turn) is seeded too. The same read settles host sessions the map held busy that the list leaves out: their idle fell into the host's own stream gap, and without it every client started within the seed's age limit showed them running, a reopened phone included. Sessions of isolated spaces are left alone there, since the host's list never names them. The seed also applies the host's turn starts (`buildHostTurnStarts`): a busy entry's start is its running turn's; an idle entry's is its last turn's and is applied only to a session this device does not see running itself, which is a parent whose subagent or background command keeps that turn open here.
 
-Pending permissions and forms get the same treatment in `global-blocking-requests.ts`: the dispatcher feeds it `permission.asked`/`permission.replied`, `form.created`/`form.settled`, and `session.deleted` for every directory, and the host seed adds the `pending` map the server keeps from its own stream (`getPendingBlockingRequestsSnapshot` in `session-runtime.js`; dropped on reply, deletion, and OpenCode restart, so it carries no age cutoff). The index keeps only the fields its consumers render (`id`/`sessionID`/`action`/`resources`/`save` for a permission, `id`/`sessionID`/`title` for a form), which is also everything the host can carry. It is additive from the seed and a host snapshot never clears it by absence: the seed adds the request IDs a session's entry lacks, also when the entry already holds other requests (a form from a live event, a page), and leaves the entries it holds as they are. A request this client saw settled, by a live `permission.replied`/`form.settled` (including one that arrives during the read) or a directory read, never comes back from a later snapshot. A directory's own successful pending read does: `settleAbsentBlockingRequests` drops the requests the index held for that directory before the read and the answer lacks, per kind, for the sessions the read covered, and a later host snapshot cannot add them back, since the host may have missed the settlement or been read before it; a failed read drops nothing. A reconnect makes that read for every directory the index holds a request for, creating the store without a bootstrap when no row has. Directory stores stay the source for open directories; desktop and phone row badges also count the index's permissions and forms while that directory's store has not completed a bootstrap, because such a store learns only of live ones. Once the bootstrap completes, the store alone answers for the sessions it listed at that moment (`requestCoverage`), since its reply and reconnect paths clear requests the index can keep after a lost `permission.replied` or `form.settled`; a status change notifies form subscribers so rows switch source. A session that bootstrap did not list (created during a stream gap) reads the index too, also after it joins the list, because joining reads no requests; so a request the seed brings for it shows without opening its project. The index serves the tray's approval list and any surface without a mounted row. The mobile shell has no global poller, so its entry (`renderMobileApp.tsx`) runs the seed again each time the session list first loads for a runtime (`seedHostStatusWhenSessionListLoads`), because the stream-ready seed can answer before the list places any session and an extension opened from the workspace drawer never opens the sheet (its sessions subscription starts the list load itself, `observeGuestWorkspace`). Overlapping seeds share one request only within a runtime, so a new server's seed never joins the old server's discarded read. Its sessions sheet also runs the seed after the list load it does each time it opens, and again when the stream reconnects while the list is shown (the iPad's sidebar, or a drawer left open in the background), since the events of the gap are lost; without it, phone rows miss every request already waiting at startup in a directory whose store has not loaded. A page an agent shows that waits for the user's answer (`render.page` with `awaitAnswer`) is a third kind, `pages` (`id` is the tool call id, plus `sessionID`/`title`). OpenCode never hears of that wait, so no directory store holds it: the server announces both ends as `openchamber:page-waiting` and `openchamber:page-settled` (`applyWaitingPageEvent`, placed by the session's directory when the server does not name one) and lists it in the seed's `pages`. Every surface counts it as a form: collapsed and expanded rows, mobile rows, run overviews and the tray, which only opens the session for either. Pages stay apart from `forms` so the form dock never tries to answer one. While one waits, the composer sends a message at once instead of queueing it, because the turn cannot end until the wait does; the message reaches the agent's plugin, which ends the wait.
+Pending permissions and forms get the same treatment in `global-blocking-requests.ts`: the dispatcher feeds it `permission.asked`/`permission.replied`, `form.created`/`form.settled`, and `session.deleted` for every directory, and the host seed adds the `pending` map the server keeps from its own stream (`getPendingBlockingRequestsSnapshot` in `session-runtime.ts`). The index keeps only the fields its consumers render (`id`/`sessionID`/`action`/`resources`/`save` for a permission, `id`/`sessionID`/`title` for a form), which is also everything the host can carry. A request this client saw settled, by a live `permission.replied`/`form.settled` (including one that arrives during the read) or a directory read, never comes back from a later snapshot. `settleAbsentBlockingRequests` drops the requests the index held for that directory before the read and the answer lacks, per kind, for the sessions the read covered, and a later host snapshot cannot add them back, since the host may have missed the settlement or been read before it; a failed read drops nothing. A reconnect makes that read for every directory the index holds a request for, creating the store without a bootstrap when no row has. Directory stores stay the source for open directories; desktop and phone row badges also count the index's permissions and forms while that directory's store has not completed a bootstrap, because such a store learns only of live ones. Once the bootstrap completes, the store alone answers for the sessions it listed at that moment (`requestCoverage`), since its reply and reconnect paths clear requests the index can keep after a lost `permission.replied` or `form.settled`; a status change notifies form subscribers so rows switch source. A session that bootstrap did not list (created during a stream gap) reads the index too, also after it joins the list, because joining reads no requests; so a request the seed brings for it shows without opening its project. The index serves the tray's approval list and any surface without a mounted row. The mobile shell has no global poller, so its entry (`renderMobileApp.tsx`) runs the seed again each time the session list first loads for a runtime (`seedHostStatusWhenSessionListLoads`), because the stream-ready seed can answer before the list places any session and an extension opened from the workspace drawer never opens the sheet (its sessions subscription starts the list load itself, `observeGuestWorkspace`). Overlapping seeds share one request only within a runtime, so a new server's seed never joins the old server's discarded read. Its sessions sheet also runs the seed after the list load it does each time it opens, and again when the stream reconnects while the list is shown (the iPad's sidebar, or a drawer left open in the background), since the events of the gap are lost; without it, phone rows miss every request already waiting at startup in a directory whose store has not loaded. A page an agent shows that waits for the user's answer (`render.page` with `awaitAnswer`) is a third kind, `pages` (`id` is the tool call id, plus `sessionID`/`title`). OpenCode never hears of that wait, so no directory store holds it: the server announces both ends as `openchamber:page-waiting` and `openchamber:page-settled` (`applyWaitingPageEvent`, placed by the session's directory when the server does not name one) and lists it in the seed's `pages`. Every surface counts it as a form: collapsed and expanded rows, mobile rows, run overviews and the tray, which only opens the session for either. Pages stay apart from `forms` so the form dock never tries to answer one. While one waits, the composer sends a message at once instead of queueing it, because the turn cannot end until the wait does; the message reaches the agent's plugin, which ends the wait.
 
-### Why page snapshots replace waits while form and permission seeds stay additive
+### When a snapshot can replace pending requests
 
-The host owns waiting pages directly, so its complete `pending` map is authoritative for its own page waits. `readHostBlockingRequestsSnapshot` clears pages omitted from that map and overlays page events received during the read, including a settlement whose ask never reached this client. Otherwise a delayed snapshot can resurrect an answered page, and a lost settlement leaves a question badge indefinitely. Observers live only for the read and runtime reset invalidates them. Unchanged entries keep their references. Failed reads and hosts that omit `pending` clear nothing; isolated-space page waits belong to their own server and are left untouched. Forms and permissions remain additive because their host map only forwards OpenCode events and can itself miss a settlement.
+The host owns waiting pages directly, so its complete `pending` map is authoritative for its own page waits. `readHostBlockingRequestsSnapshot` clears pages omitted from that map and overlays page events received during the read, including a settlement whose ask never reached this client. Otherwise a delayed snapshot can resurrect an answered page, and a lost settlement leaves a question badge indefinitely. Observers live only for the read and runtime reset invalidates them. Unchanged entries keep their references. Failed reads and hosts that omit `pending` clear nothing; page waits of a space or a machine belong to their own server and are left untouched.
+
+Forms and permissions normally seed additively because the host's map can miss a settlement. After a machine reconnects and the hub has replaced its pending requests from that machine, `session-statuses-ready` names the machine whose forms and permissions the client's next complete snapshot can replace. Live asks during that read stay. A reseed also follows the session-list refresh on reconnect so it can place requests for sessions created during the gap.
 
 A `permission.asked` is a request that waits for the user in every mode: OpenCode's `permission.evaluate` hook settles Safety and Auto before a request exists (`packages/web/server/lib/permission-auto-accept/DOCUMENTATION.md`), so `handleEvent` stores, counts and announces every request at once.
 
@@ -1456,6 +1576,10 @@ Stale resync and child discovery each wait 30 s after a failed attempt completes
 A child session reaches the client in its own `session.created`, with `parentID`, from the global stream, so listing children every 15 s while a parent ran read the same few records again for as long as it worked. Discovery was added when children created elsewhere did not reach this stream; the stream is now one global stream from the server's OpenCode, which announces every session it creates. What the stream cannot deliver is a child created while it was away: a reconnect resync refreshes only sessions the store already knows. So each gap (a reconnect, a transport switch, or the watchdog's stale-stream resync) owes one discovery per directory, run on the first tick that finds live parents there and dropped after 30 s without one.
 
 A resync reports failure when its active-session snapshot is null, a session record cannot be fetched, the message loader reports a tail-load error, or a form or permission read fails. Successful parts still reconcile and failed parts retain their previous data. `resyncBlockingRequestsForDirectory` returns whether both requested lists succeeded; callers that only need its best-effort updates may ignore the result. Stream-reconnect recovery bypasses the watchdog delay, so a restored stream can repair state immediately. The watchdog's own stale-stream check is different: its reconnect-and-resync attempt waits out the stale-resync delay, while transport-level reconnects and gap recovery stay ungated.
+
+### Why a permission reply wins over an in-flight recovery list
+
+A resume or reconnect can read the pending list before another client answers, then receive the older list after the live reply closed the card. Recovery observes replies in its directory store until it applies the list, even when a reply had no card to remove. It drops only the matching session and request, then forgets the observations so a later read or a new ask can bring a genuinely pending request. In VS Code this also keeps already answered entries out of the list's auto-accept pass and prevents a reply received during that pass from showing a card.
 
 Discovery keeps the session-page helper's existing 3 attempts, with waits of 500 and 1,000 ms. An exhausted page starts the outer delay, and a complete empty list clears it. This preserves brief-error recovery within one attempt while pacing repeated failures of the whole discovery. Disposal, loss of recovery candidates, and a new SDK clear both mechanisms' delays. Late discovery completions from an obsolete watchdog or directory store publish nothing.
 
@@ -1587,7 +1711,7 @@ was an OpenChamber tool envelope also leaves its `{ ok, action }` there, which
 the collapsed row names the call by (`toolContentShellEnvelope`). The adapter
 sends the request header only to a server that lists
 `api.message-part-shells.v1` among its `/api/version` capabilities, learned
-once per runtime when the sync provider starts; an older server on another
+once per hub runtime when the sync provider starts; an older server on another
 origin would refuse the unknown header at CORS preflight and fail the page.
 A page asked before the answer arrives waits for it, because a restored
 session's first page is asked during the first render and would otherwise
@@ -1596,6 +1720,9 @@ check started, once for all pages: a check that hangs past that lets pages go
 out whole until it answers, and a check that fails leaves the answer unknown,
 so that page goes out whole and the next one starts a new check. A runtime
 switch during the wait drops the page before it is sent.
+For a machine, capability discovery runs beside the first page. That page can
+travel whole. Later pages use the capabilities of that machine, shared
+across its directories; a refused header disables shells only there.
 Rows that need the result (an expanded tool, an extension header that reads
 `{output}`) complete the message by id through `tool-content-completion.ts`;
 a failed or empty completion shows a retry, never an empty result. A page's
@@ -1699,7 +1826,7 @@ CodeMirror use it too, independently of Markdown rendering.
 
 The event pipeline delivers each ordered per-directory flush as one reducer batch. Events retain their individual notifications, cleanup, routing, materialization, and debug side effects, while directory mutations accumulate in order and publish one store transaction per touched directory. Global session mutations and live status, ordering, and timing transitions also accumulate in event order and each owner publishes at most once for the flush. Each top-level state slice is cloned lazily at most once in that batch; no-op events do not change references.
 
-A sustained stream is flushed at most every 100ms (`FLUSH_FRAME_MS`); the first event after a quiet spell is flushed at once, so a lone permission or status event is never held back. The interval matches the 100ms at which streamed text is shown: each flush publishes the directory store and re-renders the streaming message, so a shorter interval pays for renders that change nothing on screen. Measure with `bun run profile:session` against the fixture provider before changing it.
+A visible directory with only text deltas queued can publish on the next animation frame. Mixed batches keep the 100 ms window, or 200 ms under backpressure. The timer also drains a delta batch when the browser stops painting. The server still merges token fragments for 50 ms before fan-out to bound transcript publications.
 
 Streaming lifecycle derivation has two paths. Directory attach, switch, bootstrap, and reconnect may perform a full reconciliation. Normal store publications reconcile only sessions whose `session_status` or `message` bucket changed; part-only events update the affected streaming message heartbeat directly and must not rescan all busy sessions.
 

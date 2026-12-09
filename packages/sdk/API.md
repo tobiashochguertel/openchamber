@@ -108,7 +108,7 @@ Each returns an unsubscribe function. State subscriptions replay the last known 
 
 `theme.tokens` includes `primaryText`, `successText`, `warningText`, `errorText`, and `infoText`. The host computes these for text on neutral surfaces and the UI kit's tinted controls. Keep using the base colors for fills and `primaryForeground` for text on a solid primary fill.
 
-`features` is optional and only advertises implemented host operations: `deviceStorage?: true`, `statusControls?: true`, `popovers?: true`, `microphone?: true`, `lateGenerateResults?: true`, and `openSessionAnchor?: true`. Optional syntax tokens are `syntaxKeyword`, `syntaxString`, `syntaxNumber`, `syntaxFunction`, `syntaxType`, `syntaxComment`, `syntaxVariable`, and `syntaxOperator`. `applyHostReady` exposes each as `--oc-syntax-*` and the matching legacy `--syntax-*` name, and clears a missing token on a later snapshot. Use a semantic-token fallback in guest CSS when supporting older hosts.
+`features` is optional and only advertises implemented host operations: `deviceStorage?: true`, `statusControls?: true`, `popovers?: true`, `microphone?: true`, `lateGenerateResults?: true`, `openSessionAnchor?: true`, `serviceBytes?: true`, and `modelPicker?: true`. Optional syntax tokens are `syntaxKeyword`, `syntaxString`, `syntaxNumber`, `syntaxFunction`, `syntaxType`, `syntaxComment`, `syntaxVariable`, and `syntaxOperator`. `applyHostReady` exposes each as `--oc-syntax-*` and the matching legacy `--syntax-*` name, and clears a missing token on a later snapshot. Use a semantic-token fallback in guest CSS when supporting older hosts.
 
 `applyHostReady` exposes the computed colors as `--primary-text`, `--success-text`, `--warning-text`, `--error-text`, and `--info-text`, with matching `--oc-*-text` aliases. These are required theme fields. Apply each `onReady` snapshot to update them when the theme changes.
 
@@ -154,7 +154,7 @@ Access tokens never appear in `ready` or in request results.
 | Method            | Arguments                         | Returns                        | Behavior                                                                              |
 | ----------------- | --------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------- |
 | `toast` | `{ kind: 'info' \| 'success' \| 'error', message, copy?, dismiss?, persistent? }` | `Promise<void>` | Show a toast, optionally with host-owned Copy and OK buttons; see Toast buttons below |
-| `openUrl`         | `url: string`                     | `Promise<void>`                | Open an http(s) URL. In the desktop app with a project open, a local address (`localhost`, `127.0.0.1`, `[::1]`) opens in the browser panel beside the chat, and other links follow the user's setting for chat links; elsewhere the system browser opens it |
+| `openUrl`         | `url: string`                     | `Promise<void>`                | Open an http(s) URL the way a chat link opens. With "Open issues and pull requests in OpenChamber" on and a project open, an issue or pull request link from GitHub, GitLab or another forge, or an item of a connected tracker, opens in the Tracker beside the chat (on the phone on the Issues and PRs board). In the desktop app with a project open, a local address (`localhost`, `127.0.0.1`, `[::1]`) opens in the browser panel beside the chat, and other links follow the user's setting for chat links; elsewhere the system browser opens it |
 | `openSurface`     | `surfaceId: string, options?: OpenSurfaceOptions` | `Promise<void>` | Open a built-in panel such as `notes`, or your extension panel at `plugin:<id>`. See [Panel destinations](#panel-destinations). |
 | `writeClipboard`  | `text: string`                    | `Promise<void>`                | Copy in the host (1–32000 chars)                                                      |
 | `compose`         | `{ text, mode?: 'append'          | 'replace' }`                   | `Promise<void>`                                                                       |
@@ -167,7 +167,7 @@ Access tokens never appear in `ready` or in request results.
 | `oauthStart`      | —                                 | `Promise<void>`                | Open provider authorize URL (or first-party Linear)                                   |
 | `oauthDisconnect` | —                                 | `Promise<void>`                | Drop guest tokens / Linear connection                                                 |
 | `request`         | `{ method, path, query?, body? }` | `Promise<{ status, body }>`    | HTTPS call on declared `apiOrigin`. Host attaches auth                                |
-| `serviceRequest`    | same shape as `request`           | `Promise<{ status, body }>`    | Proxy to this guest's local service on loopback                                         |
+| `serviceRequest`    | `{ method, path, query?, body? }`, or `bytes` in place of `body`, plus `responseType?` | `Promise<{ status, body }>`, or `Promise<{ status, bytes }>` with `responseType: 'bytes'` | Proxy to this guest's local service on loopback. `bytes` is a `Uint8Array` of up to 64 MiB each way; requires `features.serviceBytes` |
 | `serviceStatus`     | —                                 | `Promise<{ status }>`          | `stopped`                                                                             |
 | `readFile`        | `path: string`                    | `Promise<{ content }>`         | UTF-8 text. Relative = inside the open project (`files`); `/…` or `~/…` = declared `filesystem` pattern |
 | `writeFile`       | `path: string, content: string`   | `Promise<{ written: true }>`   | Atomic (temp + rename), creates parent folders. Same path rules                        |
@@ -176,6 +176,7 @@ Access tokens never appear in `ready` or in request results.
 | `setBadge`        | `count: number \| null`          | `Promise<void>`                | Number on this guest's rail icon, 0–999 (clamped); `null` clears. Opening the panel clears it too. In memory only |
 | `openCommit`      | `sha: string`                     | `Promise<void>`                | Show that commit of the open project in the host's Diff view (commit scope). 7–64 hex characters; the host reads the commit itself. `NO_DIRECTORY` without a project, `NOT_FOUND` for an unknown commit, `UNSUPPORTED` where the host has no Diff view. On the phone it opens the Changes tab on that commit |
 | `openWalkthrough` | `{ base: string }`                | `Promise<void>`                | Show Changes Walkthrough on "This branch" of the open project's checked-out branch, compared with `base`: a branch name, a remote-tracking branch of the repository's bound remote (`origin/main`), or a full `refs/heads/…` / `refs/remotes/…` ref. A bare name takes the bound remote's copy when it has one, as the view's base picker does; a base written as a remote ref (`origin/main`, `refs/remotes/…`) must be that remote-tracking branch and never falls back to a local branch of the same name. Without a bound remote only local branches qualify, so a remote ref rejects there. The base becomes the branch's chosen base; the user can still change it or the scope, and nothing is generated until they click Generate. A base the repository does not have, another remote's branch, or the branch itself rejects `NOT_FOUND` and changes nothing. `NO_DIRECTORY` without a project, `NOT_FOUND` outside a repository or on a detached HEAD, `HOST_UNAVAILABLE` when the repository could not be read or its worktree is still being created, `UNSUPPORTED` on the phone, in Mini Chat and in VS Code. It works in the repository the view shows for the frame's folder, a nested one when that is selected. After `openSession` the extension's frames load again for the new chat, so save what to open with `storage` first and call it from the new frame once `onDirectory` reports the session's directory |
+| `pickModel`       | `{ current?: { providerID, modelID } }` | `Promise<{ providerID, modelID } \| null>` | Show OpenChamber's own model picker and resolve with the model the user chose, or `null` when they closed it. Requires `features.modelPicker`; see [Model picker](#model-picker) |
 | `setHeight`       | `height: number`                  | `Promise<void>`                | Content height in CSS px. The Work Status section sizes its frame to it, clamped to 24–480; taller content scrolls inside. A page docked to a shared surface grows or shrinks its dock to it (a width for a `left`/`right` dock), from 24 px up to half the panel. Other surfaces ignore it |
 | `setStatusControls` | `GuestStatusControl[]` | `Promise<void>` | Replace host-rendered controls for this mounted status frame. Requires `features.statusControls`; old hosts reject with `UNSUPPORTED` |
 | `openPopover` | `GuestPopoverRequest` | `Promise<void>` | Open a sandboxed frame outside this frame's bounds, anchored to a rectangle in its viewport. Requires `features.popovers` |
@@ -282,6 +283,19 @@ Call it from a click inside your frame, because the audio inside the frame start
 
 `close()` stops the capture and ends the track; calling it twice is safe. `onEnded(listener)` hears the host stop on its own, with `revoked` when the user withdrew the grant or paused the extension and `device-lost` when the input device went away; the handle is closed by then. Reloading or removing the frame stops the capture too. Echo cancellation, noise suppression and auto gain are on.
 
+### Model picker
+
+`pickModel()` opens the model picker the composer uses, with its search, Favorites, Recent and provider sections, and resolves with `{ providerID, modelID }` for the model the user chose. It resolves with `null` when the user closes the picker without choosing. On the phone the picker is a sheet.
+
+```ts
+const model = await host.pickModel({ current: saved });
+if (model) save(model.providerID, model.modelID);
+```
+
+`current` marks a model as the selected one; a model the user no longer has is ignored. The extension learns the chosen model's two ids and nothing else: no model list, no provider settings, no keys. No capability is needed. The picker lists the models of the frame's project and leaves out Auto and the models the user hid.
+
+Call it from a click inside your frame: without one the call is `HOST_REJECTED`, so a page cannot put the picker in front of the user by itself. Check `features.modelPicker` in `onReady` first: an older host answers `UNSUPPORTED`, and so do a popover frame and a hidden background frame. The call waits for the user for up to `GUEST_MODEL_PICK_TIMEOUT_MS` (24 hours), where other calls give up after 20 s. One picker is open at a time, so a call while another is open is `HOST_REJECTED`. The picker closes with `null` when the frame that asked reloads, or when its extension is paused or removed. Ids are at most `GUEST_MODEL_PROVIDER_ID_MAX` (128) and `GUEST_MODEL_ID_MAX` (256) characters.
+
 ### Extension storage
 
 `host.storage.get(key, options?)` returns JSON or `undefined` for a missing key. JSON `null` is a stored value. `set(key, value, options?)` and `delete(key, options?)` return `Promise<void>`; `keys(options?)` returns `Promise<string[]>` in sorted order.
@@ -340,6 +354,8 @@ The host keeps the file. It hands you the text (`onFileOpen`), asks for the edit
 **File path rules** (`readFile` / `writeFile` / `listDir` / `stat`): a relative path (`README.md`, `src/x.ts`, `.`) is joined to the project that is open when the call runs and needs the `files` capability; no open project is `NO_DIRECTORY`. A path starting with `/` or `~/` is outside the project, must match one of the package's `contributes.filesystem` globs, and needs the `filesystem` capability. Any `..` segment, a backslash, or a symlink that leads out of the allowed tree is `BAD_PATH`. The host compares canonical (realpath) paths, so `/tmp/x` on macOS is checked as `/private/tmp/x` and a pattern's literal prefix is canonicalized the same way. Content over 2 000 000 characters is `FILE_TOO_LARGE` in both directions; an OS permission refusal is `DENIED`.
 
 `request` **/** `serviceRequest` **rules:** `method` is `GET` | `POST` | `PUT` | `PATCH` | `DELETE`. `path` must start with `/`, no scheme, stay on the declared origin (cloud API or service loopback). Guest parses `body` as JSON when needed.
+
+**Bytes to and from a service.** `serviceRequest` moves a whole file in one call. Pass `bytes` (a `Uint8Array`) in place of `body` and the service receives exactly those bytes as the request body, with `Content-Type: application/octet-stream`. Pass `responseType: 'bytes'` and the result is `{ status, bytes }` with the service's answer untouched, whatever its content type; without it the answer is decoded as UTF-8 text into `body`, as before. The two are independent: send bytes and read text, send text and read bytes, or both. Each direction carries at most `GUEST_SERVICE_BYTES_MAX` (67 108 864 bytes, 64 MiB): more `bytes` is `FILE_TOO_LARGE` before anything is sent, and a larger answer is `RESPONSE_TOO_LARGE`, dropped whole. `bytes` cannot go with `body` or with `GET` (`HOST_REJECTED`). A call that carries bytes either way waits up to `GUEST_SERVICE_BYTES_TIMEOUT_MS` (300 s) for the host and for the service, where a text call waits 20 s. Check `features.serviceBytes` in `onReady` first: an older host would drop the bytes and send the request without them, so the client refuses with `UNSUPPORTED`. A frame host newer than its OpenChamber server answers `HOST_REJECTED`. `request` stays text only.
 
 ### Toast buttons
 
@@ -417,14 +433,14 @@ Use `mountPopoverAnchor` from `@openchamber/sdk/ui` for DOM anchors. It measures
 | `NOT_GRANTED`      | The user has not approved this capability     |
 | `NO_DIRECTORY`     | Relative file path with no open project       |
 | `NOT_FOUND`        | A path does not exist, a session link target is missing or outside the frame's project, or no matching link belongs to the extension |
-| `FILE_TOO_LARGE`   | File or content over 2 000 000 characters     |
+| `FILE_TOO_LARGE`   | File or content over 2 000 000 characters, or `serviceRequest` `bytes` over 64 MiB |
 | `DENIED`           | The operating system refused the file access  |
 | `NO_MODEL`         | `generate` with no usable Small Model         |
 | `MODEL_FAILED`     | The Small Model returned an error             |
 | `UNSUPPORTED`      | This host surface cannot do that (for example `openCommit` without a Diff view, or `openWalkthrough` on the phone or in Mini Chat) |
 | `SERVICE_FAILED`     | Service crashed or never became ready           |
 | `REQUEST_FAILED`     | `serviceRequest` was sent but got no usable answer; the service may have acted on it |
-| `RESPONSE_TOO_LARGE` | `request` / `serviceRequest` answer over 8 000 000 bytes; the call ran, ask for a smaller page |
+| `RESPONSE_TOO_LARGE` | `request` / `serviceRequest` answer over 8 000 000 bytes, or over 64 MiB with `responseType: 'bytes'`; the call ran, ask for a smaller page |
 
 
 ### 1.4 Field limits (client clamps before send)
@@ -683,13 +699,13 @@ At least one of `label`, `title`, `status`, `fields`. Unknown keys are refused. 
 | `parseHostMessage` / `parseGuestMessage` (`@openchamber/sdk/schemas`)                                             | Host-side typed parse              |
 | `hostMessageSchema` / `guestMessageSchema` (`@openchamber/sdk/schemas`)                                           | Zod schemas for `postMessage` data |
 | `clampAttachRequest` / `clampStartSessionRequest` / `clampPromptRequest`                                          | Enforce field max lengths          |
-| `isGuestRequestPath` / `isGuestRequestResult` / `isStartSessionResult` / `isPromptResult` / `isServiceStatusResult` | Narrow result payloads             |
+| `isGuestRequestPath` / `isGuestRequestResult` / `isGuestServiceBytesResult` / `isStartSessionResult` / `isPromptResult` / `isServiceStatusResult` | Narrow result payloads             |
 | `isGuestAttachItem` / `isGuestMessageItem` / `isGuestSessionItem` / `isGuestLinkItem`                             | Narrow `ready.item`                |
 | `clampBadgeCount` / `guestActionsNeedConversation`                                                                | Badge range; whether declared actions need `conversation` |
 | `isHostRequestErrorCode` / `resolveHostRequestErrorCode`                                                          | Error code validation              |
 
 
-Constants: `OPENCHAMBER_SDK_CHANNEL`, `OPENCHAMBER_SDK_API_VERSION`, `HOST_LINEAR_API_ORIGIN`, `GUEST_*_MAX`, `GUEST_REQUEST_TIMEOUT_MS`, `GUEST_ACTIONS_MAX`, `GUEST_COMMANDS_MAX`, `GUEST_COMMAND_NAME`, `GUEST_TOOLS_MAX`, `GUEST_TOOL_MATCH`, `GUEST_TOOL_OUTPUTS`, `HOST_REQUEST_ERROR_CODES`, `SERVICE_STATUS_VALUES`, `SESSION_LIFECYCLE_PHASES`, `START_SESSION_SENT`.
+Constants: `OPENCHAMBER_SDK_CHANNEL`, `OPENCHAMBER_SDK_API_VERSION`, `HOST_LINEAR_API_ORIGIN`, `GUEST_*_MAX`, `GUEST_REQUEST_TIMEOUT_MS`, `GUEST_SERVICE_BYTES_TIMEOUT_MS`, `GUEST_ACTIONS_MAX`, `GUEST_COMMANDS_MAX`, `GUEST_COMMAND_NAME`, `GUEST_TOOLS_MAX`, `GUEST_TOOL_MATCH`, `GUEST_TOOL_OUTPUTS`, `HOST_REQUEST_ERROR_CODES`, `SERVICE_STATUS_VALUES`, `SESSION_LIFECYCLE_PHASES`, `START_SESSION_SENT`.
 
 Wire messages added for these: host → guest `resolve` (`{ id, payload: { command, args } }`), guest → host `resolve-result` (`{ id, payload: { item } | { error } }`, no `result` comes back) and `badge` (`{ count }`).
 
@@ -705,6 +721,7 @@ Panel → `serviceRequest` → host → `127.0.0.1:port` → service process →
 | Panel call                                      | Role                             |
 | ----------------------------------------------- | -------------------------------- |
 | `serviceRequest({ method, path, query?, body? })` | Proxy to this guest's service only |
+| `serviceRequest({ method, path, query?, bytes?, responseType: 'bytes' })` | The same call with a file in the request, the answer, or both |
 | `serviceStatus()`                                 | Lifecycle state                  |
 
 

@@ -669,6 +669,26 @@ describe('sleep compaction', () => {
     expect(requests.some((request) => request.route.endsWith('/compact'))).toBe(false);
   });
 
+  it('waits again when the history has a turn it never saw, or the cache turns out longer than it thought', async () => {
+    const otherServer = setup({ turnEndedAt: 1_000, trailing: [{ type: 'user', time: { created: 50_000 } }] });
+    await otherServer.idle();
+    await otherServer.fire();
+    expect(otherServer.requests.some((request) => request.route.endsWith('/compact'))).toBe(false);
+    await vi.waitFor(() => expect(otherServer.timers).toHaveLength(2));
+    expect(otherServer.timers[1].delay).toBe(49_000);
+
+    let model = { id: 'fable', providerID: 'claude-agent', cacheLifetimeMs: null, window: null };
+    const listLoading = setup({ model: () => model });
+    await listLoading.idle();
+    expect(listLoading.timers[0].delay).toBe(330_000);
+    model = { ...model, cacheLifetimeMs: 60 * 60_000 };
+    listLoading.tick(330_000);
+    await listLoading.timers[0].run();
+    expect(listLoading.requests.some((request) => request.route.endsWith('/compact'))).toBe(false);
+    await vi.waitFor(() => expect(listLoading.timers).toHaveLength(2));
+    expect(listLoading.timers[1].delay).toBe(60 * 60_000 + 30_000 - 330_000);
+  });
+
   it('stands down when a turn starts while it is checking', async () => {
     let runtime;
     const turnStarts = () => runtime.processPayload({ type: 'session.status', properties: { sessionID: 'ses_lead', status: { type: 'busy' } } }, '/repo');
@@ -788,8 +808,8 @@ describe('handing a session to a lead', () => {
   });
 
   it('refuses a lead, a session another one runs and the lead itself, and undoes the permissions when the link fails', async () => {
-    const refused = setup({ sessions: { ses_other_lead: LEAD, ses_theirs: { openchamber: { kind: 'operator-child', parentID: 'ses_x' } } } });
-    for (const sessionId of ['ses_other_lead', 'ses_theirs', 'ses_lead']) {
+    const refused = setup({ sessions: { ses_other_lead: LEAD, ses_theirs: { openchamber: { kind: 'operator-child', parentID: 'ses_x' } }, ses_hubs: { openchamber: { kind: 'operator-child', remoteOwner: { hub: 'hub-server-id-0123456789', hubLabel: 'Laptop', sessionId: 'ses_hubparent' } } } } });
+    for (const sessionId of ['ses_other_lead', 'ses_theirs', 'ses_hubs', 'ses_lead']) {
       await expect(refused.handover.handOver(sessionId, 'ses_lead')).rejects.toHaveProperty('status');
     }
     await expect(refused.handover.handOver('ses_old', 'ses_old')).rejects.toMatchObject({ status: 400 });

@@ -17,6 +17,7 @@ import {
   OPENCHAMBER_SDK_CHANNEL,
   type AttachIssueRequest,
   type GuestItem,
+  type GuestModelRef,
   type GuestPopoverRequest,
   type PromptRequest,
   type PromptResult,
@@ -29,6 +30,7 @@ import {
   type GuestConnection,
   type GuestMessage,
   type GuestRequest,
+  type GuestServiceRequest,
   type GuestSettings,
   type HostMessage,
   type HostReadyContext,
@@ -48,6 +50,7 @@ import type { GuestOpenCommitResult } from '@/lib/guests/open-commit';
 import type { GuestOpenSurfaceResult } from '@/lib/guests/open-surface';
 import type { GuestOpenWalkthroughResult } from '@/lib/guests/open-walkthrough';
 import type { GuestRequestProxyResult } from '@/lib/guests/oauth';
+import type { GuestServiceProxyResult } from '@/lib/guests/service';
 
 import { isContextPanelMode, type ContextPanelMode } from '@/lib/surfaces/modes';
 
@@ -62,6 +65,7 @@ type HostBridgeEffects = {
   shellStop: (request: { shellId: string }) => Promise<GuestShellStopResult>;
   microphoneOpen: (sampleRate: number) => Promise<void>;
   microphoneClose: () => void;
+  pickModel: (current: GuestModelRef | null) => Promise<GuestModelRef | null>;
   storage: (request: GuestStorageRequest) => Promise<GuestStorageResult>;
   setStatusControls: (controls: GuestStatusControl[]) => void;
   openSession: (sessionId: string, messageId?: string) => void | Promise<void>;
@@ -86,7 +90,7 @@ type HostBridgeEffects = {
   oauthStart: () => Promise<boolean>;
   oauthDisconnect: () => Promise<boolean>;
   request: (request: GuestRequest) => Promise<GuestRequestProxyResult>;
-  serviceRequest: (request: GuestRequest) => Promise<GuestRequestProxyResult>;
+  serviceRequest: (request: GuestServiceRequest) => Promise<GuestServiceProxyResult>;
   serviceStatus: () => Promise<
     | { ok: true; result: { status: import('@openchamber/sdk').ServiceStatus } }
     | { ok: false; code: HostRequestErrorCode; message: string }
@@ -284,6 +288,7 @@ export const answerGuestMessage = async (
     case 'shell-stop': return okResult(message.id, await effects.shellStop(message.payload));
     case 'microphone-open': await effects.microphoneOpen(message.payload.sampleRate); return okResult(message.id, { opened: true });
     case 'microphone-close': effects.microphoneClose(); return okResult(message.id);
+    case 'pick-model': return okResult(message.id, { model: await effects.pickModel(message.payload.current ?? null) });
     case 'storage': return okResult(message.id, await effects.storage(message.payload));
     case 'status-controls': effects.setStatusControls(message.payload.controls); return okResult(message.id);
     case 'open-session': await effects.openSession(message.payload.sessionId, message.payload.messageId); return okResult(message.id);

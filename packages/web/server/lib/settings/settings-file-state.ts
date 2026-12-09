@@ -226,5 +226,13 @@ export const createSettingsFileState = ({
     if (document !== undefined && getRevision(source) === revision) reported.set(source, document);
   };
   const isUnreadable = (source: SettingsFileSource) => failures.has(source);
-  return { read, readForWrite, acknowledge, watch, readReported, readAccepted, hasUnreportedChanges, getRevision, getPendingChangedKeys, markReported, isUnreadable, takeSetAsideFiles };
+  const validate = (source: SettingsFileSource, text: string) => { parse(source, text); };
+
+  const readAuthoritativeSkillCatalogs = async () => {
+    const current = await read('settings');
+    if (current.status === 'failed') throw new Error('Cannot read skill catalogs from settings.json');
+    return current.document?.skillCatalogs;
+  };
+
+  return { read, readForWrite, validate, acknowledge, watch, readReported, readAccepted, hasUnreportedChanges, getRevision, getPendingChangedKeys, markReported, isUnreadable, takeSetAsideFiles, readAuthoritativeSkillCatalogs };
 };

@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import { fingerprintRemoteUrl } from '../source-control/url-redaction.js';
 import { readWorktreeDirectorySetting } from '../opencode/config-files.js';
 import { readProjectStartCommand } from '../opencode/project-start-command.js';
+import { carryProjectFiles } from '../node-self/project-files.js';
 import { normalizeGitOutputPath } from './output-path.js';
 import { readStatusLayoutSeparately, runRepositoryProbe } from './status-layout.js';
 import { stripGitStartupWarnings } from './startup-warnings.js';
@@ -25,6 +26,7 @@ import { spawnGit, type GitExecOptions, type GitProcess } from '../git-process/i
 import { readWorktreeTopologyFingerprint } from './worktree-fingerprint.js';
 import { readIsLinkedWorktree } from './worktree-type.js';
 import { createWorktreeRegistry } from './worktree-registry.js';
+import { markCreateCommand, readCreateCommand, removeWithCreateCommandLock } from './create-command-lock.js';
 import { createSubmoduleArchive } from './worktree-archive-submodules.js';
 import {
   WORKTREE_ARCHIVE_REF_PREFIX, assertWorktreeArchiveId, formatWorktreeArchiveMessage, parseArchivedSubmodules, parseWorktreeArchiveMessage, sessionIdListSchema,
@@ -43,6 +45,7 @@ import { contributorProvenanceResult, createWorktreeResume } from './worktree-re
 import { cleanBranchName, existingBranchLocalRefs, parseRemoteBranchRef } from './existing-branch-refs.js';
 import { createStashOperations } from './stash.js';
 import { decodeDetectedText } from '../fs/text-encoding.js';
+import { RESOLVED_WORKTREE_START_COMMIT } from './service-contracts.js';
 import type { SimpleGit, BranchSummary, FileStatusResult, RemoteWithRefs } from 'simple-git';
 import type { ChildProcess } from 'node:child_process';
 import type { Readable } from 'node:stream';
@@ -413,7 +416,7 @@ const resolveGitBinary = () => {
   return resolvedGitBinary;
 };
 
-const getGitBinary = () => resolveGitBinary();
+export const getGitBinary = () => resolveGitBinary();
 
 let gitEnvironment: GitEnvironment | null = null;
 
@@ -460,7 +463,7 @@ const directoryEnvironmentForGit = async (directory: string) => {
   return Object.fromEntries(Object.entries(variables).filter(([name]) => !isKeptOutOfGitOverlay(name)));
 };
 
-const buildGitEnv = async (directory: string) => {
+export const buildGitEnv = async (directory: string) => {
   const inherited = stripAppImageLauncherEnv({ ...process.env });
   const variables = await directoryEnvironmentForGit(directory);
   const env = variables ? overlayEnvironment(inherited, variables) : inherited;
@@ -1884,7 +1887,7 @@ const createWorktreeWithCommand = async ({ primaryWorktree, directory, branch, b
     env: { WORKTREE_PATH: directory, WORKTREE_BRANCH: branch },
   });
   const found = await findWorktreeAtPath(primaryWorktree, directory);
-  if (found) await markWorktreeCreatedByCommand(found.path, found.path === directory ? '' : directory);
+  if (found) await markCreateCommand(await worktreeCreatedByCommandMarkPath(found.path), found.path === directory ? '' : directory);
   if (!result.success) {
     throw failure(`Worktree create command failed: ${shownCommandFailure(result, WORKTREE_CREATE_COMMAND_OUTPUT_MAX_CHARS)}`);
   }
@@ -1914,21 +1917,6 @@ const worktreeCreatedByCommandMarkPath = async (worktreeDirectory: string) => {
   return gitDir.success ? path.join(normalizeGitOutputPath(gitDir.stdout.trim()), CREATED_BY_COMMAND_MARK) : null;
 };
 
-const markWorktreeCreatedByCommand = async (worktreeDirectory: string, link: string) => {
-  const markPath = await worktreeCreatedByCommandMarkPath(worktreeDirectory);
-  if (!markPath) return;
-  await fsp.writeFile(markPath, link).catch((error) => {
-    console.warn('Failed to mark a worktree made by the create command:', error instanceof Error ? error.message : String(error));
-  });
-};
-
-const readWorktreeCreatedByCommand = async (worktreeDirectory: string) => {
-  const markPath = await worktreeCreatedByCommandMarkPath(worktreeDirectory).catch(() => null);
-  if (!markPath) return null;
-  const link = await fsp.readFile(markPath, 'utf8').catch(() => null);
-  return link === null ? null : { link: link.trim() };
-};
-
 const samePathOf = async (input: string) => path.join(await canonicalPath(path.dirname(input)), path.basename(input));
 
 const removeCreateCommandLink = async (link: string | undefined, worktreeDirectory: string) => {
@@ -1946,6 +1934,7 @@ const removeCreateCommandLink = async (link: string | undefined, worktreeDirecto
 };
 
 const runWorktreeStartScripts = async (directory: string, projectDirectory: string, startCommand: string | undefined, signal: AbortSignal) => {
+  await carryProjectFiles(projectDirectory, directory, runGitCommand);
   const projectStart = await readProjectStartCommand(projectDirectory);
   if (projectStart) {
     const projectResult = await runWorktreeStartCommand(directory, projectStart, { signal });
@@ -1956,9 +1945,7 @@ const runWorktreeStartScripts = async (directory: string, projectDirectory: stri
   }
 
   const extraCommand = String(startCommand || '').trim();
-  if (!extraCommand) {
-    return;
-  }
+  if (!extraCommand) return;
   const extraResult = await runWorktreeStartCommand(directory, extraCommand, { signal });
   if (!extraResult.success) {
     console.warn('Worktree start command failed:', extraResult.message || extraResult.stderr || extraResult.stdout);
@@ -4828,7 +4815,7 @@ export async function validateWorktreeCreate(directory: string, input: WorktreeC
 
       const parsedRemoteRef = await resolveRemoteBranchRef(context.primaryWorktree, startRef);
       if (startRef && startRef !== 'HEAD') {
-        if (parsedRemoteRef && ensureRemoteName && ensureRemoteUrl && ensureRemoteName === parsedRemoteRef.remote) {
+        if (!input[RESOLVED_WORKTREE_START_COMMIT] && parsedRemoteRef && ensureRemoteName && ensureRemoteUrl && ensureRemoteName === parsedRemoteRef.remote) {
           const remoteCheck = await checkLocalRemoteBranchExists(
             context.primaryWorktree,
             parsedRemoteRef.remote,
@@ -4840,7 +4827,7 @@ export async function validateWorktreeCreate(directory: string, input: WorktreeC
               message: `Remote branch is not available locally: ${parsedRemoteRef.remoteRef}`,
             });
           }
-        } else if (parsedRemoteRef) {
+        } else if (!input[RESOLVED_WORKTREE_START_COMMIT] && parsedRemoteRef) {
           const remoteCheck = await ensureLocalRemoteBranchRef(
             context.primaryWorktree,
             parsedRemoteRef.remote,
@@ -4853,7 +4840,7 @@ export async function validateWorktreeCreate(directory: string, input: WorktreeC
             });
           }
         } else {
-          const startRefExists = await runGitCommand(context.primaryWorktree, ['rev-parse', '--verify', '--quiet', startRef]);
+          const startRefExists = await runGitCommand(context.primaryWorktree, ['rev-parse', '--verify', '--quiet', input[RESOLVED_WORKTREE_START_COMMIT] ? `${input[RESOLVED_WORKTREE_START_COMMIT]}^{commit}` : startRef]);
           if (!startRefExists.success) {
             errors.push({
               code: 'start_ref_not_found',
@@ -5119,10 +5106,9 @@ async function attachGitWorktreeToCandidateWithoutRemoteRollback(context: Worktr
       throw new Error(`Branch is already checked out in ${inUse.worktree}`);
     }
 
+    const checkoutStart = input[RESOLVED_WORKTREE_START_COMMIT] ? `${input[RESOLVED_WORKTREE_START_COMMIT]}^{commit}` : startRef;
     worktreeAddArgs.push('-b', localBranch, candidate.directory);
-    if (startRef && startRef !== 'HEAD') {
-      worktreeAddArgs.push(startRef);
-    }
+    if (checkoutStart !== 'HEAD') worktreeAddArgs.push(checkoutStart);
 
     const parsedRemoteStartRef = await resolveRemoteBranchRef(context.primaryWorktree, startRef);
     if (parsedRemoteStartRef) {
@@ -5134,7 +5120,7 @@ async function attachGitWorktreeToCandidateWithoutRemoteRollback(context: Worktr
       };
       checkoutRemoteName = parsedRemoteStartRef.remote;
     }
-    branchStart = { start: startRef && startRef !== 'HEAD' ? startRef : 'HEAD', noTrack: Boolean(parsedRemoteStartRef) };
+    branchStart = { start: checkoutStart, noTrack: Boolean(parsedRemoteStartRef) };
   }
 
   if (mode === 'existing' && ensureRemoteName && ensureRemoteUrl) {
@@ -5355,7 +5341,7 @@ const preparePublishedLocalBranchSource = async (context: WorktreeProjectContext
 };
 
 const prepareWorktreeCreateSource = async (context: WorktreeProjectContext, input: WorktreeCreateInput = {}) => {
-  if (input?.mode === 'existing') {
+  if (input?.mode === 'existing' || input?.[RESOLVED_WORKTREE_START_COMMIT]) {
     return { input, sourceFetchFailed: false };
   }
 
@@ -5872,8 +5858,8 @@ const replaceWorktreeGitDirectoryLink = async (primaryWorktree: string, worktree
   };
 };
 
-const removeGitWorktreeWhenFree = async (primaryWorktree: string, worktreePath: string, targetCanonical: string, releaseInstance: () => Promise<void>, overrideLock = false) => {
-  const removeArgs = ['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', ...(overrideLock ? ['--force'] : []), worktreePath];
+const removeGitWorktreeWhenFree = async (primaryWorktree: string, worktreePath: string, targetCanonical: string, releaseInstance: () => Promise<void>, forceFlags: string[]) => {
+  const removeArgs = ['-c', 'core.longpaths=true', 'worktree', 'remove', ...forceFlags, worktreePath];
   for (let attempt = 0; ; attempt += 1) {
     await directoryReachability.assertReachable(worktreePath);
     await worktreeRegistry.assertEnumerable(primaryWorktree);
@@ -5998,6 +5984,8 @@ export async function removeWorktree(directory: string, input: WorktreeRemovalIn
   };
 
   if (!matchedEntry?.worktree) {
+    if (input.registeredOnly) throw new Error('Not a registered worktree of this repository');
+    if (input.keepUncommittedChanges && await checkPathExists(targetDirectory)) throw new Error('Git does not list this folder as a worktree. Its files were kept.');
     await removeManagedOrphan({ registered: false });
     return true;
   }
@@ -6005,7 +5993,7 @@ export async function removeWorktree(directory: string, input: WorktreeRemovalIn
   await runWorktreeTeardown(matchedEntry.worktree, input?.teardownCommand, input?.isContributorCheckout);
 
   await clearWorktreeBootstrapState(matchedEntry.worktree, bootstrapStore);
-  const createdByCommand = await readWorktreeCreatedByCommand(matchedEntry.worktree);
+  const createdByCommand = await readCreateCommand(await worktreeCreatedByCommandMarkPath(matchedEntry.worktree));
   const settleRemoval = trackWorktreeRemoval(targetCanonical);
   const releaseInstance = () => disposeWorktreeInstanceBestEffort(input?.disposeInstance, matchedEntry.worktree);
   try {
@@ -6013,9 +6001,10 @@ export async function removeWorktree(directory: string, input: WorktreeRemovalIn
 
     const restoreGitDirectoryLink = await replaceWorktreeGitDirectoryLink(context.primaryWorktree, matchedEntry.worktree);
     try {
-      const overrideLock = matchedEntry.locked === true && createdByCommand !== null;
-      const removedByGit = await removeGitWorktreeWhenFree(context.primaryWorktree, matchedEntry.worktree, targetCanonical, releaseInstance, overrideLock);
+      const removedByGit = await removeWithCreateCommandLock(createdByCommand?.markPath, () =>
+        removeGitWorktreeWhenFree(context.primaryWorktree, targetDirectory, targetCanonical, releaseInstance, input.keepUncommittedChanges ? [] : ['--force']));
       if (!removedByGit) {
+        if (input.keepUncommittedChanges && await checkPathExists(targetDirectory)) throw new Error('Git left files in the worktree. Its files were kept.');
         await removeManagedOrphan({ registered: true });
       }
       await removeCreateCommandLink(createdByCommand?.link, matchedEntry.worktree);

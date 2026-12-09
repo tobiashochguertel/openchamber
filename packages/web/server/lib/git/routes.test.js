@@ -92,7 +92,9 @@ const createRouteRegistry = () => {
         routes.set(`PUT ${routePath}`, handler);
       },
       delete(routePath, handler) {
-        routes.set(`DELETE ${routePath}`, handler);
+        for (const path of [routePath].flat()) {
+          routes.set(`DELETE ${path}`, (req, ...args) => handler({ path, ...req }, ...args));
+        }
       },
     },
     getRoute(method, routePath) {
@@ -1119,6 +1121,10 @@ describe('git worktree removal instance disposal', () => {
       directory: '/repo/wt',
       deleteLocalBranch: false,
       disposeInstance: undefined,
+      isContributorCheckout: undefined,
+      keepUncommittedChanges: true,
+      registeredOnly: false,
+      teardownCommand: undefined,
     }, { bootstrapStore: worktreeBootstrapStore });
   });
 });
@@ -1143,10 +1149,12 @@ describe('git routes status discovery', () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual({
       isGitRepository: false,
-      files: [],
-      branch: null,
+      current: '',
+      tracking: null,
       ahead: 0,
       behind: 0,
+      files: [],
+      isClean: true,
     });
     expect(gitLibraries.getStatus).not.toHaveBeenCalled();
   });
@@ -1581,7 +1589,7 @@ describe('batched project reads', () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual({ projects: [
       { directory: '/repo-a', isGitRepository: true, status: { isGitRepository: true, branch: 'b-/repo-a', files: [], ahead: 0, behind: 0 }, root: '/repo-a/root' },
-      { directory: '/plain', isGitRepository: false, status: { isGitRepository: false, files: [], branch: null, ahead: 0, behind: 0 }, root: null },
+      { directory: '/plain', isGitRepository: false, status: { isGitRepository: false, current: '', tracking: null, ahead: 0, behind: 0, files: [], isClean: true }, root: null },
       { directory: '/repo-b', isGitRepository: true, status: { isGitRepository: true, branch: 'b-/repo-b', files: [], ahead: 0, behind: 0 }, root: '/repo-b/root' },
     ] });
     expect(gitLibraries.getStatus).toHaveBeenCalledWith('/repo-a');

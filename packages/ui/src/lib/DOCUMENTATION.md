@@ -1,5 +1,9 @@
 # Hosted surface selection
 
+The VS Code host stamps its sidebar or editor role and session-tabs setting in
+the bootstrap. Restored session tabs carry a validated session id or draft
+target. The host uses the same draft schema for sidebar requests and restoration.
+
 ## Ownership
 
 `runtimeSurface.ts` owns the choice between the mobile and desktop app shells in a hosted browser. It stamps the answer on `window` at boot, and every `isMobileSurfaceRuntime()` caller reads that answer. Capacitor, Electron and VS Code have fixed surfaces and skip the heuristic. The live tablet layout inside the mobile shell belongs to `useTabletLayout` in `device.ts`.
@@ -9,6 +13,7 @@
 - An explicit stamp or `?surface=` override wins over the heuristic, and an override stops the resize watcher.
 - Rotating a phone never changes its surface, so it never reloads the document.
 - Tablets and fine-pointer touch desktops follow the viewport width: a coarse-pointer tablet is mobile up to 768 CSS px wide, so rotating it can still reload into the other shell.
+- Hover styles follow the device class `device.ts` puts on the root. Under `device-desktop` an element under the pointer gets them whatever the browser reports; under `device-mobile`, `device-tablet` or no class they need `@media (hover: hover)` (the `hover` variant in `index.css`). A hover rule written by hand in a stylesheet carries the same two conditions.
 
 ## Decisions
 
@@ -23,6 +28,10 @@ A rotated phone's viewport and `screen.width` both report the long side, so a wi
 ### Why the short-side rule reads only `(pointer: coarse)` and not the wider touch check
 
 `hover: none` and touch points also match touch laptops driven by a mouse. On those the short side would keep the mobile shell at full width, so they stay on the viewport width rule.
+
+### Why hover styles on desktop follow `:hover` and not only `@media (hover: hover)`
+
+Tailwind puts every `hover:` style behind `@media (hover: hover)`, and Chromium on Windows answers `hover: none` on a touch-first machine while a mouse is hovering. The desktop layout was already chosen for that machine, yet every control a row reveals on hover stayed invisible, with its tooltip still opening. The media check alone stays for phones and tablets, where a tap would otherwise leave the hover style stuck on the tapped control.
 
 # OpenChamber control stream
 
@@ -46,17 +55,23 @@ HMR can serve the UI and API from different origins while its local proxy URL to
 
 ## Ownership
 
-`chunkLoadRecovery.ts` owns import retries and recovery navigation; callers own their fallback.
+`chunkLoadRecovery.ts` owns import retries and the signal that a part of the app failed to load. `usePartLoadFailedNotice` turns that signal into the notice in the main window, the mobile app and the mini chat; callers of `importWithChunkRecovery` own their fallback.
 
 ## Invariants
 
-Imports retry once by default. Browser failures can reload; VS Code never navigates. `reloadOnFailure: false` preserves retries and errors while leaving navigation to the caller.
+- Every on-demand view goes through `lazyWithChunkRecovery`. The exceptions are the file previews in `views/files/view/LazyFileArtifacts.tsx` (see `views/files/DOCUMENTATION.md`) and the dev-only motion panel.
+- An import retries once. When it still fails with a missing-file error, the page is never reloaded: the user gets one notice with a Reload button, and a lazy view renders nothing, so the screen around it and any unsaved text stay. Other errors still reach the nearest error boundary.
+- VS Code shows no notice and its lazy views keep throwing: its webview inlines dynamic imports and cannot reload.
 
 ## Decisions
 
-### Why detached work can opt out of recovery navigation
+### Why a notice and not an automatic reload
 
-Image capture still needs the page after its source fallback succeeds, so detached loading preserves the page. Screen recovery stays unchanged.
+A tab left open across a server update asks for files the new build no longer has. Reloading by itself dropped whatever lived only in memory, such as an unsent question or a file edit before its autosave. The notice lets the user save first and reload when ready. Startup imports in `packages/web/src/*main.tsx` go through `importAtStartup` and do not reload either: before the app mounts there is no notice to show, so a missing file replaces the page with "OpenChamber didn't load" and a Reload button, in the stored language (`i18n/bootstrap.ts`). The entrypoints run through `startApp`, which logs a failed start once and leaves no unhandled rejection. A page left blank told the user nothing, and an automatic reload loops while the server is down.
+
+### Why a failed lazy view renders nothing
+
+Throwing sent the failure to the nearest error boundary, which on the phone is the whole drawer and on the desktop the whole window. Rendering nothing keeps the rest of the screen, and the notice says what to do. `React.lazy` keeps the result, so the view stays empty until the reload. An extension's chat block and its Work Status section have their own error line in place, so they load through `LazyPluginPaneWithOwnFallback`: it raises the same notice and still throws to that line.
 
 # Markdown plain-text projection
 
@@ -207,7 +222,7 @@ The library owns shared session metadata readers, runtime transport and credenti
 - Fetches captured for a retired runtime use their captured transport and never resolve through the active runtime's replacement bridge. Read ownership survives a transport change within one instance, but not an instance switch away and back.
 - Runtime keys use normalized bare-origin spelling and cache only against unchanged raw inputs. Disconnected keys own no persisted client state; VS Code's bridge-only `url:default` is its connected identity. Relay activation precedes token minting because the mint itself needs the tunnel.
 - Electron's read-only preload values describe the initial host. A runtime switch sets the URL-token issuer and credentials together and renews the shared token. A pending guest mint survives a route change within its runtime. The local proxy token uses its explicit local origin.
-- URL auth refresh has one scheduler while consumers exist. Concurrent mints share a request and replace the old token atomically; remaining lifetime avoids device/server clock skew. Guest package tokens are fresh per mount and scoped to one guest because frame scripts can read their URLs.
+- URL auth refresh has one scheduler while consumers exist. Concurrent mints share one bounded 8 s flight (covering credential lookup, direct or relay fetch, and JSON body reads through a plain `AbortController` timer for pre-17.4 iOS WebView compatibility) and replace the old token atomically; remaining lifetime avoids device/server clock skew. Callers that pass an `AbortSignal` settle independently on cancel: while other waiters remain the shared flight continues up to its deadline, and when the last waiter leaves the flight detaches and aborts immediately without clearing unrelated tokens. Stale and abandoned flights check flight identity, abandonment, and auth generation before writing or clearing tokens. Guest package tokens are fresh per mount, scoped to one guest because frame scripts can read their URLs, and carry one total deadline across same-runtime credential retries.
 - Browser-owned assets cannot attach runtime headers or enter the relay. Runtime asset reads bound retained bytes even without a trustworthy content length. Raster images may use blob URLs; SVG uses an opaque-origin data URL because opening a blob SVG could execute with the app's origin beyond the route's CSP.
 - Rollback remains assigned to its creating runtime. Disconnected owners retain failed cleanup for their next connection without polling.
 - Pairing redeems one one-time secret over the first working transport. Relay trust pins a public P-256 key, retains no private JWK members, preserves endpoint paths, and never persists the one-time infrastructure grant.
@@ -216,6 +231,7 @@ The library owns shared session metadata readers, runtime transport and credenti
 - Relay probes span transient tunnel reconnects within one total deadline and stop on terminal refusal. Successful callers may take ownership of the live tunnel; other results close it. Displayed latency measures a request on the established tunnel, excluding handshake cost.
 - Host status outlives the switcher and publishes immutable snapshots. Per-host generations and explicit switch results supersede older probes, each answer publishes independently, and only an authoritative configured-host list removes statuses. Snapshots carry which hosts have a probe in flight; a background recheck marks its hosts pending without counting as probing and without marking the cached result stale for a switch, so a periodic recheck neither locks the Refresh control nor turns an instant switch into a check dialog.
 - Local desktop identity comes from the shell's reported server, never the page origin. Relays match by stable runtime key because their virtual API bases share the window origin; unconfigured addresses display only with credential redaction.
+- Desktop connects to an account machine through `importDesktopHostFromAccount`, sharing pairing's redeem loop: direct routes first (HTTPS before HTTP), then the relay, the grant posted to `/api/client-auth/account-grant/redeem`. The host keeps the machine's `instanceId` (also kept by the shell's `buildStoredHostEntry`) and a later connect to the same instance updates that host instead of adding one. `connectDesktopAccountMachine` saves and activates it and returns `rejected` when some route answered below 500 without a token (no account on the host, a refused or spent grant, no access); every other failure, including activation after a successful save, returns `unreachable`.
 - Desktop capabilities depend on trusted local page identity even while a remote API is selected. Mini Chat and notification links preserve the owning instance; queued shell actions are consumed once, and one failure does not block later actions. Pairing changes the default only when none exists.
 - Desktop startup waits for a valid native boot outcome, while a usable app shell need not wait for OpenCode initialization. Recovery before the local HTTP origin exists requires native restart. Update install failures propagate their actionable cause, and native update completion verifies its target version after reauthentication.
 - Which URL schemes count as links to another app is one rule, `appLinkSchemes.ts`, read by the chat and by the VS Code extension host. Inside VS Code it also excludes `command:`, `vscode:`, `vscode-insiders:`, `vscode-*` and the editor's own URI scheme from the bootstrap config, because the host refuses them; the chat must never offer a link the host refuses.

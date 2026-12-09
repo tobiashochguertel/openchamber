@@ -22,9 +22,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import { toast } from '@/components/ui/toast';
+import { useShowTrackerItem } from '@/components/sourceBoard/openTrackerItem';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { isGuestIconName } from '@/lib/guests/icon';
-import { openGuestUrl } from '@/lib/guests/open-url';
+import { openGuestLink } from '@/lib/guests/open-url';
 import {
   createGuestStatusViewReader,
   postGuestStatusAction,
@@ -388,7 +389,7 @@ const Line: React.FC<{ row: Extract<GuestStatusRow, { kind: 'line' }> }> = ({ ro
     <span dir="auto" tabIndex={labelTooltip ? 0 : undefined} className={cn('min-w-0 truncate', row.content ? 'w-24 shrink-0' : 'flex-1')}>{row.label}</span>
   );
   const body = (
-    <div className={cn('flex w-full items-center gap-2 rounded-md text-start text-[13px] text-muted-foreground', touch ? 'min-h-7 px-2.5' : 'h-7 px-1')} tabIndex={rowTooltip ? 0 : undefined}>
+    <div className={cn('flex min-h-7 w-full items-center gap-2 rounded-md text-start text-[13px] text-muted-foreground', touch ? 'px-2.5' : 'px-1')} tabIndex={rowTooltip ? 0 : undefined}>
       {row.dot ? <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: strokeColor(row.dot) }} /> : null}
       {icon ? <Icon name={icon} className="size-[13px] shrink-0 text-muted-foreground" /> : null}
       {labelTooltip ? <RowTooltip text={labelTooltip}>{label}</RowTooltip> : label}
@@ -418,6 +419,7 @@ export const GuestStatusViewBody: React.FC<{
   onStatusControls: (binding: GuestStatusControlBinding | null) => void;
 }> = ({ guestId, source, directory, sessionId, onStatusControls }) => {
   const { t, locale } = useI18n();
+  const showTrackerItem = useShowTrackerItem();
   const { view, failure, refresh } = useGuestStatusView(guestId, source.path, source.interval, directory, sessionId, locale);
   const [busy, setBusy] = React.useState<ReadonlySet<string>>(EMPTY_SET);
   const [chosen, setChosen] = React.useState<ReadonlyMap<string, string>>(EMPTY_CHOICES);
@@ -452,8 +454,8 @@ export const GuestStatusViewBody: React.FC<{
   }, [directory, guestId, locale, refresh, sessionId, source.path, t]);
 
   const openUrl = React.useCallback((url: string) => {
-    void openGuestUrl(url, directory, true);
-  }, [directory]);
+    void openGuestLink(url, directory, true, showTrackerItem);
+  }, [directory, showTrackerItem]);
 
   const viewControls = view?.controls;
   const controls = React.useMemo(() => viewControls?.map((control) => {

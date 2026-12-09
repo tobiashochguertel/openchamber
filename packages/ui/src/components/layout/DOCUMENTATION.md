@@ -7,6 +7,10 @@ frames, file tree, project-action controls and extension hosts. The tab store,
 its scopes and seeding belong to `stores/DOCUMENTATION.md`
 (`useSessionTabsStore`); surface implementations own their content and editors.
 
+## Project knowledge on a machine
+
+Project knowledge in a machine session uses the same Git identity match as the session's project icon. The hub reads and writes the matched project's notes, todos and plans in its existing store. The machine keeps its own knowledge; opening its session in the hub does not copy or overwrite either store.
+
 ## Context panel file tab menu
 
 The menu of a file tab in `ContextPanel.tsx` acts on the right-clicked tab,
@@ -18,6 +22,10 @@ client). VS Code does not mount `ContextPanel`, so it has no such menu.
 ## Context panel file tabs
 
 `ContextPanel` owns the open-file strip in each workspace zone. Its editor mounts `FilesView`, which has no tab row of its own. The file strip enables `SortableTabsStrip`'s `scrollWithWheel` option, so a regular vertical mouse wheel reaches tabs past either edge without changing the open file or showing a scrollbar. Other context panel tab modes keep their existing wheel behavior.
+
+## Context panel shared pages header
+
+The `pages` surface keeps its tab strip while the header has at least 24rem for it. Narrower, as on a phone, `ContextPagesHeader` shows one title in its place: the surface's name on the list, or a back arrow to the list and the open page's title. The switch is a container query on the header, so a narrow desktop panel gets the same and nothing re-renders on resize. Open pages stay tabs underneath and reachable from the list, which shows every received page.
 
 ## Context panel window
 
@@ -76,7 +84,8 @@ new-session draft decline it.
   edge fade while tabs hide behind it.
 - A long title fades out at its end (`.session-tab-title` in `index.css`)
   rather than ending in an ellipsis, which read as clutter next to the state
-  mark.
+  mark. Only the wrapper clips the title. Its mask has vertical room for the
+  letter tails, offset by a negative margin so the title stays centered.
 - The running or unread mark sits at the tab's end and takes room only while
   shown. The project icon sits at the start; on hover or keyboard focus the
   close button takes its slot, so the tab reserves no room for a control.
@@ -331,6 +340,9 @@ so it survives the sidebar closing and reopening. A folder change remounts the t
   bootstrap catches up with connection state posted before listener registration
   and completes only after live provider and agent loads; persisted catalogs
   cannot mark a cold start complete.
+- With VS Code session tabs enabled, the sidebar uses the compact session list
+  at every width and mounts no chat. The editor chat waits for its own session
+  directory before selecting the restored session or a notification's reply.
 
 ## Decisions
 

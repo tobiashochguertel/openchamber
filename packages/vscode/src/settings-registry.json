@@ -258,6 +258,18 @@
     "autoDeleteAfterDays": {
       "scope": "instance"
     },
+    "nodeAgentSlots": {
+      "scope": "instance"
+    },
+    "autoIncludesLocal": {
+      "scope": "instance"
+    },
+    "nodeProjectsRoot": {
+      "scope": "instance"
+    },
+    "machinePreviewDomain": {
+      "scope": "instance"
+    },
     "sessionRetentionOnlyArchived": {
       "scope": "instance"
     },
@@ -502,6 +514,12 @@
       "scope": "profile"
     },
     "keepEarlierReplies": {
+      "scope": "profile"
+    },
+    "keepStepNotes": {
+      "scope": "profile"
+    },
+    "expandAllSteps": {
       "scope": "profile"
     },
     "showTurnChangedFiles": {
@@ -895,6 +913,22 @@
     "notifyOnPullRequests": {
       "scope": "profile"
     },
+    "notifyOnWorkDone": {
+      "scope": "profile",
+      "surfaces": [
+        "web",
+        "desktop",
+        "mobile"
+      ]
+    },
+    "notifyOnWaitingOnYou": {
+      "scope": "profile",
+      "surfaces": [
+        "web",
+        "desktop",
+        "mobile"
+      ]
+    },
     "notifyOnError": {
       "scope": "profile"
     },
@@ -1042,6 +1076,10 @@
       "local": true
     },
     "gitSidebarWidth": {
+      "scope": "device",
+      "local": true
+    },
+    "gitShowAllRepositories": {
       "scope": "device",
       "local": true
     },

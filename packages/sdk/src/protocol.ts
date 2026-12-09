@@ -3,8 +3,10 @@ import { guestSessionContextSchema, guestSessionTokenTotalsSchema, guestSessionW
 import { guestStatusControlEventSchema, guestStatusControlsSchema } from './status-control-schemas.ts';
 import { guestPopoverClosedEventSchema, guestPopoverDataSchema, guestPopoverRequestSchema } from './popover-schemas.ts';
 import { GUEST_COMMIT_SHA, GUEST_WALKTHROUGH_BASE_MAX } from './navigation.ts';
+import { serviceBytesResultPayloadSchema, serviceRequestPayloadSchema } from './service-bytes-schemas.ts';
 import { guestOpenSessionPayloadSchema, guestOpenSurfacePayloadSchema } from './navigation-schemas.ts';
 import { GUEST_MICROPHONE_END_REASONS, GUEST_MICROPHONE_FRAME_MAX, GUEST_MICROPHONE_SAMPLE_RATE_MAX, GUEST_MICROPHONE_SAMPLE_RATE_MIN } from './microphone.ts';
+import { pickModelRequestSchema, pickModelResultSchema } from './model-picker-schemas.ts';
 import { GUEST_SHELL_END_STATUSES, GUEST_SHELL_ID_MAX, GUEST_SHELLS_MAX, GUEST_SHELL_OUTPUT_TAIL_MAX } from './shells.ts';
 
 import { OPENCHAMBER_SDK_API_VERSION, OPENCHAMBER_SDK_CHANNEL } from './api-version.ts';
@@ -196,12 +198,13 @@ const microphoneOpenResultPayloadSchema = z.object({
 });
 
 const hostResultPayloadSchema = z.union([
-  guestStorageResultSchema,
+  pickModelResultSchema, guestStorageResultSchema,
   guestWorkspaceSnapshotSchema, guestProjectIconSchema,
   shellOutputResultPayloadSchema,
   shellStopResultPayloadSchema,
   startSessionResultPayloadSchema,
   requestResultPayloadSchema,
+  serviceBytesResultPayloadSchema,
   promptResultPayloadSchema,
   serviceStatusResultPayloadSchema,
   fileReadResultPayloadSchema,
@@ -318,9 +321,10 @@ const readyPayloadSchema = z.object({
     deviceStorage: z.literal(true).optional(),
     statusControls: z.literal(true).optional(),
     popovers: z.literal(true).optional(),
-    lateGenerateResults: z.literal(true).optional(),
+    lateGenerateResults: z.literal(true).optional(), modelPicker: z.literal(true).optional(),
     microphone: z.literal(true).optional(),
     sessionLinks: z.literal(true).optional(),
+    serviceBytes: z.literal(true).optional(),
     openSessionAnchor: z.literal(true).optional(),
   }).optional(),
   device: deviceContextSchema.optional(),
@@ -660,12 +664,7 @@ export const guestMessageSchema = z.discriminatedUnion('type', [
     ...envelope,
     type: z.literal('service-request'),
     id: z.string().min(1),
-    payload: z.object({
-      method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
-      path: z.string().trim().min(1).max(GUEST_REQUEST_PATH_MAX).refine(isGuestRequestPath),
-      query: z.record(z.string().min(1).max(128), z.string().max(2_000)).optional(),
-      body: z.string().max(GUEST_REQUEST_BODY_MAX).optional(),
-    }),
+    payload: serviceRequestPayloadSchema,
   }),
   z.object({
     ...envelope,
@@ -775,6 +774,7 @@ export const guestMessageSchema = z.discriminatedUnion('type', [
     payload: z.object({ sampleRate: z.number().int().min(GUEST_MICROPHONE_SAMPLE_RATE_MIN).max(GUEST_MICROPHONE_SAMPLE_RATE_MAX) }).strict(),
   }),
   z.object({ ...envelope, type: z.literal('microphone-close'), id: z.string().min(1) }),
+  z.object({ ...envelope, type: z.literal('pick-model'), id: z.string().min(1), payload: pickModelRequestSchema }),
 ]);
 
 type ParsedHostMessage = z.infer<typeof hostMessageSchema>;

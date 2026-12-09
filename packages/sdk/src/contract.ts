@@ -2,8 +2,10 @@
 import { OPENCHAMBER_SDK_API_VERSION, OPENCHAMBER_SDK_CHANNEL } from './api-version.ts';
 import type { FileEditorChange, FileEditorDocument, FileSnapshotRequest, FileSnapshotResultPayload } from './file-editor.ts';
 import type { GuestMicrophoneEndReason, MicrophoneOpenRequest, MicrophoneOpenResult } from './microphone.ts';
+import type { GuestModelPickerFeatures, GuestPickModelMessage, PickModelResult } from './model-picker.ts';
 import type { OpenCommitRequest, OpenSurfaceOptions, OpenWalkthroughRequest } from './navigation.ts';
 import type { GuestSessionLinkFeatures, GuestSessionLinkMessages } from './session-links.ts';
+import type { GuestServiceRequest, GuestServiceResult } from './service-bytes.ts';
 import type { GuestRunningShellsSnapshot, GuestShellOutputRequest, GuestShellOutputResult, GuestShellStopResult, GuestShellsSubscription } from './shells.ts';
 import type { SessionSnapshot, GuestProjectIcon, GuestSessionWorktree, GuestStorageRequest, GuestStorageResult, GuestWorkspaceQuery, GuestWorkspaceSnapshot, GuestWorkspaceSubscription, GuestWorkspaceUpdate, GuestWorktree } from './workspace.ts';
 export type { SessionSnapshot } from './workspace.ts';
@@ -162,7 +164,7 @@ export type HostResultPayload =
   | GuestWorkspaceSnapshot | GuestProjectIcon
   | GuestShellOutputResult
   | GuestShellStopResult
-  | GuestRequestResult
+  | GuestServiceResult
   | StartSessionResult
   | PromptResult
   | ServiceStatusResult
@@ -171,7 +173,7 @@ export type HostResultPayload =
   | FileListResult
   | FileStatResult
   | GenerateResult
-  | MicrophoneOpenResult;
+  | MicrophoneOpenResult | PickModelResult;
 
 export const isStartSessionResult = (
   value: HostResultPayload | undefined,
@@ -197,8 +199,8 @@ export type HostReadyContext = {
   item: GuestItem | null;
   block?: GuestBlockCall;
   popover?: GuestPopoverContext;
-  features?: GuestSessionLinkFeatures & Partial<Record<
-    'deviceStorage' | 'statusControls' | 'popovers' | 'lateGenerateResults' | 'microphone' | 'openSessionAnchor', true
+  features?: GuestSessionLinkFeatures & GuestModelPickerFeatures & Partial<Record<
+    'deviceStorage' | 'statusControls' | 'popovers' | 'lateGenerateResults' | 'microphone' | 'openSessionAnchor' | 'serviceBytes', true
   >>;
   device?: HostDevice;
 };
@@ -614,7 +616,7 @@ export type GuestCloseMessage = GuestCall<'close'>;
 export type GuestOauthStartMessage = GuestCall<'oauth-start'>;
 export type GuestOauthDisconnectMessage = GuestCall<'oauth-disconnect'>;
 export type GuestRequestMessage = GuestCall<'request', GuestRequest>;
-export type GuestServiceRequestMessage = GuestCall<'service-request', GuestRequest>;
+export type GuestServiceRequestMessage = GuestCall<'service-request', GuestServiceRequest>;
 export type GuestServiceStatusMessage = GuestCall<'service-status'>;
 export type GuestFileReadMessage = GuestCall<'file-read', FileReadRequest>;
 export type GuestFileWriteMessage = GuestCall<'file-write', FileWriteRequest>;
@@ -654,6 +656,7 @@ export type GuestMessage =
   | GuestShellStopMessage
   | GuestMicrophoneOpenMessage
   | GuestMicrophoneCloseMessage
+  | GuestPickModelMessage
   | GuestCall<'storage', GuestStorageRequest>
   | GuestCall<'open-session', { sessionId: string; messageId?: string }>
   | GuestHelloMessage
@@ -699,10 +702,6 @@ const serviceStatusSet: ReadonlySet<string> = new Set(SERVICE_STATUS_VALUES);
 export const isServiceStatusResult = (
   value: HostResultPayload | undefined,
 ): value is ServiceStatusResult => Boolean(value && 'status' in value && serviceStatusSet.has(String(value.status)) && !('body' in value));
-
-export const isGuestRequestResult = (
-  value: HostResultPayload | undefined,
-): value is GuestRequestResult => Boolean(value && 'status' in value && 'body' in value && Number.isInteger(value.status));
 
 export const isFileReadResult = (
   value: HostResultPayload | undefined,

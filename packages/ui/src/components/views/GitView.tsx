@@ -59,7 +59,7 @@ import type { CommitConflictResult } from './git/useCommitActions';
 import type { DiffData } from './diffView/types';
 import type { WalkthroughTarget } from '@/lib/walkthrough/types';
 import { isVSCodeRuntime } from '@/lib/desktop';
-import { useDraftSpaceTarget } from '@/lib/spaces/useDraftSpaceTarget';
+import { useDraftRemoteTarget } from '@/lib/locations/useDraftRemoteTarget';
 import { panelContentDirectory } from '@/lib/spaces/space-creation-requests';
 import { SpacePreparing } from '@/components/session/spaces/SpacePreparing';
 import { useDetectedWorktreeMetadata } from '@/hooks/useDetectedWorktreeRoot';
@@ -69,7 +69,7 @@ import { IntegrateCommitsDialog } from './git/IntegrateCommitsDialog';
 import { useIntegrateConflicts } from './git/useIntegrateConflicts';
 
 import { GitHeader } from './git/GitHeader';
-import { gitRequestErrorMessage } from './git/gitRequestErrorMessage';
+import { formatGitMutationBlockingReason, gitRequestErrorMessage } from './git/gitRequestErrorMessage';
 import { StashesDialog } from './git/StashesDialog';
 import { CommitSection } from './git/CommitSection';
 import { GitEmptyState } from './git/GitEmptyState';
@@ -219,7 +219,7 @@ const GitViewBody: React.FC<GitViewProps> = ({
   const { t } = useI18n();
   const { git, sourceControl, runtime } = useRuntimeAPIs();
   const panelDirectory = useEffectiveDirectory();
-  const draftSpace = useDraftSpaceTarget();
+  const draftSpace = useDraftRemoteTarget();
   const currentDirectory = panelContentDirectory(draftSpace, panelDirectory) ?? undefined;
   const contributorDestination = useContributorDestinationChooser();
   const [worktreeBootstrapSnapshot, setWorktreeBootstrapSnapshot] = React.useState<{
@@ -625,16 +625,12 @@ const GitViewBody: React.FC<GitViewProps> = ({
   }, [panelDirectory, isMobile, navigateToDiff, openContextDiff]);
   const {
     changeGroups, listing: repositoryListing, contentRevisionOf, diffStatsOf: workingDiffStatsOf, selectEntry: selectWorkingEntry,
-    revealEntry: revealWorkingEntry, describeResult, picksByHand,
+    revealEntry: revealWorkingEntry, activateRepository: selectHeaderRepository, describeResult, picksByHand, pickerRepositories, allRepositoryDirectories, showAllRepositories, setShowAllRepositories,
     revertAll: handleRevertAll, revertDirectory: handleRevertDirectory, revertPaths, hasPendingIndexMutation: hasPendingIndexMutationIn,
     activeName: activeRepositoryName, headerName: headerRepositoryName,
   } = useGitPanelRepositories({
-    owner: repositoriesOwner,
-    root: currentDirectory ?? null,
-    visible: isActive,
-    onViewDiff: handleViewChangeDiff,
-    setSelectedEntry: setSelectedWorkingEntry,
-    onChoice: dropFocusRequest,
+    owner: repositoriesOwner, root: currentDirectory ?? null, visible: isActive,
+    onViewDiff: handleViewChangeDiff, setSelectedEntry: setSelectedWorkingEntry, onChoice: dropFocusRequest,
   });
   const [integrateRefreshKey, setIntegrateRefreshKey] = React.useState(0);
   const hasPendingIndexMutation = hasPendingIndexMutationIn(gitDirectory);
@@ -1024,22 +1020,12 @@ const GitViewBody: React.FC<GitViewProps> = ({
     onGenerated: scrollActionPanelToBottom,
   });
 
-  const formatBlockingReason = (reason: ReturnType<typeof getMutationBlockingReasons>[number]): string => {
-    if (reason.reason === 'attention') {
-      return `${reason.attentionReason} in progress`;
-    }
-    if (reason.reason === 'missing') {
-      return 'worktree is missing';
-    }
-    return 'worktree is invalid';
-  };
-
   const handleCreateBranch = async (branchName: string) => {
     if (!gitDirectory || !status) return;
 
     const blockingReasons = getMutationBlockingReasons(worktreeAttachment);
     if (blockingReasons.length > 0) {
-      toast.error(t('gitView.toast.cannotCreateBranch', { reason: formatBlockingReason(blockingReasons[0]) }));
+      toast.error(t('gitView.toast.cannotCreateBranch', { reason: formatGitMutationBlockingReason(blockingReasons[0]) }));
       return;
     }
 
@@ -1067,7 +1053,7 @@ const GitViewBody: React.FC<GitViewProps> = ({
 
     const blockingReasons = getMutationBlockingReasons(worktreeAttachment);
     if (blockingReasons.length > 0) {
-      toast.error(t('gitView.toast.cannotRenameBranch', { reason: formatBlockingReason(blockingReasons[0]) }));
+      toast.error(t('gitView.toast.cannotRenameBranch', { reason: formatGitMutationBlockingReason(blockingReasons[0]) }));
       return;
     }
 
@@ -1088,7 +1074,7 @@ const GitViewBody: React.FC<GitViewProps> = ({
 
     const blockingReasons = getMutationBlockingReasons(worktreeAttachment);
     if (blockingReasons.length > 0) {
-      toast.error(t('gitView.toast.cannotCheckout', { reason: formatBlockingReason(blockingReasons[0]) }));
+      toast.error(t('gitView.toast.cannotCheckout', { reason: formatGitMutationBlockingReason(blockingReasons[0]) }));
       return;
     }
 
@@ -1714,6 +1700,7 @@ const GitViewBody: React.FC<GitViewProps> = ({
     workingCount: totalWorkingFileCount, stagedCount, turnCount: lastTurnCount, showBranchOption: Boolean(branches?.all?.length),
     changeRequestTerm: prChangeRequestTerm, onScopeChange: handleScopeChange,
     unreviewedOnly: changeGroups.length > 0 ? unreviewedOnly : undefined, onChangeUnreviewedOnly: setUnreviewedOnly,
+    showAllRepositories, onChangeShowAllRepositories: setShowAllRepositories,
     diffWrapLines, onToggleWrapLines: () => setDiffWrapLines(!diffWrapLines),
     diffHideWhitespace, onToggleHideWhitespace: () => setDiffHideWhitespace(!diffHideWhitespace),
     layoutForAllFiles: effectiveDiffLayout, onLayoutChange: handleHeaderLayoutChange,
@@ -1732,6 +1719,7 @@ const GitViewBody: React.FC<GitViewProps> = ({
     openUpdateBranch: () => setIsUpdateBranchDialogOpen(true), openReintegrateCommits: () => setIsIntegrateCommitsDialogOpen(true),
     startReview: () => setReviewDialogOpen(true), openWalkthrough: openWorkingWalkthrough,
     openPullRequest: () => { if (gitDirectory) openContextPanelTab(panelDirectory ?? gitDirectory, { mode: 'pr' }); },
+    selectRepository: selectHeaderRepository,
   });
 
   if (draftSpace?.kind === 'preparing') {
@@ -1888,7 +1876,7 @@ const GitViewBody: React.FC<GitViewProps> = ({
             prChecks={prChipStatus?.ci?.summary ?? prChipStatus?.checks ?? null}
             pullRequestStack={prChipStatus?.stack ?? null}
             onOpenPullRequest={gitDirectory ? headerActions.onOpenPullRequest : undefined}
-            repositoryName={headerRepositoryName}
+            repositoryName={headerRepositoryName} repositoryOptions={pickerRepositories} repositoryRoot={currentDirectory} onSelectRepository={headerActions.onSelectRepository}
           />
 
           <GitOperationStatus className="mx-4 mt-3" entry={operationRecovery.entry} onRefresh={() => void operationRecovery.refresh()} onCancel={() => void operationRecovery.cancel()} />
@@ -1908,7 +1896,7 @@ const GitViewBody: React.FC<GitViewProps> = ({
             />
           )}
 
-          {(repositoryListing || hasWorkingChanges) && gitDirectory ? (
+          {(repositoryListing || hasWorkingChanges || Boolean(focusRequest)) && gitDirectory ? (
             <UnifiedWorkingChangesBody
               unreviewedOnly={unreviewedOnly}
               onChangeUnreviewedOnly={setUnreviewedOnly}
@@ -1917,7 +1905,7 @@ const GitViewBody: React.FC<GitViewProps> = ({
               visible={isActive}
               isWide={isWide}
               groups={changeGroups}
-              repositories={repositoryListing}
+              repositories={repositoryListing} knownRepositories={allRepositoryDirectories}
               activeRepository={gitDirectory}
               diffStatsOf={workingDiffStatsOf}
               hasPendingIndexMutation={hasPendingIndexMutation}
@@ -1954,8 +1942,9 @@ const GitViewBody: React.FC<GitViewProps> = ({
           isWide={isWide}
           rootDirectory={currentDirectory}
           effectiveDirectory={gitDirectory ?? currentDirectory}
-          repositoryOptions={repositoryOptions ?? undefined}
+          repositoryOptions={pickerRepositories ?? repositoryOptions ?? undefined}
           repositoryName={headerRepositoryName}
+          onSelectRepository={pickerRepositories ? selectHeaderRepository : undefined}
           activeDiffScope={activeScope}
           onScopeChange={handleScopeChange}
           totalWorkingFileCount={totalWorkingFileCount}

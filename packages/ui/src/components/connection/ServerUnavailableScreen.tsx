@@ -1,8 +1,10 @@
 import React from 'react';
 import { AuthShell } from '@/components/auth/SessionAuthGate';
+import { isCapacitorMobileApp } from '@/apps/mobileNativeChrome';
 import { DesktopHostSwitcherInline } from '@/components/desktop/DesktopHostSwitcher';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
+import { OverlayContainerContext } from '@/components/ui/overlay-container';
 import { Spinner } from '@/components/ui/spinner';
 import type { RuntimeAPIs } from '@/lib/api/types';
 import { copyTextToClipboard } from '@/lib/clipboard';
@@ -11,8 +13,15 @@ import { buildDiagnosticLog } from '@/lib/diagnostics/export';
 import { useI18n } from '@/lib/i18n';
 import { restartOpenCodeWithFeedback } from '@/lib/restartOpenCode';
 import { checkServerAvailability, useServerAvailabilityStore, type ServerUnavailability } from '@/lib/serverAvailability';
+import { MOBILE_DISCONNECTED_RUNTIME_KEY, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 
 type RestartAction = 'opencode' | 'app' | null;
+
+const leaveForServerList = async () => {
+  const { suppressAutoConnectUntilManualConnect } = await import('@/apps/mobileConnections');
+  suppressAutoConnectUntilManualConnect();
+  switchRuntimeEndpoint({ apiBaseUrl: '', clientToken: null, runtimeKey: MOBILE_DISCONNECTED_RUNTIME_KEY });
+};
 
 const restartActionFor = (unavailable: ServerUnavailability): RestartAction => {
   if (isVSCodeRuntime() || unavailable === 'opencode') return 'opencode';
@@ -21,15 +30,21 @@ const restartActionFor = (unavailable: ServerUnavailability): RestartAction => {
 
 export const ServerUnavailableScreen: React.FC<{ apis: RuntimeAPIs }> = ({ apis }) => {
   const unavailable = useServerAvailabilityStore((state) => state.unavailable);
-  return unavailable ? <ServerUnavailableNotice unavailable={unavailable} settings={apis.settings} /> : null;
+  const [overlays, setOverlays] = React.useState<HTMLDivElement | null>(null);
+  return (
+    <>
+      {unavailable ? <ServerUnavailableNotice unavailable={unavailable} settings={apis.settings} overlays={overlays} /> : null}
+      <div ref={setOverlays} className="fixed start-0 top-0 z-[9998]" />
+    </>
+  );
 };
 
-const ServerUnavailableNotice: React.FC<{ unavailable: ServerUnavailability; settings: RuntimeAPIs['settings'] }> = ({ unavailable, settings }) => {
+const ServerUnavailableNotice: React.FC<{ unavailable: ServerUnavailability; settings: RuntimeAPIs['settings']; overlays: HTMLElement | null }> = ({ unavailable, settings, overlays }) => {
   const { t } = useI18n();
   const checking = useServerAvailabilityStore((state) => state.checking);
   const [busy, setBusy] = React.useState<'restart' | 'logs' | null>(null);
   const restart = restartActionFor(unavailable);
-  const remoteDesktop = isDesktopShell() && !isVSCodeRuntime() && restart === null;
+  const remoteDesktop = isDesktopShell() && !isVSCodeRuntime() && !isDesktopLocalOriginActive();
 
   const runRestart = async () => {
     setBusy('restart');
@@ -81,13 +96,20 @@ const ServerUnavailableNotice: React.FC<{ unavailable: ServerUnavailability; set
               {checking ? <Spinner className="size-4" aria-hidden /> : null}
               {t('connection.unavailable.checkAgain')}
             </Button>
+            {unavailable === 'server' && isCapacitorMobileApp() ? (
+              <Button type="button" variant="outline" className="w-full" onClick={() => void leaveForServerList()}>
+                {t('mobile.connect.cancelPassword')}
+              </Button>
+            ) : null}
             <Button type="button" variant="ghost" className="w-full" onClick={() => void copyLogs()} disabled={busy === 'logs'}>
               {t('connection.unavailable.copyLogs')}
             </Button>
           </div>
           {remoteDesktop ? (
             <div className="w-full">
-              <DesktopHostSwitcherInline />
+              <OverlayContainerContext.Provider value={overlays}>
+                <DesktopHostSwitcherInline />
+              </OverlayContainerContext.Provider>
             </div>
           ) : null}
         </div>

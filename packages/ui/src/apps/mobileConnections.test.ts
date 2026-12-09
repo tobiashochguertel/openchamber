@@ -7,7 +7,9 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeExtraHeadersSync } from '@/lib/runtime-auth';
 import { serveTestHttp } from '@/lib/test-http-server';
 
-import { autoConnectLastInstance, createMobilePasswordOperationTracker, isActiveRuntimeConnection, loadMobileConnectionHeaders, loadMobileConnections, migrateLegacyInlineTokenRecords, reprobeActiveConnection, switchToSavedInstance, upsertMobileConnection, validateMobileConnectionSession, type MobileRelayConfig } from './mobileConnections';
+import { accountMachineCandidates } from './mobileAccountMachines';
+import { resumeAutoConnect } from './mobileAutoConnectGate';
+import { autoConnectLastInstance, createMobilePasswordOperationTracker, findSavedConnectionByInstanceId, isActiveRuntimeConnection, loadMobileConnectionHeaders, loadMobileConnections, migrateLegacyInlineTokenRecords, reprobeActiveConnection, suppressAutoConnectUntilManualConnect, switchToSavedInstance, upsertMobileConnection, validateMobileConnectionSession, type MobileRelayConfig } from './mobileConnections';
 import { forgetPushTokenForConnection, nativePushHasTarget, syncPushTokenToSavedConnections } from './mobilePushTokens';
 import { buildMobileHeaderValues } from './mobileRequestHeaders';
 
@@ -85,6 +87,76 @@ describe('mobile HTTP headers', () => {
     } finally {
       source.close();
       target.close();
+      restoreGlobals();
+    }
+  });
+
+  test('a machine still reading its key chain after a restart is waited for quietly, not treated as a signed-out session', async () => {
+    installTestWindow();
+    let sessionAsks = 0;
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const requestUrl = input instanceof Request ? input.url : String(input);
+      if (requestUrl.endsWith('/health')) return Response.json({ status: 'ok' });
+      if (requestUrl.endsWith('/auth/session')) {
+        sessionAsks += 1;
+        if (sessionAsks === 1) return Response.json({ error: 'not_ready', code: 'account_access_loading', retryable: true }, { status: 503 });
+        return Response.json({ authenticated: true, scope: 'client' });
+      }
+      return Response.json({ ok: true });
+    });
+    try {
+      await upsertMobileConnection({ label: 'Studio', candidates: [{ kind: 'direct', url: 'https://studio.example' }], clientToken: 'client-token', instanceId: 'instance-1' });
+      expect(await autoConnectLastInstance({ fast: false })).toEqual({ status: 'connected' });
+      expect(sessionAsks).toBe(2);
+      expect(getRuntimeApiBaseUrl()).toBe('https://studio.example');
+    } finally {
+      switchRuntimeEndpoint({ apiBaseUrl: '', clientToken: null });
+      fetchSpy.mockRestore();
+      restoreGlobals();
+    }
+  });
+
+  test('a launch keeps waiting for a loading machine only briefly and never reads it as a sign-out', async () => {
+    installTestWindow();
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const requestUrl = input instanceof Request ? input.url : String(input);
+      if (requestUrl.endsWith('/health')) return Response.json({ status: 'ok' });
+      if (requestUrl.endsWith('/auth/session')) return Response.json({ error: 'not_ready', code: 'account_access_loading', retryable: true }, { status: 503 });
+      return Response.json({ ok: true });
+    });
+    try {
+      await upsertMobileConnection({ label: 'Studio', candidates: [{ kind: 'direct', url: 'https://studio.example' }], clientToken: 'client-token' });
+      const startedAt = Date.now();
+      expect(await autoConnectLastInstance({ fast: true })).toEqual({ status: 'unreachable', label: 'Studio' });
+      expect(Date.now() - startedAt).toBeLessThan(9_000);
+    } finally {
+      switchRuntimeEndpoint({ apiBaseUrl: '', clientToken: null });
+      fetchSpy.mockRestore();
+      restoreGlobals();
+    }
+  }, 15_000);
+
+  test('leaving for the server list while a reconnect is saving its result keeps the phone off that server', async () => {
+    installTestWindow();
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const requestUrl = input instanceof Request ? input.url : String(input);
+      if (requestUrl.endsWith('/health')) return Response.json({ status: 'ok' });
+      return Response.json({ authenticated: true });
+    });
+    try {
+      await upsertMobileConnection({ label: 'Studio', candidates: [{ kind: 'direct', url: 'https://studio.example' }], clientToken: 'client-token' });
+      const store = window.localStorage;
+      const setItem = store.setItem;
+      store.setItem = (key: string, value: string) => {
+        setItem(key, value);
+        if (key === STORAGE_KEY) suppressAutoConnectUntilManualConnect();
+      };
+      expect(await autoConnectLastInstance({ fast: false })).toEqual({ status: 'no-candidate' });
+      expect(getRuntimeApiBaseUrl()).toBe('');
+    } finally {
+      resumeAutoConnect();
+      switchRuntimeEndpoint({ apiBaseUrl: '', clientToken: null });
+      fetchSpy.mockRestore();
       restoreGlobals();
     }
   });
@@ -506,6 +578,41 @@ describe('mobile connection storage', () => {
     }
   });
 
+  test('a connection made from an account machine is found again by its instance', async () => {
+    try {
+      installTestWindow();
+      await upsertMobileConnection({ label: 'Studio Mac', candidates: [{ kind: 'relay', relay: testRelay }], clientToken: 'tok', instanceId: 'instance-1' });
+      await upsertMobileConnection({ label: 'Home', candidates: [{ kind: 'direct', url: 'http://192.168.1.10:2606' }] });
+      await upsertMobileConnection({ label: 'Studio Mac renamed', candidates: [{ kind: 'relay', relay: testRelay }] });
+
+      const found = findSavedConnectionByInstanceId('instance-1');
+      expect(found?.label).toBe('Studio Mac renamed');
+      expect(found?.candidates).toEqual([{ kind: 'relay', relay: testRelay }]);
+      expect(findSavedConnectionByInstanceId('instance-2')).toBeNull();
+    } finally {
+      restoreGlobals();
+    }
+  });
+
+  test('account machine routes become candidates: https first, then plain http, relay last', () => {
+    const candidates = accountMachineCandidates({
+      source: 'account', id: 'm', instanceId: 'instance-1', serverId: testRelay.serverId, name: 'Studio Mac',
+      surface: 'desktop', platform: null, version: null, online: true, lastSeenAt: null, relay: 'connected', current: false,
+      routeCheck: 'verified',
+      routes: [
+        { kind: 'relay', relayUrl: testRelay.relayUrl, serverId: testRelay.serverId, hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'eHhY', y: 'eVlZ' }, sig: null },
+        { kind: 'direct', label: 'lan', url: 'http://192.168.1.10:2606/', sig: 'sig' },
+        { kind: 'direct', label: 'lan', url: 'ftp://files.example', sig: 'sig' },
+        { kind: 'direct', label: 'lan', url: 'https://studio.example/', sig: 'sig' },
+      ],
+    });
+    expect(candidates).toEqual([
+      { kind: 'direct', url: 'https://studio.example' },
+      { kind: 'direct', url: 'http://192.168.1.10:2606' },
+      { kind: 'relay', relay: testRelay },
+    ]);
+  });
+
   test('relay and direct devices dedupe independently by candidate identity', async () => {
     try {
       installTestWindow();
@@ -758,6 +865,125 @@ describe('relay probe while the runtime is on the relay', () => {
     expect(await dialedWithin('direct', 300)).toBe(0);
   }, 20_000);
 
+  describe('a machine saved from an account', () => {
+    const answerWakes = (status: number, live: string | null = null) => {
+      const dialsAtWake: number[] = [];
+      Object.defineProperty(globalThis, 'fetch', { configurable: true, value: async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/openchamber-account/wake')) {
+          dialsAtWake.push(dials.length);
+          return Response.json({}, { status });
+        }
+        if (live && url.startsWith(live)) return Response.json(url.endsWith('/health') ? { ok: true, serverId: liveRelay.serverId } : { authenticated: true, scope: 'client' });
+        return new Response(null, { status: 503 });
+      } });
+      return dialsAtWake;
+    };
+    const saveMachine = (candidates: object[], instanceId?: string) => {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify([{ id: 'relay-device', label: 'Relay', lastUsedAt: 1, candidates, instanceId }]));
+    };
+
+    test('is woken before the relay dial, and dialed even when the wake fails', async () => {
+      for (const wakeStatus of [202, 500]) {
+        try {
+          installRelayWindow();
+          saveMachine([{ kind: 'relay', relay: liveRelay }], 'inst_1');
+          const dialsAtWake = answerWakes(wakeStatus);
+
+          expect(await autoConnectLastInstance({ fast: true })).toEqual({ status: 'unreachable', label: 'Relay' });
+          expect(dialsAtWake).toEqual([0]);
+          expect(dials).toHaveLength(1);
+        } finally {
+          restoreRelayGlobals();
+        }
+      }
+    });
+
+    test('is not woken when a direct address answers', async () => {
+      try {
+        installRelayWindow();
+        saveMachine([{ kind: 'direct', url: 'https://lan.example' }, { kind: 'relay', relay: liveRelay }], 'inst_1');
+        const dialsAtWake = answerWakes(202, 'https://lan.example');
+
+        expect(await autoConnectLastInstance({ fast: true })).toEqual({ status: 'connected' });
+        expect(dialsAtWake).toEqual([]);
+        expect(dials).toEqual([]);
+      } finally {
+        restoreRelayGlobals();
+      }
+    });
+
+    test('a connection without an account instance is never woken', async () => {
+      try {
+        installRelayWindow();
+        saveMachine([{ kind: 'relay', relay: liveRelay }]);
+        const dialsAtWake = answerWakes(202);
+
+        await autoConnectLastInstance({ fast: true });
+        expect(dialsAtWake).toEqual([]);
+        expect(dials).toHaveLength(1);
+      } finally {
+        restoreRelayGlobals();
+      }
+    });
+  });
+
+  test('a LAN address that answers with a proxy sign-in page keeps the device on the relay', async () => {
+    // An authenticating reverse proxy in front of the server: without its own
+    // cookie it redirects every request to a sign-in page that answers 200.
+    const proxy = await serveTestHttp((request, response) => {
+      if (request.url?.startsWith('/login')) {
+        response.setHeader('Content-Type', 'text/html');
+        response.end('<!doctype html><title>Sign in</title>');
+        return;
+      }
+      response.writeHead(307, { Location: '/login' });
+      response.end();
+    });
+    try {
+      installRelayWindow();
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify([
+        {
+          id: 'relay-device', label: 'Relay', lastUsedAt: 1, clientToken: 'relay-token',
+          candidates: [{ kind: 'direct', url: proxy.url.toString().replace(/\/$/, '') }, { kind: 'relay', relay: liveRelay }],
+        },
+      ]));
+      connectThroughRuntimeTunnel(async () => Response.json({ authenticated: true, scope: 'client' }));
+      switchRuntimeEndpoint({ apiBaseUrl: 'https://localhost', clientToken: 'relay-token', runtimeKey: `relay:${liveRelay.serverId}@${liveRelay.relayUrl}`, relay: liveRelay });
+
+      expect(await reprobeActiveConnection({ fast: false })).toBe('unchanged');
+      expect(getActiveRelayTunnel()?.getStatus().state).toBe('connected');
+    } finally {
+      proxy.close();
+      restoreRelayGlobals();
+    }
+  });
+
+  test('a push token skips a proxy sign-in page and reaches the server over the relay', async () => {
+    try {
+      installRelayWindow();
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify([
+        {
+          id: 'relay-device', label: 'Relay', lastUsedAt: 1, clientToken: 'relay-token',
+          candidates: [{ kind: 'direct', url: 'https://proxy.example' }, { kind: 'relay', relay: liveRelay }],
+        },
+      ]));
+      const directCalls: string[] = [];
+      Object.defineProperty(globalThis, 'fetch', { configurable: true, value: async (input: RequestInfo | URL) => {
+        directCalls.push(String(input));
+        return new Response('<!doctype html><title>Sign in</title>', { headers: { 'Content-Type': 'text/html' } });
+      } });
+      const runtime = connectThroughRuntimeTunnel(async () => Response.json({ ok: true }));
+
+      await syncPushTokenToSavedConnections({ token: 'device-token' }, 'register');
+
+      expect(directCalls).not.toContain('https://proxy.example/api/push/apns-token');
+      expect(runtime.requests).toContain('/api/push/apns-token');
+    } finally {
+      restoreRelayGlobals();
+    }
+  });
+
   test('a relay refusal for another reason stays unreachable', async () => {
     try {
       installRelayWindow();
@@ -789,6 +1015,7 @@ describe('push notifications across saved instances', () => {
       const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const url = String(input);
         calls.push({ url, method: init?.method || 'GET', token: new Headers(init?.headers).get('Authorization') ?? '' });
+        if (url.endsWith('/health')) return Response.json({ status: 'ok', serverId: url.startsWith('https://a.example') ? 'srv-a' : 'srv-b' });
         return Response.json({ ok: true });
       });
       const pushCalls = () => calls
@@ -948,7 +1175,7 @@ describe('push notifications across saved instances', () => {
     }
   });
 
-  test('does not hand the token to a direct address that reports another server', async () => {
+  test('does not hand the token to a direct address that reports another server or none', async () => {
     try {
       installTestWindow();
       await upsertMobileConnection({
@@ -959,6 +1186,10 @@ describe('push notifications across saved instances', () => {
         label: 'Server B', serverId: 'srv-b',
         candidates: [{ kind: 'direct', url: 'https://b.example' }], clientToken: 'token-b',
       });
+      await upsertMobileConnection({
+        label: 'Server C', serverId: 'srv-c',
+        candidates: [{ kind: 'direct', url: 'https://proxy.example' }], clientToken: 'token-c',
+      });
       switchRuntimeEndpoint({ apiBaseUrl: 'https://b.example', runtimeKey: 'server:srv-b', clientToken: 'token-b' });
       const calls: string[] = [];
       const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -966,11 +1197,14 @@ describe('push notifications across saved instances', () => {
         calls.push(url);
         if (url.startsWith('https://a.example/health')) return Response.json({ status: 'ok', serverId: 'srv-other' });
         if (url.startsWith('https://b.example/health')) return Response.json({ status: 'ok', serverId: 'srv-b' });
+        // An authenticating proxy answers every path with its sign-in page.
+        if (url.startsWith('https://proxy.example/')) return new Response('<!doctype html><title>Sign in</title>', { headers: { 'Content-Type': 'text/html' } });
         return Response.json({ ok: true });
       });
       try {
         await syncPushTokenToSavedConnections({ token: 'device-token' }, 'register');
         expect(calls).not.toContain('https://a.example/api/push/apns-token');
+        expect(calls).not.toContain('https://proxy.example/api/push/apns-token');
         expect(calls).toContain('https://b.example/api/push/apns-token');
       } finally {
         fetchSpy.mockRestore();
@@ -1000,6 +1234,7 @@ describe('push notifications across saved instances', () => {
         if (url.endsWith('/api/push/apns-token')) pushes.push(url);
         if (url.startsWith('https://b.example/health') && activeAnswer === 'down') return new Response(null, { status: 503 });
         if (url === 'https://b.example/api/push/apns-token') return Response.json({ ok: true, localOnly: true });
+        if (url.endsWith('/health')) return Response.json({ status: 'ok', serverId: url.startsWith('https://a.example') ? 'srv-a' : 'srv-b' });
         return Response.json({ ok: true });
       });
       try {
