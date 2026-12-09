@@ -1,5 +1,6 @@
 import { settingsDict } from './tr.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
+import { machineWorkI18n } from './machine-work.i18n';
 import { referencePickerI18n } from './reference-picker.i18n';
 import { repositoryDiscussionsI18n } from './repository-discussions.i18n';
 import { sessionMenuHintsI18n } from './session-menu-hints.i18n';
@@ -13,12 +14,14 @@ import { fileContentSearchI18n } from './file-content-search.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
 import { browserAuthI18n } from './browser-auth.i18n';
+import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
@@ -29,6 +32,7 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { machineUsageI18n } from './machine-usage.i18n';
 import { openCodeProxyI18n } from './opencode-proxy.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
@@ -36,6 +40,7 @@ import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
+import { accountPagesI18n } from './account-pages.i18n';
 import { memoryDreamingI18n } from './memory-dreaming.i18n';
 import { usageToolI18n } from './usage-tool.i18n';
 import { externalOpenCodePluginI18n } from './external-opencode-plugin.i18n';
@@ -48,10 +53,15 @@ import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
+import { machinesInWindowI18n } from './machines-in-window.i18n';
+import { machineDelegationI18n } from './machine-delegation.i18n';
+import { machineSatellitesI18n } from './machine-satellites.i18n';
+import { machinesUnifiedI18n } from './machines-unified.i18n';
 import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
 import { isolatedSpacesI18n } from './isolated-spaces.i18n';
@@ -62,6 +72,7 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
@@ -70,6 +81,7 @@ import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
@@ -92,6 +104,12 @@ import { tooltipsPanelI18n } from './tooltips-panel.i18n';
 import { tooltipsChatI18n } from './tooltips-chat.i18n';
 
 export const dict = {
+  'agents.builtin.build': 'Geliştirme',
+  'agents.builtin.plan': 'Planlama',
+  'agents.builtin.general': 'Genel',
+  'agents.builtin.explore': 'Keşif',
+  'settings.appearance.font.system': 'Sistem yazı tipi',
+  'settings.appearance.font.systemMono': 'Eş genişlikli sistem yazı tipi',
   'quota.family.zen': 'Zen Modelleri',
   'quota.value.requests': 'İstekler: {count}',
   'quota.value.spent': '{spent} harcandı',
@@ -152,6 +170,7 @@ export const dict = {
   ...settingsDict,
   ...selectionApprovalI18n.tr,
   ...linearIssuePickerI18n.tr,
+  ...machineWorkI18n.tr,
   ...referencePickerI18n.tr,
   ...repositoryDiscussionsI18n.tr,
   ...sessionMenuHintsI18n.tr,
@@ -165,12 +184,14 @@ export const dict = {
   ...fileEditorAidsI18n.tr,
   ...htmlRenderI18n.tr,
   ...browserAuthI18n.tr,
+  ...accountLoginI18n.tr,
   ...documentToolbarI18n.tr,
   ...uiBlocksI18n.tr,
-  ...updateDialogCanaryI18n.tr, ...updateIdleI18n.tr,
+  ...updateDialogCanaryI18n.tr, ...updateIdleI18n.tr, ...machineUpdateI18n.tr,
   ...aboutReleaseNotesI18n.tr,
   ...themePackageI18n.tr,
   ...connectionUnavailableI18n.tr,
+  ...partLoadFailedI18n.tr,
   ...updateCheckErrorsI18n.tr,
   ...secretRequestI18n.tr,
   ...questionsInChatI18n.tr,
@@ -181,6 +202,7 @@ export const dict = {
   ...sessionWarmingI18n.tr,
   ...sessionCostI18n.tr,
   ...connectionHeartbeatI18n.tr,
+  ...machineUsageI18n.tr,
   ...openCodeProxyI18n.tr,
   ...compactionSettingsI18n.tr,
   ...heapSnapshotI18n.tr,
@@ -188,6 +210,7 @@ export const dict = {
   ...imageToolI18n.tr,
   ...sharePagesI18n.tr,
   ...receivedPagesI18n.tr,
+  ...accountPagesI18n.tr,
   ...memoryDreamingI18n.tr,
   ...usageToolI18n.tr,
   ...externalOpenCodePluginI18n.tr,
@@ -199,10 +222,15 @@ export const dict = {
   ...androidWidgetsI18n.tr,
   ...snippetsI18n.tr,
   ...sidebarWorkI18n.tr,
+  ...machinesInWindowI18n.tr,
+  ...machineDelegationI18n.tr,
+  ...machineSatellitesI18n.tr,
+  ...machinesUnifiedI18n.tr,
   ...sidebarSectionsI18n.tr,
   ...worktreeArchiveI18n.tr,
   ...operatorChildrenI18n.tr,
   ...leadI18n.tr,
+  ...syncedItemsI18n.tr,
   ...omniSearchI18n.tr,
   ...overviewI18n.tr,
   ...isolatedSpacesI18n.tr,
@@ -213,6 +241,7 @@ export const dict = {
   ...projectActionsI18n.tr,
   ...gitIdentityEditorI18n.tr,
   ...environmentI18n.tr,
+  ...projectRepositoryI18n.tr,
   ...providersI18n.tr,
   ...mcpGridI18n.tr,
   ...pluginsGridI18n.tr,
@@ -221,6 +250,7 @@ export const dict = {
   ...diffReviewedI18n['tr'],
   ...gitRepositoriesI18n['tr'],
   ...contextWindowI18n['tr'],
+  ...usageHistoryI18n['tr'],
   ...markdownOutlineI18n['tr'],
   ...markdownGithubI18n['tr'],
   ...autocompleteScopeI18n['tr'],
@@ -313,9 +343,9 @@ export const dict = {
   'mobile.connect.notice.unreachable': '{label} sunucusuna ulaşılamadı. Sunucunun çalıştığından emin olun.',
   'mobile.connect.notice.relayLimit': "Relay, {label} bağlantısını reddetti: çok fazla cihaz veya yeniden bağlanma var. Başka bir cihazda OpenChamber'ı kapatın ya da bir dakika bekleyin, ardından yeniden denemek için {label} öğesine dokunun.",
   'mobile.connect.notice.authExpired': '{label} erişiminin süresi doldu veya erişim iptal edildi. Yeniden oturum açın.',
-  'mobile.connect.recovery.description': 'Kaydedilen sunucuya bağlanılamadı. Çalıştığından emin olun veya başka bir instance seçin.',
+  'mobile.connect.recovery.description': 'Kaydedilen sunucuya bağlanılamadı. Çalıştığından emin olun veya başka bir makine seçin.',
   'mobile.connect.scanQr': 'QR kodu tara',
-  'mobile.connect.welcome.scanHint': 'Bilgisayarınızda QR kodunu görüntülemek için «Cihaz ekle» seçeneğini açın, ardından burada tarayın.',
+  'mobile.connect.welcome.scanHint': 'Bilgisayarınızda «{computer}» seçeneğini açıp «{phone}» seçeneğini seçin. QR kodu oluşturup burada tarayın.',
   'mobile.connect.advanced': 'Gelişmiş',
   'mobile.connect.manual.toggle': 'Adresle bağlan',
   'mobile.connect.scan.permissionDenied': 'Kamera erişimi kapalı. QR kodu taramak için Ayarlar\'dan etkinleştirin.',
@@ -324,7 +354,6 @@ export const dict = {
   'mobile.connect.scan.unsupported': 'QR tarama yalnızca kurulu mobil uygulamada kullanılabilir.',
   'mobile.connect.firstRun.title': 'Ajanların, nerede olursan ol.',
   'mobile.connect.firstRun.description': "Bilgisayarındaki OpenChamber'a bağlan.",
-  'mobile.connect.firstRun.scanHint': '«Cihaz ekle» bölümünden',
   'mobile.connect.firstRun.addressHint': 'URL ve belirteç',
   'mobile.connect.lastConnected': 'Son bağlantı',
   'mobile.connect.saved.other': 'Diğer',
@@ -337,16 +366,16 @@ export const dict = {
   'mobile.connect.error.relayLimit': "Relay bağlantıyı reddetti: çok fazla cihaz veya yeniden bağlanma var. Başka bir cihazda OpenChamber'ı kapatın ya da bir dakika bekleyip yeniden deneyin.",
   'mobile.connect.error.authRequired': 'Bu sunucu bir şifre veya client token gerektiriyor.',
   'mobile.connect.error.passwordFailed': 'Sunucunun kilidi açılamadı. Şifreyi kontrol edin.',
-  'mobile.instances.addTitle': 'Instance ekle',
+  'mobile.instances.addTitle': 'Makine ekle',
   'mobile.instances.addManual': 'Adresle ekle',
-  'mobile.instances.editTitle': 'Instance\'ı düzenle',
+  'mobile.instances.editTitle': 'Makineyi düzenle',
   'mobile.instances.edit': 'Düzenle',
   'mobile.instances.delete': 'Sil',
   'mobile.instances.confirmDeleteAria': '{label} öğesini silmeyi onayla',
   'mobile.instances.cancelEdit': 'İptal',
   'mobile.instances.label.label': 'Ad',
   'mobile.instances.label.placeholder': 'İsteğe bağlı görünen ad',
-  'mobile.instances.saveNew': 'Instance\'ı kaydet',
+  'mobile.instances.saveNew': 'Makineyi kaydet',
   'mobile.instances.status.connectedDirect': 'Bağlandı · Yerel ağ',
   'mobile.instances.status.connectedRelay': 'Bağlandı · Özel relay',
   'mobile.instances.saveEdit': 'Değişiklikleri kaydet',
@@ -368,7 +397,7 @@ export const dict = {
   'mobile.menu.files': 'Dosyalar',
   'mobile.menu.git': 'Git',
   'mobile.menu.terminal': 'Terminal',
-  'mobile.menu.instances': 'Instance\'lar',
+  'mobile.menu.instances': 'Makineler',
   'mobile.menu.update': 'Güncelle',
   'mobile.menu.settings': 'Ayarlar',
   'mobile.sessions.newChatCta': '{project} içinde yeni sohbet',
@@ -462,7 +491,7 @@ export const dict = {
   'layout.rightSidebar.git': 'Git',
   'layout.rightSidebar.files': 'Dosyalar',
   'layout.rightSidebar.context': 'Bağlam',
-  'layout.services.instance': 'Instance',
+  'layout.services.instance': 'Makine',
   'layout.services.usage': 'Kullanım',
   'sessions.sidebar.header.actions.closeSessions': 'Session\'ları kapat',
   'sessions.sidebar.header.actions.addProject': 'Proje ekle',
@@ -1565,7 +1594,7 @@ export const dict = {
   'contextPanel.browser.loadFailed': 'Bu sayfa yüklenemedi',
   'contextPanel.browser.waitingForServer': 'Dev server bekleniyor',
   'contextPanel.browser.waitingForServerHint': 'Sunucu henüz hazır değil. Hazır olduğu anda bu sayfa yüklenecek.',
-  'contextPanel.browser.tunnelFailed': 'Bu dev server\'a ulaşılamadı',
+  'contextPanel.browser.tunnelFailed': "Bu geliştirme sunucusuna bağlanılamadı",
   'contextPanel.browser.remoteLoopback.title': '{url} OpenChamber makinesinde çalışıyor',
   'contextPanel.browser.remoteLoopback.hint': 'Tarayıcı sekmesi orada çalışan sayfaları açamaz. OpenChamber masaüstü veya mobil uygulamasında açın.',
   'contextPanel.browser.tunnelFailedHint': '{url}, OpenChamber\'ın çalıştığı makinede çalışıyor ve onunla bağlantı kurulamadı. Kendi makinendeki hiçbir şey burada gösterilmiyor.',
@@ -1854,6 +1883,7 @@ export const dict = {
   'planView.actions.implement': 'Uygula',
   'planView.actions.sendToNewSession': 'Yeni session\'a gönder',
   'planView.actions.sendToNewWorktreeSession': 'Yeni worktree session\'ına gönder',
+  'planView.actions.runOnSeveralModels': 'Birden çok modelde çalıştır',
   'planView.actions.copyPlanContents': 'Plan içeriğini kopyala',
   'planView.state.loading': 'Yükleniyor...',
   'diffView.binary.unavailable': 'Bu dosyanın içeriği görüntülenemiyor.',
@@ -1975,7 +2005,8 @@ export const dict = {
   'chat.extensionWait.actions.stop': 'Beklemeyi durdur',
   'chat.extensionWait.toast.stopFailed': 'Beklemeyi durdurmak için sunucuya ulaşılamadı. Tekrar deneyin.',
   'chat.draftDirtyNotice.tooltip': 'Bu dalda commit edilmemiş değişiklikleriniz var.\nYeni bir oturum bunlarla çakışabilir. Önce commit etmeyi veya başka bir worktree kullanmayı düşünebilirsiniz.',
-  'chat.draftDirtyNotice.indicatorAria': 'Bu dizinde commit edilmemiş değişiklikler var',
+  'chat.draftDirtyNotice.label': 'Commit edilmemiş değişiklikler',
+  'chat.draftDirtyNotice.shortLabel': 'Commit edilmedi',
   'diffView.hunk.label': 'Hunk\'lar',
   'diffView.hunk.stage': 'Stage',
   'diffView.hunk.unstage': 'Unstage',
@@ -2078,7 +2109,7 @@ export const dict = {
   'header.sourceControl.avatarWithLogin': '{login} avatarı',
   'header.sourceControl.avatar': '{provider} avatarı',
   'header.sourceControl.accountsTitle': '{provider} Hesapları',
-  'header.services.openWithCurrent': 'Instance\'ı, kullanımı ve MCP\'yi aç (mevcut: {current})',
+  'header.services.openWithCurrent': 'Makineyi, kullanımı ve MCP\'yi aç (mevcut: {current})',
   'header.services.open': 'Hizmetleri, kullanımı ve MCP\'yi aç',
   'header.services.title': 'Hizmetler',
   'header.services.viewAria': 'Hizmetleri görüntüle',
@@ -2088,11 +2119,11 @@ export const dict = {
   'header.services.noRateLimits': 'Kullanılabilir rate limit yok.',
   'header.services.noRateLimitsReported': 'Bildirilen rate limit yok.',
   'header.services.usageRefreshFailedStale': 'Daha önce alınan kullanım verileri gösteriliyor. Yenileme başarısız: {error}',
-  'header.services.remoteUpdate.title': 'Uzak instance güncellemesi',
+  'header.services.remoteUpdate.title': 'Makine güncellemesi',
   'header.services.remoteUpdate.checking': 'Güncellemeler aranıyor...',
-  'header.services.remoteUpdate.upToDate': 'Bu instance güncel.',
-  'header.services.remoteUpdate.available': 'Bu instance için {version} sürümü mevcut.',
-  'header.services.remoteUpdate.error': 'Uzak instance güncellemeleri kontrol edilemedi',
+  'header.services.remoteUpdate.upToDate': 'Bu makine güncel.',
+  'header.services.remoteUpdate.available': 'Bu makine için {version} sürümü mevcut.',
+  'header.services.remoteUpdate.error': 'Makine güncellemeleri kontrol edilemedi',
   'header.services.remoteUpdate.actions.open': 'Güncelle',
   'header.services.used': 'Kullanılan',
   'header.services.remaining': 'Kalan',
@@ -2122,6 +2153,7 @@ export const dict = {
   'chat.goal.dialog.evaluationModelLabel': 'Değerlendirme modeli',
   'chat.goal.status.active': 'Etkin',
   'chat.goal.status.evaluating': 'Değerlendiriliyor…',
+  'chat.goal.status.waitingForSubagents': 'Alt ajanlar bekleniyor…',
   'chat.goal.status.paused': 'Duraklatıldı',
   'chat.goal.status.blocked': 'Engellendi',
   'chat.goal.status.budgetLimited': 'Bütçeye ulaşıldı',
@@ -2601,7 +2633,6 @@ export const dict = {
   'chat.messageBody.actions.startNewSession': 'Bu yanıttan yeni session başlat',
   'chat.messageBody.actions.startNewMultiRun': 'Bu yanıttan yeni multi-run başlat',
   'chat.messageBody.actions.branchMenu': 'Bu yanıttan devam et',
-  'chat.messageBody.footer.reasoningTooltip': 'Akıl yürütme: {effort}',
   'chat.messageBody.forkDialog.instructions.label': 'Talimatlar',
   'chat.messageBody.forkDialog.instructions.placeholder': 'Yeni session için talimat ekle…',
   'chat.messageBody.forkDialog.createWorktree': 'Worktree oluştur',
@@ -3007,9 +3038,9 @@ export const dict = {
   'openInApp.actions.refreshApps': 'Uygulamaları Yenile',
   'openInApp.toast.pathCopied': 'Yol panoya kopyalandı',
   'openInApp.toast.sshOpenFailed': '{app} açılamadı. Bu bilgisayarda yüklü olduğundan emin olun.',
-  'openInApp.toast.sshInstanceChanged': '{app} açılmadan önce bu pencere başka bir örneğe geçti. Tekrar deneyin.',
-  'openInApp.toast.sshSettingsMismatch': '{app} bu örnekle aynı şekilde bağlanmaz: SSH komutu {settings} ayarlıyor ve {app} bunları okumuyor. Bunları ~/.ssh/config içindeki ana bilgisayar girdisine taşıyın.',
-  'openInApp.toast.sshUnresolved': 'Bu örneğin SSH ayarları okunamadı, bu yüzden {app} açılmadı. SSH komutunu kontrol edin.',
+  'openInApp.toast.sshInstanceChanged': '{app} açılmadan önce bu pencere başka bir makineye geçti. Tekrar deneyin.',
+  'openInApp.toast.sshSettingsMismatch': '{app} bu makineyle aynı şekilde bağlanmaz: SSH komutu {settings} ayarlıyor ve {app} bunları okumuyor. Bunları ~/.ssh/config içindeki ana bilgisayar girdisine taşıyın.',
+  'openInApp.toast.sshUnresolved': 'Bu makinenin SSH ayarları okunamadı, bu yüzden {app} açılmadı. SSH komutunu kontrol edin.',
   'openInApp.toast.sshUnsupported': '{app} bu projeyi SSH üzerinden açamıyor.',
   'projectActions.actions.addActionAria': 'Eylem ekle',
   'projectActions.actions.addAction': 'Eylem ekle',
@@ -3087,7 +3118,7 @@ export const dict = {
   'sessionAuth.password.placeholder': 'Şifrenizi girin',
   'sessionAuth.toast.passkeyAdded': 'Passkey eklendi',
   'sessionAuth.toast.passkeySetupCanceled': 'Passkey kurulumu iptal edildi',
-  'desktopHostSwitcher.title': 'Instance',
+  'desktopHostSwitcher.title': 'Makine',
   'desktopHostSwitcher.description': 'Yerel ve uzak OpenChamber sunucuları arasında geçiş yapın',
   'desktopHostSwitcher.header.current': 'Mevcut',
   'desktopHostSwitcher.header.default': 'Varsayılan',
@@ -3103,7 +3134,7 @@ export const dict = {
   'desktopHostSwitcher.status.relayLimit': "Relay sınırına ulaşıldı",
   'desktopHostSwitcher.status.unknown': 'Bilinmiyor',
   'desktopHostSwitcher.status.ping': ' · {ms}ms ping',
-  'desktopHostSwitcher.statusAria': 'Instance durumu',
+  'desktopHostSwitcher.statusAria': 'Makine durumu',
   'desktopHostSwitcher.sshPhase.ready': 'Hazır',
   'desktopHostSwitcher.sshPhase.error': 'Hata',
   'desktopHostSwitcher.sshPhase.reconnecting': 'Yeniden bağlanıyor',
@@ -3117,38 +3148,38 @@ export const dict = {
   'desktopHostSwitcher.sshPhase.startingServer': 'Sunucu başlatılıyor',
   'desktopHostSwitcher.sshPhase.forwardingPorts': 'Portlar yönlendiriliyor',
   'desktopHostSwitcher.sshPhase.idle': 'Boşta',
-  'desktopHostSwitcher.ssh.needInstancesHint': 'SSH instance\'larına mı ihtiyacınız var? Bunları Ayarlar\'dan yönetebilirsiniz.',
-  'desktopHostSwitcher.ssh.instanceFallback': 'SSH instance',
+  'desktopHostSwitcher.ssh.needInstancesHint': 'SSH makinelerine mi ihtiyacınız var? Bunları Ayarlar\'dan yönetebilirsiniz.',
+  'desktopHostSwitcher.ssh.instanceFallback': 'SSH makinesi',
   'desktopHostSwitcher.ssh.connectingTo': '{host} adresine bağlanılıyor',
   'desktopHostSwitcher.actions.refresh': 'Yenile',
-  'desktopHostSwitcher.actions.refreshInstancesAria': 'Instance\'ları yenile',
+  'desktopHostSwitcher.actions.refreshInstancesAria': 'Makineleri yenile',
   'desktopHostSwitcher.actions.remoteSsh': 'Uzak SSH',
-  'desktopHostSwitcher.actions.instanceActionsAria': 'Instance işlemleri',
+  'desktopHostSwitcher.actions.instanceActionsAria': 'Makine işlemleri',
   'desktopHostSwitcher.actions.edit': 'Düzenle',
   'desktopHostSwitcher.actions.delete': 'Sil',
   'desktopHostSwitcher.actions.connect': 'Bağlan',
-  'desktopHostSwitcher.actions.defaultInstanceAria': 'Varsayılan instance',
+  'desktopHostSwitcher.actions.defaultInstanceAria': 'Varsayılan makine',
   'desktopHostSwitcher.actions.setAsDefaultAria': 'Varsayılan olarak ayarla',
   'desktopHostSwitcher.actions.setAsDefault': 'Varsayılan olarak ayarla',
   'desktopHostSwitcher.actions.openInNewWindowAria': 'Yeni pencerede aç',
   'desktopHostSwitcher.actions.openInNewWindow': 'Yeni pencerede aç',
-  'desktopHostSwitcher.actions.addInstance': 'Instance ekle',
+  'desktopHostSwitcher.actions.addInstance': 'Makine ekle',
   'desktopHostSwitcher.actions.cancel': 'İptal',
   'desktopHostSwitcher.actions.save': 'Kaydet',
   'desktopHostSwitcher.actions.add': 'Ekle',
   'desktopHostSwitcher.actions.switchToLocal': 'Yerel\'e geç',
   'desktopHostSwitcher.actions.retry': 'Yeniden dene',
-  'desktopHostSwitcher.actions.switchInstanceAria': 'Instance değiştir',
-  'desktopHostSwitcher.actions.switchInstance': 'Instance değiştir',
+  'desktopHostSwitcher.actions.switchInstanceAria': 'Makine değiştir',
+  'desktopHostSwitcher.actions.switchInstance': 'Makine değiştir',
   'desktopHostSwitcher.actions.switchToAria': '{instance} sunucusuna geç',
   'desktopHostSwitcher.field.labelPlaceholder': 'Etiket',
   'desktopHostSwitcher.field.labelOptionalPlaceholder': 'Etiket (isteğe bağlı)',
   'desktopHostSwitcher.field.urlPlaceholder': 'https://host:port',
-  'desktopHostSwitcher.state.limitedOnPage': 'Instance değiştirici bu sayfada sınırlı. Kurtulmak için Yerel\'i kullanın.',
+  'desktopHostSwitcher.state.limitedOnPage': 'Makine seçici bu sayfada sınırlı çalışır. Yeniden erişmek için Yerel\'i seçin.',
   'desktopHostSwitcher.state.loading': 'Yükleniyor...',
-  'desktopHostSwitcher.state.instanceUnreachable': 'Instance\'a erişilemiyor',
-  'desktopHostSwitcher.edit.title': 'Instance\'ı düzenle',
-  'desktopHostSwitcher.add.title': 'Instance ekle',
+  'desktopHostSwitcher.state.instanceUnreachable': 'Makineye ulaşılamıyor',
+  'desktopHostSwitcher.edit.title': 'Makineyi düzenle',
+  'desktopHostSwitcher.add.title': 'Makine ekle',
   'desktopHostSwitcher.error.failedToSave': 'Kaydedilemedi',
   'desktopHostSwitcher.error.failedToLoad': 'Yüklenemedi',
   'desktopHostSwitcher.error.invalidUrl': 'Geçersiz URL (http/https olmalı)',
@@ -3158,17 +3189,17 @@ export const dict = {
   'desktopHostSwitcher.error.failedToOpenNewWindow': 'Yeni pencere açılamadı',
   'desktopHostSwitcher.instance.local': 'Yerel',
   'tray.instance.local': 'Yerel OpenChamber',
-  'tray.instance.fallback': 'Örnek',
-  'desktopHostSwitcher.instance.fallback': 'Instance',
-  'desktopHostSwitcher.startup.title': 'Varsayılan SSH instance\'ı kullanılamıyor',
+  'tray.instance.fallback': 'Makine',
+  'desktopHostSwitcher.instance.fallback': 'Makine',
+  'desktopHostSwitcher.startup.title': 'Varsayılan SSH makinesi kullanılamıyor',
   'desktopHostSwitcher.startup.connectingTo': '{host} adresine bağlanılıyor...',
-  'desktopHostSwitcher.startup.failed': 'Varsayılan SSH instance\'ına bağlanılamadı.',
-  'desktopHostSwitcher.toast.sshConnected': 'SSH instance\'ı "{host}" bağlandı',
-  'desktopHostSwitcher.toast.sshFailedToConnect': 'SSH instance\'ı "{host}" bağlanamadı',
-  'desktopHostSwitcher.toast.instanceUnreachable': '"{host}" instance\'ına erişilemiyor',
+  'desktopHostSwitcher.startup.failed': 'Varsayılan SSH makinesine bağlanılamadı.',
+  'desktopHostSwitcher.toast.sshConnected': '"{host}" SSH makinesine bağlanıldı',
+  'desktopHostSwitcher.toast.sshFailedToConnect': '"{host}" SSH makinesine bağlanılamadı',
+  'desktopHostSwitcher.toast.instanceUnreachable': '"{host}" makinesine ulaşılamıyor',
   'desktopHostSwitcher.toast.relayLimit': "Relay, \"{host}\" bağlantısını reddetti: çok fazla cihaz veya yeniden bağlanma var. Başka bir cihazda OpenChamber'ı kapatın ya da bir dakika bekleyip yeniden deneyin.",
   'relayConnection.limitReached.title': "Relay bağlantıyı reddetti",
-  'relayConnection.limitReached.description': "Bu instance için çok fazla cihaz veya yeniden bağlanma var. Başka bir cihazda OpenChamber'ı kapatın ya da bir dakika bekleyip yeniden deneyin.",
+  'relayConnection.limitReached.description': "Bu makine için çok fazla cihaz veya yeniden bağlanma var. Başka bir cihazda OpenChamber'ı kapatın ya da bir dakika bekleyip yeniden deneyin.",
   'relayConnection.limitReached.retry': "Yeniden dene",
   'miniChat.window.title': 'Mini Sohbet',
   'miniChat.header.newSession': 'Yeni session',
@@ -3298,7 +3329,7 @@ export const dict = {
   'onboarding.remoteConnection.actions.chooseDifferentServer': 'Farklı Sunucu Seç',
   'onboarding.remoteConnection.actions.useLocalInstead': 'Bunun Yerine Yerel\'i Kullan',
   'onboarding.remoteConnection.probe.authMessage': 'Sunucu kimlik doğrulaması gerektiriyor. Bağlanabilirsiniz ancak kimlik bilgisi girmeniz gerekebilir.',
-  'onboarding.remoteConnection.probe.updateRecommendedMessage': 'Bu örnek farklı bir OpenChamber sürümü çalıştırıyor. Bağlanabilirsiniz ancak bir şey çalışmazsa her iki uygulamayı da güncelleyin.',
+  'onboarding.remoteConnection.probe.updateRecommendedMessage': 'Bu makine farklı bir OpenChamber sürümü çalıştırıyor. Bağlanabilirsiniz ancak bir şey çalışmazsa her iki uygulamayı da güncelleyin.',
   'onboarding.remoteConnection.probe.incompatibleMessage': 'Sunucu OpenChamber çalıştırıyor ancak bu uygulama sürümüyle uyumlu değil. Sunucudaki OpenChamber\'ı güncelleyin, ardından yeniden deneyin.',
   'onboarding.remoteConnection.probe.wrongServiceMessage': 'Sunucu yanıt verdi ancak OpenChamber çalıştırmıyor. Adresin bir OpenChamber sunucusuna işaret ettiğini doğrulayın.',
   'onboarding.remoteConnection.probe.unreachableMessage': 'Sunucuya erişilemiyor. Ağ bağlantınızı kontrol edin ve sunucu adresini doğrulayın.',
@@ -3371,6 +3402,8 @@ export const dict = {
   'updateDialog.status.waitingForServer': 'Sunucu bekleniyor...',
   'updateDialog.status.autoReloadHint': 'Güncelleme tamamlandığında sayfa otomatik olarak yeniden yüklenecek.',
   'updateDialog.fallback.updateViaTerminal': 'Ya da terminalden güncelleyin:',
+  'updateDialog.fallback.runAsRoot': 'Sunucuda root olarak çalıştırın:',
+  'updateDialog.error.npmPermissionDenied': '{directory} dizinine yazılamıyor.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} kullanılabilir. Çalıştığı bilgisayarda güncelleyin.',
   'updateDialog.openCodeTooOld': 'OpenChamber {version}, OpenCode {required} gerektirir. Bu sunucuda {current} var. Önce OpenCode’u güncelleyin.',
   'updateDialog.actions.copyCommand': 'Komutu kopyala',
@@ -3651,7 +3684,7 @@ export const dict = {
   'header.workStatusPanel.show': 'Çalışma durumunu göster',
   'chat.workStatus.mcp.authorizeOpenFailed': 'Yetkilendirme sayfası açılamadı',
   'chat.workStatus.mcp.authorizeFailed': 'Yetkilendirme başarısız',
-  'header.services.tooltip.currentInstance': 'Geçerli örnek: {current} ({toggle})',
+  'header.services.tooltip.currentInstance': 'Geçerli makine: {current} ({toggle})',
   'header.workStatusPanel.showOverlay': 'Çalışma durumunu sohbet üzerinde göster',
   'settings.mcp.page.connection.title': 'Nasıl erişilir',
   'settings.mcp.page.connection.description': 'Onu başlatan komutu ya da barındırılan bir sunucunun bağlantısını yapıştır.',
@@ -4081,39 +4114,6 @@ export const dict = {
   'contextPanel.browser.devServers.hide': '{port} bağlantı noktasını bu listede gizle',
   'contextPanel.browser.devServers.showHiddenSingle': '{count} gizli bağlantı noktasını göster',
   'contextPanel.browser.devServers.showHiddenPlural': '{count} gizli bağlantı noktasını göster',
-  'contextPanel.browser.devServers.name': '{port} bağlantı noktasını adlandır',
-  'contextPanel.browser.devServers.nameDialog.title': 'Bu geliştirme sunucusunu adlandır',
-  'contextPanel.browser.devServers.nameDialog.placeholder': 'örn. HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': '{port} bağlantı noktası için bu makinede saklanır.',
-  'contextPanel.browser.devServers.nameDialog.reset': 'Sıfırla',
-  'contextPanel.browser.devServers.nameDialog.save': 'Kaydet',
-  'contextPanel.browser.devServers.configure': 'Geliştirme sunucularını yapılandır',
-  'contextPanel.browser.devServers.settings.title': 'Geliştirme sunucuları',
-  'contextPanel.browser.devServers.settings.filtersTab': 'Filtreler',
-  'contextPanel.browser.devServers.settings.hiddenTab': 'Gizli',
-  'contextPanel.browser.devServers.settings.namesTab': 'Adlar',
-  'contextPanel.browser.devServers.settings.filtersHint': 'Her satırda bir kural; baştaki ! eşleşmeleri gizler. Terimler: alan=değer, alan~parça, alan!=değer ya da varlık için tek başına alan. Alanlar: port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd.',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} geçersiz kural',
-  'contextPanel.browser.devServers.settings.matchCount': '{total} içinden {visible} gösteriliyor',
-  'contextPanel.browser.devServers.settings.hiddenCount': '{count} gizli',
-  'contextPanel.browser.devServers.settings.noHidden': 'Gizli bağlantı noktası yok',
-  'contextPanel.browser.devServers.settings.noNames': 'Adlandırılmış bağlantı noktası yok',
-  'contextPanel.browser.devServers.settings.show': 'Göster',
-  'contextPanel.browser.devServers.settings.showPort': '{port} bağlantı noktasını göster',
-  'contextPanel.browser.devServers.settings.showAll': 'Tümünü göster',
-  'contextPanel.browser.devServers.settings.clearName': '{port} bağlantı noktasının adını kaldır',
-  'contextPanel.browser.devServers.settings.rulesLabel': 'Kurallar',
-  'contextPanel.browser.devServers.settings.inspectLabel': 'İncele',
-  'contextPanel.browser.devServers.settings.appendRule': '{field} alanını kurallara ekle',
-  'contextPanel.browser.devServers.settings.expandServer': '{port} bağlantı noktası alanlarını göster',
-  'contextPanel.browser.devServers.settings.noServers': 'İncelenecek sunucu yok',
-  'contextPanel.browser.devServers.settings.resize': 'İletişim penceresini yeniden boyutlandır',
-  'contextPanel.browser.devServers.settings.manualHidden': 'Elle gizlenenler',
-  'contextPanel.browser.devServers.settings.hiddenByRules': 'Kurallarla gizlenenler',
-  'contextPanel.browser.devServers.settings.byRule': 'gizleyen kural: {rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': 'hiçbir keep kuralıyla eşleşmiyor',
-  'contextPanel.browser.devServers.settings.namePlaceholder': 'Bu bağlantı noktası için ad',
-  'contextPanel.browser.devServers.settings.namePort': '{port} bağlantı noktasını adlandır',
   'sidebarFilesTree.menu.openInDefaultApp': 'Varsayılan uygulamada aç',
   'sessions.sidebar.header.displayMode.showChats': 'Sohbetler bölümünü göster',
   'sessions.scheduledTasks.editor.useDefaults.label': 'Oturum varsayılanlarını kullan',
@@ -4142,7 +4142,7 @@ export const dict = {
   'chat.trustPaused.action': 'İncele ve güven',
   'chat.worktreeSetup.running': 'Worktree hazırlanıyor: projenin kurulum komutları çalışıyor…',
   'chat.draft.creatingSession': 'Oturum oluşturuluyor…',
-  'desktopHostSwitcher.startup.fellBackToLocal': 'Bağlantısı açılamadı, bu yüzden OpenChamber Local ile başladı. Erişilebilir olduğunda örnek değiştiriciden bağlanın.',
+  'desktopHostSwitcher.startup.fellBackToLocal': 'Bağlantı kurulamadığı için OpenChamber yerel makinede başladı. Makine erişilebilir olduğunda seçiciden bağlanın.',
   'desktopSafeStart.title': 'OpenChamber art arda çöktü',
   'desktopSafeStart.description': 'Paneller kapatıldı ve klasörler daraltıldı.',
   'chat.chatInput.contextPreview.cancelEdit': 'Düzenlemeyi iptal et',

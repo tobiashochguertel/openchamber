@@ -1,5 +1,7 @@
+import type { LocaleDictionary } from './en';
 import { settingsDict } from './fr.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
+import { machineWorkI18n } from './machine-work.i18n';
 import { referencePickerI18n } from './reference-picker.i18n';
 import { repositoryDiscussionsI18n } from './repository-discussions.i18n';
 import { sessionMenuHintsI18n } from './session-menu-hints.i18n';
@@ -13,12 +15,14 @@ import { fileContentSearchI18n } from './file-content-search.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
 import { browserAuthI18n } from './browser-auth.i18n';
+import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
@@ -29,6 +33,7 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { machineUsageI18n } from './machine-usage.i18n';
 import { openCodeProxyI18n } from './opencode-proxy.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
@@ -36,6 +41,7 @@ import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
+import { accountPagesI18n } from './account-pages.i18n';
 import { memoryDreamingI18n } from './memory-dreaming.i18n';
 import { usageToolI18n } from './usage-tool.i18n';
 import { externalOpenCodePluginI18n } from './external-opencode-plugin.i18n';
@@ -48,10 +54,15 @@ import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
+import { machinesInWindowI18n } from './machines-in-window.i18n';
+import { machineDelegationI18n } from './machine-delegation.i18n';
+import { machineSatellitesI18n } from './machine-satellites.i18n';
+import { machinesUnifiedI18n } from './machines-unified.i18n';
 import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
 import { isolatedSpacesI18n } from './isolated-spaces.i18n';
@@ -62,6 +73,7 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
@@ -70,6 +82,7 @@ import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
@@ -91,7 +104,13 @@ import { tooltipsWorkspaceI18n } from './tooltips-workspace.i18n';
 import { tooltipsPanelI18n } from './tooltips-panel.i18n';
 import { tooltipsChatI18n } from './tooltips-chat.i18n';
 
-export const dict = {
+export const dict: LocaleDictionary = {
+  'agents.builtin.build': 'Développement',
+  'agents.builtin.plan': 'Planification',
+  'agents.builtin.general': 'Généraliste',
+  'agents.builtin.explore': 'Exploration',
+  'settings.appearance.font.system': 'Police système',
+  'settings.appearance.font.systemMono': 'Police système à chasse fixe',
   'quota.family.zen': 'Modèles Zen',
   'quota.value.requests': 'Requêtes : {count}',
   'quota.value.spent': '{spent} dépensés',
@@ -213,6 +232,7 @@ export const dict = {
   'gitView.publish.cancelled': 'Push annulé. Rien n’a été envoyé.',
   'gitView.publish.succeeded': 'Poussé',
   ...linearIssuePickerI18n.fr,
+  ...machineWorkI18n.fr,
   ...referencePickerI18n.fr,
   ...repositoryDiscussionsI18n.fr,
   ...sessionMenuHintsI18n.fr,
@@ -226,12 +246,14 @@ export const dict = {
   ...fileEditorAidsI18n.fr,
   ...htmlRenderI18n.fr,
   ...browserAuthI18n.fr,
+  ...accountLoginI18n.fr,
   ...documentToolbarI18n.fr,
   ...uiBlocksI18n.fr,
-  ...updateDialogCanaryI18n.fr, ...updateIdleI18n.fr,
+  ...updateDialogCanaryI18n.fr, ...updateIdleI18n.fr, ...machineUpdateI18n.fr,
   ...aboutReleaseNotesI18n.fr,
   ...themePackageI18n.fr,
   ...connectionUnavailableI18n.fr,
+  ...partLoadFailedI18n.fr,
   ...updateCheckErrorsI18n.fr,
   ...secretRequestI18n.fr,
   ...questionsInChatI18n.fr,
@@ -242,6 +264,7 @@ export const dict = {
   ...sessionWarmingI18n.fr,
   ...sessionCostI18n.fr,
   ...connectionHeartbeatI18n.fr,
+  ...machineUsageI18n.fr,
   ...openCodeProxyI18n.fr,
   ...compactionSettingsI18n.fr,
   ...heapSnapshotI18n.fr,
@@ -249,6 +272,7 @@ export const dict = {
   ...imageToolI18n.fr,
   ...sharePagesI18n.fr,
   ...receivedPagesI18n.fr,
+  ...accountPagesI18n.fr,
   ...memoryDreamingI18n.fr,
   ...usageToolI18n.fr,
   ...externalOpenCodePluginI18n.fr,
@@ -260,10 +284,15 @@ export const dict = {
   ...androidWidgetsI18n.fr,
   ...snippetsI18n.fr,
   ...sidebarWorkI18n.fr,
+  ...machinesInWindowI18n.fr,
+  ...machineDelegationI18n.fr,
+  ...machineSatellitesI18n.fr,
+  ...machinesUnifiedI18n.fr,
   ...sidebarSectionsI18n.fr,
   ...worktreeArchiveI18n.fr,
   ...operatorChildrenI18n.fr,
   ...leadI18n.fr,
+  ...syncedItemsI18n.fr,
   ...omniSearchI18n.fr,
   ...overviewI18n.fr,
   ...isolatedSpacesI18n.fr,
@@ -274,6 +303,7 @@ export const dict = {
   ...projectActionsI18n.fr,
   ...gitIdentityEditorI18n.fr,
   ...environmentI18n.fr,
+  ...projectRepositoryI18n.fr,
   ...providersI18n.fr,
   ...mcpGridI18n.fr,
   ...pluginsGridI18n.fr,
@@ -282,6 +312,7 @@ export const dict = {
   ...diffReviewedI18n['fr'],
   ...gitRepositoriesI18n['fr'],
   ...contextWindowI18n['fr'],
+  ...usageHistoryI18n['fr'],
   ...markdownOutlineI18n['fr'],
   ...markdownGithubI18n['fr'],
   ...autocompleteScopeI18n['fr'],
@@ -375,7 +406,7 @@ export const dict = {
   'layout.rightSidebar.git': 'Git',
   'layout.rightSidebar.files': 'Fichiers',
   'layout.rightSidebar.context': 'Contexte',
-  'layout.services.instance': 'Instance',
+  'layout.services.instance': 'Machine',
   'layout.services.usage': 'Usage',
   'sessions.sidebar.header.actions.closeSessions': 'Fermer les sessions',
   'sessions.sidebar.header.actions.addProject': 'Ajouter un projet',
@@ -1732,6 +1763,7 @@ export const dict = {
   'planView.actions.implement': 'Mettre en œuvre',
   'planView.actions.sendToNewSession': 'Envoyer à une nouvelle session',
   'planView.actions.sendToNewWorktreeSession': 'Envoyer à une nouvelle session Worktree',
+  'planView.actions.runOnSeveralModels': 'Exécuter sur plusieurs modèles',
   'planView.actions.copyPlanContents': 'Copier le contenu du plan',
   'planView.state.loading': 'Chargement...',
   'diffView.binary.unavailable': 'Le contenu de ce fichier ne peut pas être visualisé.',
@@ -1866,7 +1898,8 @@ export const dict = {
   'chat.extensionWait.actions.stop': "Arrêter d'attendre",
   'chat.extensionWait.toast.stopFailed': "Impossible de joindre le serveur pour arrêter l'attente. Réessaie.",
   'chat.draftDirtyNotice.tooltip': 'Vous avez des modifications non commitées sur cette branche.\nUne nouvelle session pourrait entrer en conflit avec elles. Vous voudrez peut-être les commiter d’abord ou utiliser un autre worktree.',
-  'chat.draftDirtyNotice.indicatorAria': 'Modifications non commitées dans ce répertoire',
+  'chat.draftDirtyNotice.label': 'Modifications non commitées',
+  'chat.draftDirtyNotice.shortLabel': 'Sans commit',
   'diffView.hunk.label': 'Sections',
   'diffView.hunk.stage': 'Préparer',
   'diffView.hunk.unstage': 'Retirer',
@@ -1963,7 +1996,7 @@ export const dict = {
   'inlineComment.actions.deleteComment': 'Supprimer le commentaire',
   'inlineComment.toast.selectSessionToSave': 'Sélectionnez une session pour enregistrer le commentaire',
   'inlineComment.toast.noRoom': 'Impossible d\'enregistrer le commentaire : les commentaires non envoyés occupent tout l\'espace disponible. Envoyez-en ou supprimez-en quelques-uns, dans cette session ou une autre, puis réessayez.',
-  'header.services.openWithCurrent': 'Ouvrir l\'instance, l\'utilisation et MCP (actuel : {current})',
+  'header.services.openWithCurrent': 'Ouvrir la machine, l\'utilisation et MCP (actuelle : {current})',
   'header.services.open': 'Ouvrir les services, l\'utilisation et MCP',
   'header.services.title': 'Services',
   'header.services.viewAria': 'Voir les services',
@@ -2000,6 +2033,7 @@ export const dict = {
   'chat.goal.dialog.evaluationModelLabel': 'Modèle d’évaluation',
   'chat.goal.status.active': 'Actif',
   'chat.goal.status.evaluating': 'Évaluation…',
+  'chat.goal.status.waitingForSubagents': 'Attente des sous-agents…',
   'chat.goal.status.paused': 'En pause',
   'chat.goal.status.blocked': 'Bloqué',
   'chat.goal.status.budgetLimited': 'Budget atteint',
@@ -2479,7 +2513,6 @@ export const dict = {
   'chat.messageBody.actions.startNewSession': 'Démarrer une nouvelle session à partir de cette réponse',
   'chat.messageBody.actions.startNewMultiRun': 'Démarrer une nouvelle exécution multiple à partir de cette réponse',
   'chat.messageBody.actions.branchMenu': 'Continuer à partir de cette réponse',
-  'chat.messageBody.footer.reasoningTooltip': 'Raisonnement : {effort}',
   'chat.generatedResult.actions.copy': 'Copier',
   'chat.generatedResult.actions.copied': 'Copié',
   'chat.generatedResult.commit.title': 'Message de commit généré',
@@ -2874,9 +2907,9 @@ export const dict = {
   'openInApp.actions.refreshApps': 'Actualiser les applications',
   'openInApp.toast.pathCopied': 'Chemin copié dans le presse-papiers',
   'openInApp.toast.sshOpenFailed': 'Impossible d\'ouvrir {app}. Vérifiez qu\'il est installé sur cet ordinateur.',
-  'openInApp.toast.sshInstanceChanged': 'Cette fenêtre est passée à une autre instance avant l\'ouverture de {app}. Réessayez.',
-  'openInApp.toast.sshSettingsMismatch': '{app} ne se connecterait pas comme cette instance : sa commande SSH définit {settings}, que {app} ne lit pas. Déplacez ces réglages dans l\'entrée de l\'hôte dans ~/.ssh/config.',
-  'openInApp.toast.sshUnresolved': 'Impossible de lire les réglages SSH de cette instance, {app} n\'a donc pas été ouvert. Vérifiez sa commande SSH.',
+  'openInApp.toast.sshInstanceChanged': 'Cette fenêtre est passée à une autre machine avant l\'ouverture de {app}. Réessayez.',
+  'openInApp.toast.sshSettingsMismatch': '{app} ne se connecterait pas comme cette machine : sa commande SSH définit {settings}, que {app} ne lit pas. Déplacez ces réglages dans l\'entrée de l\'hôte dans ~/.ssh/config.',
+  'openInApp.toast.sshUnresolved': 'Impossible de lire les réglages SSH de cette machine, {app} n\'a donc pas été ouvert. Vérifiez sa commande SSH.',
   'openInApp.toast.sshUnsupported': '{app} ne peut pas ouvrir ce projet via SSH.',
   'projectActions.actions.addActionAria': 'Ajouter une action',
   'projectActions.actions.addAction': 'Ajouter une action',
@@ -2957,7 +2990,7 @@ export const dict = {
   'sessionAuth.password.placeholder': 'Entrez le mot de passe',
   'sessionAuth.toast.passkeyAdded': 'Clé d\'accès ajoutée',
   'sessionAuth.toast.passkeySetupCanceled': 'Configuration du mot de passe annulée',
-  'desktopHostSwitcher.title': 'Instance',
+  'desktopHostSwitcher.title': 'Machine',
   'desktopHostSwitcher.description': 'Basculer entre les serveurs OpenChamber locaux et distants',
   'desktopHostSwitcher.header.current': 'Actuel',
   'desktopHostSwitcher.header.default': 'Défaut',
@@ -2970,7 +3003,7 @@ export const dict = {
   'desktopHostSwitcher.status.relayLimit': "Limite du Relay atteinte",
   'desktopHostSwitcher.status.unknown': 'Inconnu',
   'desktopHostSwitcher.status.ping': '· Ping {ms}ms',
-  'desktopHostSwitcher.statusAria': 'Statut de l\'instance',
+  'desktopHostSwitcher.statusAria': 'État de la machine',
   'desktopHostSwitcher.sshPhase.ready': 'Prêt',
   'desktopHostSwitcher.sshPhase.error': 'Erreur',
   'desktopHostSwitcher.sshPhase.reconnecting': 'Reconnexion',
@@ -2984,38 +3017,38 @@ export const dict = {
   'desktopHostSwitcher.sshPhase.startingServer': 'Démarrage du serveur',
   'desktopHostSwitcher.sshPhase.forwardingPorts': 'Ports de transfert',
   'desktopHostSwitcher.sshPhase.idle': 'Inactif',
-  'desktopHostSwitcher.ssh.needInstancesHint': 'Besoin d\'instances SSH ? Gérez-les dans Paramètres.',
-  'desktopHostSwitcher.ssh.instanceFallback': 'Instance SSH',
+  'desktopHostSwitcher.ssh.needInstancesHint': 'Besoin de machines SSH ? Gérez-les dans Paramètres.',
+  'desktopHostSwitcher.ssh.instanceFallback': 'Machine SSH',
   'desktopHostSwitcher.ssh.connectingTo': 'Connexion à {host}',
   'desktopHostSwitcher.actions.refresh': 'Rafraîchir',
-  'desktopHostSwitcher.actions.refreshInstancesAria': 'Actualiser les instances',
+  'desktopHostSwitcher.actions.refreshInstancesAria': 'Actualiser les machines',
   'desktopHostSwitcher.actions.remoteSsh': 'SSH remote',
-  'desktopHostSwitcher.actions.instanceActionsAria': 'Actions d\'instance',
+  'desktopHostSwitcher.actions.instanceActionsAria': 'Actions de la machine',
   'desktopHostSwitcher.actions.edit': 'Modifier',
   'desktopHostSwitcher.actions.delete': 'Supprimer',
   'desktopHostSwitcher.actions.connect': 'Connecter',
-  'desktopHostSwitcher.actions.defaultInstanceAria': 'Instance par défaut',
+  'desktopHostSwitcher.actions.defaultInstanceAria': 'Machine par défaut',
   'desktopHostSwitcher.actions.setAsDefaultAria': 'Définir par défaut',
   'desktopHostSwitcher.actions.setAsDefault': 'Définir par défaut',
   'desktopHostSwitcher.actions.openInNewWindowAria': 'Ouvrir dans une nouvelle fenêtre',
   'desktopHostSwitcher.actions.openInNewWindow': 'Ouvrir dans une nouvelle fenêtre',
-  'desktopHostSwitcher.actions.addInstance': 'Ajouter une instance',
+  'desktopHostSwitcher.actions.addInstance': 'Ajouter une machine',
   'desktopHostSwitcher.actions.cancel': 'Annuler',
   'desktopHostSwitcher.actions.save': 'Enregistrer',
   'desktopHostSwitcher.actions.add': 'Ajouter',
   'desktopHostSwitcher.actions.switchToLocal': 'Passer au local',
   'desktopHostSwitcher.actions.retry': 'Réessayer',
-  'desktopHostSwitcher.actions.switchInstanceAria': 'Changer d\'instance',
-  'desktopHostSwitcher.actions.switchInstance': 'Changer d\'instance',
+  'desktopHostSwitcher.actions.switchInstanceAria': 'Changer de machine',
+  'desktopHostSwitcher.actions.switchInstance': 'Changer de machine',
   'desktopHostSwitcher.actions.switchToAria': 'Passer à {instance}',
   'desktopHostSwitcher.field.labelPlaceholder': 'Étiquette',
   'desktopHostSwitcher.field.labelOptionalPlaceholder': 'Étiquette (facultatif)',
   'desktopHostSwitcher.field.urlPlaceholder': 'https://hôte:port',
-  'desktopHostSwitcher.state.limitedOnPage': 'Le sélecteur d\'instance est limité sur cette page. Utilisez Local pour récupérer.',
+  'desktopHostSwitcher.state.limitedOnPage': 'Le sélecteur de machines est limité sur cette page. Passez à la machine locale pour retrouver l\'accès.',
   'desktopHostSwitcher.state.loading': 'Chargement...',
-  'desktopHostSwitcher.state.instanceUnreachable': 'Instance inaccessible',
-  'desktopHostSwitcher.edit.title': 'Modifier l\'instance',
-  'desktopHostSwitcher.add.title': 'Ajouter une instance',
+  'desktopHostSwitcher.state.instanceUnreachable': 'Machine injoignable',
+  'desktopHostSwitcher.edit.title': 'Modifier la machine',
+  'desktopHostSwitcher.add.title': 'Ajouter une machine',
   'desktopHostSwitcher.error.failedToSave': 'Échec de l\'enregistrement',
   'desktopHostSwitcher.error.failedToLoad': 'Échec du chargement',
   'desktopHostSwitcher.error.invalidUrl': 'URL non valide (doit être http/https)',
@@ -3025,17 +3058,17 @@ export const dict = {
   'desktopHostSwitcher.error.failedToOpenNewWindow': 'Échec de l\'ouverture d\'une nouvelle fenêtre',
   'desktopHostSwitcher.instance.local': 'Local',
   'tray.instance.local': 'OpenChamber local',
-  'tray.instance.fallback': 'Instance',
-  'desktopHostSwitcher.instance.fallback': 'Instance',
-  'desktopHostSwitcher.startup.title': 'Instance SSH par défaut indisponible',
+  'tray.instance.fallback': 'Machine',
+  'desktopHostSwitcher.instance.fallback': 'Machine',
+  'desktopHostSwitcher.startup.title': 'Machine SSH par défaut indisponible',
   'desktopHostSwitcher.startup.connectingTo': 'Connexion à {host}...',
-  'desktopHostSwitcher.startup.failed': 'Échec de la connexion de l\'instance SSH par défaut.',
-  'desktopHostSwitcher.toast.sshConnected': 'Instance SSH "{host}" connectée',
-  'desktopHostSwitcher.toast.sshFailedToConnect': 'L\'instance SSH "{host}" n\'a pas réussi à se connecter',
-  'desktopHostSwitcher.toast.instanceUnreachable': 'L\'instance "{host}" est inaccessible',
+  'desktopHostSwitcher.startup.failed': 'Échec de la connexion à la machine SSH par défaut.',
+  'desktopHostSwitcher.toast.sshConnected': 'Machine SSH "{host}" connectée',
+  'desktopHostSwitcher.toast.sshFailedToConnect': 'Impossible de se connecter à la machine SSH "{host}"',
+  'desktopHostSwitcher.toast.instanceUnreachable': 'La machine « {host} » est injoignable',
   'desktopHostSwitcher.toast.relayLimit': "Le Relay a refusé la connexion à \"{host}\" : trop d'appareils ou de reconnexions. Fermez OpenChamber sur un autre appareil ou attendez une minute, puis réessayez.",
   'relayConnection.limitReached.title': "Le Relay a refusé la connexion",
-  'relayConnection.limitReached.description': "Trop d'appareils ou de reconnexions pour cette instance. Fermez OpenChamber sur un autre appareil ou attendez une minute, puis réessayez.",
+  'relayConnection.limitReached.description': "Trop d'appareils ou de reconnexions pour cette machine. Fermez OpenChamber sur un autre appareil ou attendez une minute, puis réessayez.",
   'relayConnection.limitReached.retry': "Réessayer",
   'miniChat.window.title': 'Mini-chat',
   'miniChat.header.newSession': 'Nouvelle session',
@@ -3221,6 +3254,8 @@ export const dict = {
   'updateDialog.status.waitingForServer': 'En attente du serveur...',
   'updateDialog.status.autoReloadHint': 'La page se rechargera automatiquement une fois la mise à jour terminée.',
   'updateDialog.fallback.updateViaTerminal': 'Ou mettre à jour via le terminal :',
+  'updateDialog.fallback.runAsRoot': 'Exécuter sur le serveur en tant que root :',
+  'updateDialog.error.npmPermissionDenied': 'Écriture impossible dans {directory}.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} est disponible. Mettez-le à jour sur l’ordinateur où il s’exécute.',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} nécessite OpenCode {required}. Ce serveur a la version {current}. Mettez d’abord OpenCode à jour.',
   'updateDialog.actions.copyCommand': 'Commande Copier',
@@ -3409,9 +3444,9 @@ export const dict = {
   'mobile.connect.notice.unreachable': 'Impossible de joindre {label}. Vérifiez que le serveur est en marche.',
   'mobile.connect.notice.relayLimit': "Le Relay a refusé la connexion à {label} : trop d'appareils ou de reconnexions. Fermez OpenChamber sur un autre appareil ou attendez une minute, puis touchez {label} pour réessayer.",
   'mobile.connect.notice.authExpired': 'L\'accès à {label} a expiré ou a été révoqué. Reconnectez-vous.',
-  'mobile.connect.recovery.description': 'Connexion au serveur enregistré impossible. Vérifiez qu\'il est en marche ou choisissez une autre instance.',
+  'mobile.connect.recovery.description': 'Connexion au serveur enregistré impossible. Vérifiez qu\'il est en marche ou choisissez une autre machine.',
   'mobile.connect.scanQr': 'Scanner le code QR',
-  'mobile.connect.welcome.scanHint': 'Sur votre ordinateur, ouvrez « Ajouter un appareil » pour afficher un code QR, puis scannez-le ici.',
+  'mobile.connect.welcome.scanHint': 'Sur votre ordinateur, ouvrez « {computer} » et choisissez « {phone} ». Créez un code QR et scannez-le ici.',
   'mobile.connect.advanced': 'Avancé',
   'mobile.connect.manual.toggle': 'Connexion par adresse',
   'mobile.connect.scan.permissionDenied': 'L\'accès à la caméra est désactivé. Activez-le dans les Réglages pour scanner un code QR.',
@@ -3420,7 +3455,6 @@ export const dict = {
   'mobile.connect.scan.unsupported': 'Le scan QR est disponible uniquement dans l\'app mobile installée.',
   'mobile.connect.firstRun.title': 'Vos agents, où que vous soyez.',
   'mobile.connect.firstRun.description': 'Connectez-vous à OpenChamber sur votre ordinateur.',
-  'mobile.connect.firstRun.scanHint': 'Depuis « Ajouter un appareil »',
   'mobile.connect.firstRun.addressHint': 'URL et jeton',
   'mobile.connect.lastConnected': 'Dernière connexion',
   'mobile.connect.saved.other': 'Autres',
@@ -3433,16 +3467,16 @@ export const dict = {
   'mobile.connect.error.relayLimit': "Le Relay a refusé la connexion : trop d'appareils ou de reconnexions. Fermez OpenChamber sur un autre appareil ou attendez une minute, puis réessayez.",
   'mobile.connect.error.authRequired': 'Ce serveur nécessite un mot de passe ou un jeton client.',
   'mobile.connect.error.passwordFailed': 'Impossible de déverrouiller ce serveur. Vérifiez le mot de passe.',
-  'mobile.instances.addTitle': 'Ajouter une instance',
+  'mobile.instances.addTitle': 'Ajouter une machine',
   'mobile.instances.addManual': 'Ajouter par adresse',
-  'mobile.instances.editTitle': 'Modifier l\'instance',
+  'mobile.instances.editTitle': 'Modifier la machine',
   'mobile.instances.edit': 'Modifier',
   'mobile.instances.delete': 'Supprimer',
   'mobile.instances.confirmDeleteAria': 'Confirmer la suppression de {label}',
   'mobile.instances.cancelEdit': 'Annuler',
   'mobile.instances.label.label': 'Nom',
   'mobile.instances.label.placeholder': 'Nom d\'affichage facultatif',
-  'mobile.instances.saveNew': 'Enregistrer l\'instance',
+  'mobile.instances.saveNew': 'Enregistrer la machine',
   'mobile.instances.status.connectedDirect': 'Connecté · Réseau local',
   'mobile.instances.status.connectedRelay': 'Connecté · Relais privé',
   'mobile.instances.saveEdit': 'Enregistrer les modifications',
@@ -3464,7 +3498,7 @@ export const dict = {
   'mobile.menu.files': 'Fichiers',
   'mobile.menu.git': 'Git',
   'mobile.menu.terminal': 'Terminal',
-  'mobile.menu.instances': 'Instances',
+  'mobile.menu.instances': 'Machines',
   'mobile.menu.update': 'Mettre à jour',
   'mobile.menu.settings': 'Paramètres',
   'mobile.sessions.newChatCta': 'Nouveau chat dans {project}',
@@ -3641,11 +3675,11 @@ export const dict = {
   'filesView.fileEditor.unsupported': '{editor} ne peut pas ouvrir ce fichier. La source s’affiche à la place.',
   'filesView.fileEditor.tooLarge': 'Ce fichier est trop volumineux pour {editor}. Modifiez plutôt la source.',
   'inlineComment.input.placeholderShort': 'Ajouter un commentaire...',
-  'header.services.remoteUpdate.title': 'Mise à jour de l’instance distante',
+  'header.services.remoteUpdate.title': 'Mise à jour de la machine',
   'header.services.remoteUpdate.checking': 'Recherche de mises à jour...',
-  'header.services.remoteUpdate.upToDate': 'Cette instance est à jour.',
-  'header.services.remoteUpdate.available': 'La version {version} est disponible pour cette instance.',
-  'header.services.remoteUpdate.error': 'Impossible de vérifier les mises à jour de l’instance distante',
+  'header.services.remoteUpdate.upToDate': 'Cette machine est à jour.',
+  'header.services.remoteUpdate.available': 'La version {version} est disponible pour cette machine.',
+  'header.services.remoteUpdate.error': 'Impossible de vérifier les mises à jour de la machine',
   'header.services.remoteUpdate.actions.open': 'Mettre à jour',
   'chat.fileAttachment.openInDiagram': 'Ouvrir dans la vue diagramme',
   'chat.draftPresets.explore.label': 'Explorer le codebase',
@@ -3712,7 +3746,7 @@ export const dict = {
   'desktopHostSwitcher.status.checking': 'Vérification',
   'desktopHostSwitcher.status.updateRecommended': 'Mise à jour recommandée',
   'desktopHostSwitcher.status.incompatible': 'Incompatible',
-  'onboarding.remoteConnection.probe.updateRecommendedMessage': 'Cette instance utilise une version différente d’OpenChamber. Vous pouvez vous connecter, mais mettez les deux applications à jour si quelque chose ne fonctionne pas.',
+  'onboarding.remoteConnection.probe.updateRecommendedMessage': 'Cette machine utilise une version différente d’OpenChamber. Vous pouvez vous connecter, mais mettez les deux applications à jour si quelque chose ne fonctionne pas.',
   'onboarding.remoteConnection.probe.incompatibleMessage': 'Le serveur exécute OpenChamber mais n’est pas compatible avec cette version de l’application. Mettez OpenChamber à jour sur le serveur, puis réessayez.',
   'onboarding.desktopRecovery.remoteIncompatible.title': 'Mise à jour du serveur requise',
   'onboarding.desktopRecovery.remoteIncompatible.description': 'Le serveur OpenChamber à l’adresse « {host} » n’est pas compatible avec cette version de l’application. Mettez OpenChamber à jour sur le serveur, puis réessayez.',
@@ -3850,7 +3884,7 @@ export const dict = {
   'header.workStatusPanel.show': 'Afficher l\'état du travail',
   'chat.workStatus.mcp.authorizeOpenFailed': 'Impossible d\'ouvrir la page d\'autorisation',
   'chat.workStatus.mcp.authorizeFailed': 'Échec de l\'autorisation',
-  'header.services.tooltip.currentInstance': 'Instance actuelle : {current} ({toggle})',
+  'header.services.tooltip.currentInstance': 'Machine actuelle : {current} ({toggle})',
   'header.workStatusPanel.showOverlay': 'Afficher l\'état par-dessus le chat',
   'settings.mcp.page.connection.title': 'Comment le joindre',
   'settings.mcp.page.connection.description': 'Colle la commande qui le démarre, ou le lien vers un serveur hébergé.',
@@ -4082,39 +4116,6 @@ export const dict = {
   'contextPanel.browser.devServers.hide': 'Masquer le port {port} de cette liste',
   'contextPanel.browser.devServers.showHiddenSingle': 'Afficher {count} port masqué',
   'contextPanel.browser.devServers.showHiddenPlural': 'Afficher {count} ports masqués',
-  'contextPanel.browser.devServers.name': 'Nommer le port {port}',
-  'contextPanel.browser.devServers.nameDialog.title': 'Nommer ce serveur de développement',
-  'contextPanel.browser.devServers.nameDialog.placeholder': 'p. ex. HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': 'Enregistré pour le port {port} sur cette machine.',
-  'contextPanel.browser.devServers.nameDialog.reset': 'Réinitialiser',
-  'contextPanel.browser.devServers.nameDialog.save': 'Enregistrer',
-  'contextPanel.browser.devServers.configure': 'Configurer les serveurs de développement',
-  'contextPanel.browser.devServers.settings.title': 'Serveurs de développement',
-  'contextPanel.browser.devServers.settings.filtersTab': 'Filtres',
-  'contextPanel.browser.devServers.settings.hiddenTab': 'Masqués',
-  'contextPanel.browser.devServers.settings.namesTab': 'Noms',
-  'contextPanel.browser.devServers.settings.filtersHint': 'Une règle par ligne ; un ! initial masque les correspondances. Termes : champ=valeur, champ~partie, champ!=valeur ou un champ seul pour la présence. Champs : port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd.',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} règles non valides',
-  'contextPanel.browser.devServers.settings.matchCount': '{visible} sur {total} affichés',
-  'contextPanel.browser.devServers.settings.hiddenCount': '{count} masqués',
-  'contextPanel.browser.devServers.settings.noHidden': 'Aucun port masqué',
-  'contextPanel.browser.devServers.settings.noNames': 'Aucun port nommé',
-  'contextPanel.browser.devServers.settings.show': 'Afficher',
-  'contextPanel.browser.devServers.settings.showPort': 'Afficher le port {port}',
-  'contextPanel.browser.devServers.settings.showAll': 'Tout afficher',
-  'contextPanel.browser.devServers.settings.clearName': 'Supprimer le nom du port {port}',
-  'contextPanel.browser.devServers.settings.rulesLabel': 'Règles',
-  'contextPanel.browser.devServers.settings.inspectLabel': 'Inspecter',
-  'contextPanel.browser.devServers.settings.appendRule': 'Ajouter {field} aux règles',
-  'contextPanel.browser.devServers.settings.expandServer': 'Afficher les champs du port {port}',
-  'contextPanel.browser.devServers.settings.noServers': 'Aucun serveur à inspecter',
-  'contextPanel.browser.devServers.settings.resize': 'Redimensionner la boîte de dialogue',
-  'contextPanel.browser.devServers.settings.manualHidden': 'Masqués manuellement',
-  'contextPanel.browser.devServers.settings.hiddenByRules': 'Masqués par les règles',
-  'contextPanel.browser.devServers.settings.byRule': 'masqué par la règle : {rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': 'ne correspond à aucune règle d’inclusion',
-  'contextPanel.browser.devServers.settings.namePlaceholder': 'Nom pour ce port',
-  'contextPanel.browser.devServers.settings.namePort': 'Nommer le port {port}',
   'sidebarFilesTree.menu.openInDefaultApp': 'Ouvrir avec l’app par défaut',
   'sessions.sidebar.header.displayMode.showChats': 'Afficher la section des chats',
   'sessions.scheduledTasks.editor.useDefaults.label': 'Utiliser les valeurs par défaut des sessions',
@@ -4143,7 +4144,7 @@ export const dict = {
   'chat.trustPaused.action': 'Vérifier et faire confiance',
   'chat.worktreeSetup.running': 'Préparation du worktree : exécution des commandes de configuration du projet…',
   'chat.draft.creatingSession': 'Création de la session…',
-  'desktopHostSwitcher.startup.fellBackToLocal': 'Sa connexion ne s’est pas ouverte, OpenChamber a donc démarré sur Local. Connectez-la depuis le sélecteur d’instances dès qu’elle est joignable.',
+  'desktopHostSwitcher.startup.fellBackToLocal': 'La connexion a échoué, donc OpenChamber a démarré sur la machine locale. Dès que la machine distante répond, connectez-vous à elle depuis le sélecteur de machines.',
   'desktopSafeStart.title': 'OpenChamber a planté à plusieurs reprises',
   'desktopSafeStart.description': 'Les panneaux sont fermés et les dossiers réduits.',
   'chat.chatInput.contextPreview.cancelEdit': 'Annuler la modification',
@@ -4167,4 +4168,4 @@ export const dict = {
   'chat.promptHistorySearch.hint': "↑ ↓ pour parcourir · Enter pour charger · Esc pour fermer",
    'helpDialog.item.searchPromptHistory': "Rechercher dans l'historique des prompts (saisie du chat)",
 
-} as const;
+};
