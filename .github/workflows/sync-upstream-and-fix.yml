@@ -54,6 +54,9 @@ env:
 
     packages/ui/src/lib/browser/hiddenDevServers.ts
     packages/web/server/lib/dev-servers/routes.js
+    packages/web/server/lib/dev-servers/routes.ts
+    packages/web/server/lib/dev-servers/routes.test.js
+    bun.lock
 jobs:
   # ── Stable: sync main from latest upstream release tag ────────────────────
   sync-main:
@@ -114,20 +117,25 @@ jobs:
           fi
 
       # .github/scripts + .github/patches only exist on dev.patch.
-      # Restore them into the worktree (untracked) so the revert/apply
-      # steps can run; they are excluded from the patches commit.
+      # Extract them into $RUNNER_TEMP, never into the worktree: upstream now
+      # ships files under .github/scripts/, and untracked copies here would
+      # make the merge abort with "untracked working tree files would be
+      # overwritten".
       - name: Fetch patch machinery from dev.patch
         if: steps.check-uptodate.outputs.up_to_date != 'true'
         run: |
           git fetch origin dev.patch --quiet
-          git restore --source=origin/dev.patch --worktree -- .github/scripts .github/patches
+          mkdir -p "$RUNNER_TEMP/machinery"
+          git archive origin/dev.patch .github/scripts .github/patches | tar -x -C "$RUNNER_TEMP/machinery"
+          echo "machinery_dir=$RUNNER_TEMP/machinery/.github" >> "$GITHUB_OUTPUT"
+        id: machinery
 
       - name: Revert patched files to upstream version
         if: steps.check-uptodate.outputs.up_to_date != 'true'
         run: |
           MERGE_REF="${{ steps.upstream-ref.outputs.merge_ref }}"
           UPSTREAM_SHA=$(git rev-parse "refs/tags/$MERGE_REF" 2>/dev/null || git rev-parse "$MERGE_REF")
-          .github/scripts/revert_patched_files.sh "$UPSTREAM_SHA" "$MERGE_REF"
+          bash "${{ steps.machinery.outputs.machinery_dir }}/scripts/revert_patched_files.sh" "$UPSTREAM_SHA" "$MERGE_REF"
 
       - name: Merge upstream into main
         id: merge
@@ -151,7 +159,9 @@ jobs:
 
       - name: Apply all patches
         if: steps.check-uptodate.outputs.up_to_date != 'true'
-        run: .github/scripts/apply_patches.sh
+        run: |
+          PATCH_DIR="${{ steps.machinery.outputs.machinery_dir }}/patches" \
+            bash "${{ steps.machinery.outputs.machinery_dir }}/scripts/apply_patches.sh"
 
       - name: Set up Bun
         if: steps.check-uptodate.outputs.up_to_date != 'true'
@@ -171,7 +181,7 @@ jobs:
       - name: Commit patches
         if: steps.check-uptodate.outputs.up_to_date != 'true'
         run: |
-          git add -A -- . ':(exclude).github/scripts' ':(exclude).github/patches'
+          git add -A
           git diff --cached --quiet || git commit -m "fix: re-apply custom patches after upstream merge
 
           Co-authored-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
@@ -192,7 +202,8 @@ jobs:
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "- Merged: \`$MERGE_REF\`" >> "$GITHUB_STEP_SUMMARY"
             echo "- Patches re-applied:" >> "$GITHUB_STEP_SUMMARY"
-            ls .github/patches/*.patch | sed 's/^/  - /' >> "$GITHUB_STEP_SUMMARY" || true
+            ls "${{ steps.machinery.outputs.machinery_dir }}/patches"/*.patch 2>/dev/null \
+              | sed 's/^/  - /' >> "$GITHUB_STEP_SUMMARY" || true
           fi
 
   # ── Unstable: sync dev.patch from upstream/main + all patches ─────────────
