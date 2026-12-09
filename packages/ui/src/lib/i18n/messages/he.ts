@@ -19,6 +19,7 @@ import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { u
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
@@ -62,6 +63,7 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
@@ -70,6 +72,7 @@ import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
@@ -1869,6 +1872,7 @@ export const dict = {
   'planView.actions.implement': 'יישם',
   'planView.actions.sendToNewSession': 'שלח להפעלה חדשה',
   'planView.actions.sendToNewWorktreeSession': 'שלח להפעלה חדשה בעץ עבודה (worktree)',
+  'planView.actions.runOnSeveralModels': 'הרץ על כמה מודלים',
   'planView.actions.copyPlanContents': 'העתק את תוכן התוכנית',
   'planView.state.loading': 'טוען…',
   'diffView.binary.unavailable': 'אי אפשר להציג את התוכן של הקובץ הזה.',
@@ -2137,6 +2141,7 @@ export const dict = {
   'chat.goal.dialog.evaluationModelLabel': 'מודל הערכה',
   'chat.goal.status.active': 'פעיל',
   'chat.goal.status.evaluating': 'מעריך…',
+  'chat.goal.status.waitingForSubagents': 'ממתין לסוכני המשנה…',
   'chat.goal.status.paused': 'מושהה',
   'chat.goal.status.blocked': 'חסום',
   'chat.goal.status.budgetLimited': 'התקציב נוצל',
@@ -3443,6 +3448,8 @@ export const dict = {
   'updateDialog.status.waitingForServer': 'ממתין לשרת…',
   'updateDialog.status.autoReloadHint': 'הדף ייטען מחדש אוטומטית כשהעדכון יסתיים.',
   'updateDialog.fallback.updateViaTerminal': 'או לעדכן דרך המסוף:',
+  'updateDialog.fallback.runAsRoot': 'יש להריץ בשרת בתור root:',
+  'updateDialog.error.npmPermissionDenied': 'אין הרשאת כתיבה אל {directory}.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} זמין. יש לעדכן אותו במחשב שבו הוא פועל.',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} דורש OpenCode {required}. בשרת הזה מותקנת גרסה {current}. יש לעדכן קודם את OpenCode.',
   'updateDialog.actions.copyCommand': 'העתק פקודה',
@@ -3962,39 +3969,6 @@ export const dict = {
   'contextPanel.browser.devServers.hide': 'הסתר את פורט {port} מהרשימה',
   'contextPanel.browser.devServers.showHiddenSingle': 'הצג פורט מוסתר {count}',
   'contextPanel.browser.devServers.showHiddenPlural': 'הצג {count} פורטים מוסתרים',
-  'contextPanel.browser.devServers.name': 'תן שם ליציאה {port}',
-  'contextPanel.browser.devServers.nameDialog.title': 'תן שם לשרת הפיתוח',
-  'contextPanel.browser.devServers.nameDialog.placeholder': 'למשל HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': 'נשמר עבור יציאה {port} במחשב הזה.',
-  'contextPanel.browser.devServers.nameDialog.reset': 'אפס',
-  'contextPanel.browser.devServers.nameDialog.save': 'שמור',
-  'contextPanel.browser.devServers.configure': 'הגדרת שרתי פיתוח',
-  'contextPanel.browser.devServers.settings.title': 'שרתי פיתוח',
-  'contextPanel.browser.devServers.settings.filtersTab': 'מסננים',
-  'contextPanel.browser.devServers.settings.hiddenTab': 'מוסתרים',
-  'contextPanel.browser.devServers.settings.namesTab': 'שמות',
-  'contextPanel.browser.devServers.settings.filtersHint': 'כלל אחד בכל שורה; ! בהתחלה מסתיר התאמות. מונחים: field=value, field~part, field!=value או שדה לבדו לנוכחות. שדות: port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd.',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} כללים לא חוקיים',
-  'contextPanel.browser.devServers.settings.matchCount': '{visible} מתוך {total} מוצגים',
-  'contextPanel.browser.devServers.settings.hiddenCount': '{count} מוסתרים',
-  'contextPanel.browser.devServers.settings.noHidden': 'אין פורטים מוסתרים',
-  'contextPanel.browser.devServers.settings.noNames': 'אין פורטים בעלי שם',
-  'contextPanel.browser.devServers.settings.show': 'הצג',
-  'contextPanel.browser.devServers.settings.showPort': 'הצג את פורט {port}',
-  'contextPanel.browser.devServers.settings.showAll': 'הצג הכול',
-  'contextPanel.browser.devServers.settings.clearName': 'הסרת שם מפורט {port}',
-  'contextPanel.browser.devServers.settings.rulesLabel': 'כללים',
-  'contextPanel.browser.devServers.settings.inspectLabel': 'בדיקה',
-  'contextPanel.browser.devServers.settings.appendRule': 'הוסף את {field} לכללים',
-  'contextPanel.browser.devServers.settings.expandServer': 'הצג שדות עבור פורט {port}',
-  'contextPanel.browser.devServers.settings.noServers': 'אין שרתים לבדיקה',
-  'contextPanel.browser.devServers.settings.resize': 'שינוי גודל תיבת הדו-שיח',
-  'contextPanel.browser.devServers.settings.manualHidden': 'מוסתרים ידנית',
-  'contextPanel.browser.devServers.settings.hiddenByRules': 'מוסתרים על ידי כללים',
-  'contextPanel.browser.devServers.settings.byRule': 'מוסתר על ידי הכלל: {rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': 'לא תואם אף כלל הצגה',
-  'contextPanel.browser.devServers.settings.namePlaceholder': 'שם לפורט הזה',
-  'contextPanel.browser.devServers.settings.namePort': 'תן שם לפורט {port}',
   'sidebarFilesTree.menu.openInDefaultApp': 'פתח באפליקציית ברירת המחדל',
   'sessions.sidebar.header.displayMode.showChats': 'הצג את מקטע הצ\'אטים',
   'sessions.scheduledTasks.editor.useDefaults.label': 'השתמש בברירות המחדל של ההפעלה',
@@ -4055,6 +4029,7 @@ export const dict = {
   ...aboutReleaseNotesI18n.he,
   ...themePackageI18n.he,
   ...connectionUnavailableI18n.he,
+  ...partLoadFailedI18n.he,
   ...updateCheckErrorsI18n.he,
   ...secretRequestI18n.he,
   ...questionsInChatI18n.he,
@@ -4097,6 +4072,7 @@ export const dict = {
   ...projectActionsI18n.he,
   ...gitIdentityEditorI18n.he,
   ...environmentI18n.he,
+  ...projectRepositoryI18n.he,
   ...providersI18n.he,
   ...mcpGridI18n.he,
   ...pluginsGridI18n.he,
@@ -4105,6 +4081,7 @@ export const dict = {
   ...diffReviewedI18n['he'],
   ...gitRepositoriesI18n['he'],
   ...contextWindowI18n['he'],
+  ...usageHistoryI18n['he'],
   ...markdownOutlineI18n['he'],
   ...markdownGithubI18n['he'],
   ...autocompleteScopeI18n['he'],
@@ -4141,6 +4118,9 @@ export const dict = {
   'settings.openchamber.visual.field.fileTreeSide': 'צד עץ הקבצים',
   'settings.openchamber.visual.option.fileTreeSide.left': 'ימין',
   'settings.openchamber.visual.option.fileTreeSide.right': 'שמאל',
+  'settings.openchamber.visual.field.panelRailPosition': 'מיקום סרגל החלוניות',
+  'settings.openchamber.visual.option.panelRailPosition.right': 'שמאל',
+  'settings.openchamber.visual.option.panelRailPosition.bottom': 'למטה',
   'gitView.publish.pushTo': 'דחיפה אל…',
   'spaces.create.access.login': 'שימוש בהתחברות שלי ל-{name}',
   'spaces.create.access.loginNoEnd': 'ההתחברות הזו לא פגה. כדי לבטל אותה יש למחוק את המרחב.',

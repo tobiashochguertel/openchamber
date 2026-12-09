@@ -20,6 +20,7 @@ import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { u
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
@@ -63,6 +64,7 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
@@ -71,6 +73,7 @@ import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
@@ -233,6 +236,7 @@ export const dict: Record<I18nKey, string> = {
   ...aboutReleaseNotesI18n['zh-TW'],
   ...themePackageI18n['zh-TW'],
   ...connectionUnavailableI18n['zh-TW'],
+  ...partLoadFailedI18n['zh-TW'],
   ...updateCheckErrorsI18n['zh-TW'],
   ...secretRequestI18n['zh-TW'],
   ...questionsInChatI18n['zh-TW'],
@@ -275,6 +279,7 @@ export const dict: Record<I18nKey, string> = {
   ...projectActionsI18n['zh-TW'],
   ...gitIdentityEditorI18n['zh-TW'],
   ...environmentI18n['zh-TW'],
+  ...projectRepositoryI18n['zh-TW'],
   ...providersI18n['zh-TW'],
   ...mcpGridI18n['zh-TW'],
   ...pluginsGridI18n['zh-TW'],
@@ -283,6 +288,7 @@ export const dict: Record<I18nKey, string> = {
   ...diffReviewedI18n['zh-TW'],
   ...gitRepositoriesI18n['zh-TW'],
   ...contextWindowI18n['zh-TW'],
+  ...usageHistoryI18n['zh-TW'],
   ...markdownOutlineI18n['zh-TW'],
   ...markdownGithubI18n['zh-TW'],
   ...autocompleteScopeI18n['zh-TW'],
@@ -1964,6 +1970,7 @@ export const dict: Record<I18nKey, string> = {
   'planView.actions.implement': '執行',
   'planView.actions.sendToNewSession': '傳送到新會話',
   'planView.actions.sendToNewWorktreeSession': '傳送到新 worktree 會話',
+  'planView.actions.runOnSeveralModels': '在多個模型上執行',
   'planView.actions.copyPlanContents': '複製計畫內容',
   'planView.state.loading': '載入中...',
   'diffView.binary.unavailable': '該檔案內容無法查看。',
@@ -2233,6 +2240,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.goal.dialog.evaluationModelLabel': '評估模型',
   'chat.goal.status.active': '進行中',
   'chat.goal.status.evaluating': '評估中…',
+  'chat.goal.status.waitingForSubagents': '等待子代理程式…',
   'chat.goal.status.paused': '已暫停',
   'chat.goal.status.blocked': '已受阻',
   'chat.goal.status.budgetLimited': '已達預算',
@@ -3522,6 +3530,8 @@ export const dict: Record<I18nKey, string> = {
   'updateDialog.status.waitingForServer': '正在等待伺服器...',
   'updateDialog.status.autoReloadHint': '更新完成後頁面將自動重新載入。',
   'updateDialog.fallback.updateViaTerminal': '或透過終端機更新：',
+  'updateDialog.fallback.runAsRoot': '在伺服器上以 root 身分執行：',
+  'updateDialog.error.npmPermissionDenied': '無法寫入 {directory}。',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} 已可用。請在執行它的電腦上更新。',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} 需要 OpenCode {required}。此伺服器為 {current}。請先更新 OpenCode。',
   'updateDialog.actions.copyCommand': '複製命令',
@@ -4083,39 +4093,6 @@ export const dict: Record<I18nKey, string> = {
   'contextPanel.browser.devServers.hide': '從此清單隱藏連接埠 {port}',
   'contextPanel.browser.devServers.showHiddenSingle': '顯示 {count} 個已隱藏連接埠',
   'contextPanel.browser.devServers.showHiddenPlural': '顯示 {count} 個已隱藏連接埠',
-  'contextPanel.browser.devServers.name': '為連接埠 {port} 命名',
-  'contextPanel.browser.devServers.nameDialog.title': '為此開發伺服器命名',
-  'contextPanel.browser.devServers.nameDialog.placeholder': '例如 HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': '儲存於本機連接埠 {port}。',
-  'contextPanel.browser.devServers.nameDialog.reset': '重設',
-  'contextPanel.browser.devServers.nameDialog.save': '儲存',
-  'contextPanel.browser.devServers.configure': '設定開發伺服器',
-  'contextPanel.browser.devServers.settings.title': '開發伺服器',
-  'contextPanel.browser.devServers.settings.filtersTab': '篩選器',
-  'contextPanel.browser.devServers.settings.hiddenTab': '已隱藏',
-  'contextPanel.browser.devServers.settings.namesTab': '名稱',
-  'contextPanel.browser.devServers.settings.filtersHint': '每行一條規則；開頭的 ! 隱藏相符項目。項：field=value、field~part、field!=value 或單獨欄位表示存在。欄位：port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd。',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} 條無效規則',
-  'contextPanel.browser.devServers.settings.matchCount': '顯示 {visible}/{total}',
-  'contextPanel.browser.devServers.settings.hiddenCount': '已隱藏 {count} 個',
-  'contextPanel.browser.devServers.settings.noHidden': '沒有隱藏的連接埠',
-  'contextPanel.browser.devServers.settings.noNames': '沒有命名的連接埠',
-  'contextPanel.browser.devServers.settings.show': '顯示',
-  'contextPanel.browser.devServers.settings.showPort': '顯示連接埠 {port}',
-  'contextPanel.browser.devServers.settings.showAll': '全部顯示',
-  'contextPanel.browser.devServers.settings.clearName': '移除連接埠 {port} 的名稱',
-  'contextPanel.browser.devServers.settings.rulesLabel': '規則',
-  'contextPanel.browser.devServers.settings.inspectLabel': '檢視',
-  'contextPanel.browser.devServers.settings.appendRule': '將 {field} 加入規則',
-  'contextPanel.browser.devServers.settings.expandServer': '顯示連接埠 {port} 的欄位',
-  'contextPanel.browser.devServers.settings.noServers': '沒有可檢視的伺服器',
-  'contextPanel.browser.devServers.settings.resize': '調整對話方塊大小',
-  'contextPanel.browser.devServers.settings.manualHidden': '手動隱藏',
-  'contextPanel.browser.devServers.settings.hiddenByRules': '被規則隱藏',
-  'contextPanel.browser.devServers.settings.byRule': '被規則隱藏：{rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': '不符合任何 keep 規則',
-  'contextPanel.browser.devServers.settings.namePlaceholder': '此連接埠的名稱',
-  'contextPanel.browser.devServers.settings.namePort': '為連接埠 {port} 命名',
   'sidebarFilesTree.menu.openInDefaultApp': '以預設應用程式開啟',
   'sessions.sidebar.header.displayMode.showChats': '顯示聊天區段',
   'sessions.scheduledTasks.editor.useDefaults.label': '使用工作階段預設值',

@@ -20,6 +20,7 @@ import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { u
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
@@ -63,6 +64,7 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
@@ -71,6 +73,7 @@ import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
@@ -233,6 +236,7 @@ export const dict: Record<I18nKey, string> = {
   ...aboutReleaseNotesI18n.ja,
   ...themePackageI18n.ja,
   ...connectionUnavailableI18n.ja,
+  ...partLoadFailedI18n.ja,
   ...updateCheckErrorsI18n.ja,
   ...secretRequestI18n.ja,
   ...questionsInChatI18n.ja,
@@ -275,6 +279,7 @@ export const dict: Record<I18nKey, string> = {
   ...projectActionsI18n.ja,
   ...gitIdentityEditorI18n.ja,
   ...environmentI18n.ja,
+  ...projectRepositoryI18n.ja,
   ...providersI18n.ja,
   ...mcpGridI18n.ja,
   ...pluginsGridI18n.ja,
@@ -283,6 +288,7 @@ export const dict: Record<I18nKey, string> = {
   ...diffReviewedI18n['ja'],
   ...gitRepositoriesI18n['ja'],
   ...contextWindowI18n['ja'],
+  ...usageHistoryI18n['ja'],
   ...markdownOutlineI18n['ja'],
   ...markdownGithubI18n['ja'],
   ...autocompleteScopeI18n['ja'],
@@ -1977,6 +1983,7 @@ export const dict: Record<I18nKey, string> = {
   'planView.actions.implement': '実装',
   'planView.actions.sendToNewSession': '新しいセッションに送信',
   'planView.actions.sendToNewWorktreeSession': '新しいワークツリーセッションに送信',
+  'planView.actions.runOnSeveralModels': '複数のモデルで実行',
   'planView.actions.copyPlanContents': '計画内容をコピー',
   'planView.state.loading': '読み込み中...',
   'diffView.binary.unavailable': 'このファイルの内容は表示できません。',
@@ -2252,6 +2259,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.goal.dialog.evaluationModelLabel': '評価モデル',
   'chat.goal.status.active': '進行中',
   'chat.goal.status.evaluating': '評価中…',
+  'chat.goal.status.waitingForSubagents': 'サブエージェントを待機中…',
   'chat.goal.status.paused': '一時停止',
   'chat.goal.status.blocked': 'ブロック',
   'chat.goal.status.budgetLimited': '予算上限に到達',
@@ -3555,6 +3563,8 @@ export const dict: Record<I18nKey, string> = {
   'updateDialog.status.waitingForServer': 'サーバーを待機中...',
   'updateDialog.status.autoReloadHint': '更新が完了すると自動的にページが再読み込みされます。',
   'updateDialog.fallback.updateViaTerminal': 'またはターミナルで更新:',
+  'updateDialog.fallback.runAsRoot': 'サーバーで root として実行:',
+  'updateDialog.error.npmPermissionDenied': '{directory} に書き込めません。',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} が利用可能です。実行しているコンピューター上で更新してください。',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} には OpenCode {required} が必要です。このサーバーは {current} です。先に OpenCode を更新してください。',
   'updateDialog.actions.copyCommand': 'コマンドをコピー',
@@ -4083,39 +4093,6 @@ export const dict: Record<I18nKey, string> = {
   'contextPanel.browser.devServers.hide': 'ポート {port} をこの一覧から隠す',
   'contextPanel.browser.devServers.showHiddenSingle': '隠したポート {count} 件を表示',
   'contextPanel.browser.devServers.showHiddenPlural': '隠したポート {count} 件を表示',
-  'contextPanel.browser.devServers.name': 'ポート {port} に名前を付ける',
-  'contextPanel.browser.devServers.nameDialog.title': 'この dev サーバーに名前を付ける',
-  'contextPanel.browser.devServers.nameDialog.placeholder': '例: HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': 'このマシンのポート {port} に保存されます。',
-  'contextPanel.browser.devServers.nameDialog.reset': 'リセット',
-  'contextPanel.browser.devServers.nameDialog.save': '保存',
-  'contextPanel.browser.devServers.configure': '開発サーバーを設定',
-  'contextPanel.browser.devServers.settings.title': '開発サーバー',
-  'contextPanel.browser.devServers.settings.filtersTab': 'フィルター',
-  'contextPanel.browser.devServers.settings.hiddenTab': '非表示',
-  'contextPanel.browser.devServers.settings.namesTab': '名前',
-  'contextPanel.browser.devServers.settings.filtersHint': '1行につき1ルール。先頭の ! は一致を非表示にします。項: field=value、field~part、field!=value、または存在を示すフィールド単体。フィールド: port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd.',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} 件の無効なルール',
-  'contextPanel.browser.devServers.settings.matchCount': '{total} 件中 {visible} 件を表示',
-  'contextPanel.browser.devServers.settings.hiddenCount': '{count} 件を非表示',
-  'contextPanel.browser.devServers.settings.noHidden': '非表示のポートはありません',
-  'contextPanel.browser.devServers.settings.noNames': '名前付きポートはありません',
-  'contextPanel.browser.devServers.settings.show': '表示',
-  'contextPanel.browser.devServers.settings.showPort': 'ポート {port} を表示',
-  'contextPanel.browser.devServers.settings.showAll': 'すべて表示',
-  'contextPanel.browser.devServers.settings.clearName': 'ポート {port} の名前を削除',
-  'contextPanel.browser.devServers.settings.rulesLabel': 'ルール',
-  'contextPanel.browser.devServers.settings.inspectLabel': 'インスペクト',
-  'contextPanel.browser.devServers.settings.appendRule': '{field} をルールに追加',
-  'contextPanel.browser.devServers.settings.expandServer': 'ポート {port} のフィールドを表示',
-  'contextPanel.browser.devServers.settings.noServers': '検査対象のサーバーがありません',
-  'contextPanel.browser.devServers.settings.resize': 'ダイアログのサイズを変更',
-  'contextPanel.browser.devServers.settings.manualHidden': '手動で非表示',
-  'contextPanel.browser.devServers.settings.hiddenByRules': 'ルールで非表示',
-  'contextPanel.browser.devServers.settings.byRule': 'ルールによる非表示: {rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': 'どの keep ルールにも一致しません',
-  'contextPanel.browser.devServers.settings.namePlaceholder': 'このポートの名前',
-  'contextPanel.browser.devServers.settings.namePort': 'ポート {port} に名前を付ける',
   'sidebarFilesTree.menu.openInDefaultApp': '既定のアプリで開く',
   'sessions.sidebar.header.displayMode.showChats': 'チャットセクションを表示',
   'sessions.scheduledTasks.editor.useDefaults.label': 'セッションの既定値を使う',

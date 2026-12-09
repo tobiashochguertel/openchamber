@@ -19,6 +19,7 @@ import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { u
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
@@ -62,6 +63,7 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
@@ -70,6 +72,7 @@ import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
@@ -171,6 +174,7 @@ export const dict = {
   ...aboutReleaseNotesI18n.tr,
   ...themePackageI18n.tr,
   ...connectionUnavailableI18n.tr,
+  ...partLoadFailedI18n.tr,
   ...updateCheckErrorsI18n.tr,
   ...secretRequestI18n.tr,
   ...questionsInChatI18n.tr,
@@ -213,6 +217,7 @@ export const dict = {
   ...projectActionsI18n.tr,
   ...gitIdentityEditorI18n.tr,
   ...environmentI18n.tr,
+  ...projectRepositoryI18n.tr,
   ...providersI18n.tr,
   ...mcpGridI18n.tr,
   ...pluginsGridI18n.tr,
@@ -221,6 +226,7 @@ export const dict = {
   ...diffReviewedI18n['tr'],
   ...gitRepositoriesI18n['tr'],
   ...contextWindowI18n['tr'],
+  ...usageHistoryI18n['tr'],
   ...markdownOutlineI18n['tr'],
   ...markdownGithubI18n['tr'],
   ...autocompleteScopeI18n['tr'],
@@ -1854,6 +1860,7 @@ export const dict = {
   'planView.actions.implement': 'Uygula',
   'planView.actions.sendToNewSession': 'Yeni session\'a gönder',
   'planView.actions.sendToNewWorktreeSession': 'Yeni worktree session\'ına gönder',
+  'planView.actions.runOnSeveralModels': 'Birden çok modelde çalıştır',
   'planView.actions.copyPlanContents': 'Plan içeriğini kopyala',
   'planView.state.loading': 'Yükleniyor...',
   'diffView.binary.unavailable': 'Bu dosyanın içeriği görüntülenemiyor.',
@@ -2122,6 +2129,7 @@ export const dict = {
   'chat.goal.dialog.evaluationModelLabel': 'Değerlendirme modeli',
   'chat.goal.status.active': 'Etkin',
   'chat.goal.status.evaluating': 'Değerlendiriliyor…',
+  'chat.goal.status.waitingForSubagents': 'Alt ajanlar bekleniyor…',
   'chat.goal.status.paused': 'Duraklatıldı',
   'chat.goal.status.blocked': 'Engellendi',
   'chat.goal.status.budgetLimited': 'Bütçeye ulaşıldı',
@@ -3371,6 +3379,8 @@ export const dict = {
   'updateDialog.status.waitingForServer': 'Sunucu bekleniyor...',
   'updateDialog.status.autoReloadHint': 'Güncelleme tamamlandığında sayfa otomatik olarak yeniden yüklenecek.',
   'updateDialog.fallback.updateViaTerminal': 'Ya da terminalden güncelleyin:',
+  'updateDialog.fallback.runAsRoot': 'Sunucuda root olarak çalıştırın:',
+  'updateDialog.error.npmPermissionDenied': '{directory} dizinine yazılamıyor.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} kullanılabilir. Çalıştığı bilgisayarda güncelleyin.',
   'updateDialog.openCodeTooOld': 'OpenChamber {version}, OpenCode {required} gerektirir. Bu sunucuda {current} var. Önce OpenCode’u güncelleyin.',
   'updateDialog.actions.copyCommand': 'Komutu kopyala',
@@ -4081,39 +4091,6 @@ export const dict = {
   'contextPanel.browser.devServers.hide': '{port} bağlantı noktasını bu listede gizle',
   'contextPanel.browser.devServers.showHiddenSingle': '{count} gizli bağlantı noktasını göster',
   'contextPanel.browser.devServers.showHiddenPlural': '{count} gizli bağlantı noktasını göster',
-  'contextPanel.browser.devServers.name': '{port} bağlantı noktasını adlandır',
-  'contextPanel.browser.devServers.nameDialog.title': 'Bu geliştirme sunucusunu adlandır',
-  'contextPanel.browser.devServers.nameDialog.placeholder': 'örn. HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': '{port} bağlantı noktası için bu makinede saklanır.',
-  'contextPanel.browser.devServers.nameDialog.reset': 'Sıfırla',
-  'contextPanel.browser.devServers.nameDialog.save': 'Kaydet',
-  'contextPanel.browser.devServers.configure': 'Geliştirme sunucularını yapılandır',
-  'contextPanel.browser.devServers.settings.title': 'Geliştirme sunucuları',
-  'contextPanel.browser.devServers.settings.filtersTab': 'Filtreler',
-  'contextPanel.browser.devServers.settings.hiddenTab': 'Gizli',
-  'contextPanel.browser.devServers.settings.namesTab': 'Adlar',
-  'contextPanel.browser.devServers.settings.filtersHint': 'Her satırda bir kural; baştaki ! eşleşmeleri gizler. Terimler: alan=değer, alan~parça, alan!=değer ya da varlık için tek başına alan. Alanlar: port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd.',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} geçersiz kural',
-  'contextPanel.browser.devServers.settings.matchCount': '{total} içinden {visible} gösteriliyor',
-  'contextPanel.browser.devServers.settings.hiddenCount': '{count} gizli',
-  'contextPanel.browser.devServers.settings.noHidden': 'Gizli bağlantı noktası yok',
-  'contextPanel.browser.devServers.settings.noNames': 'Adlandırılmış bağlantı noktası yok',
-  'contextPanel.browser.devServers.settings.show': 'Göster',
-  'contextPanel.browser.devServers.settings.showPort': '{port} bağlantı noktasını göster',
-  'contextPanel.browser.devServers.settings.showAll': 'Tümünü göster',
-  'contextPanel.browser.devServers.settings.clearName': '{port} bağlantı noktasının adını kaldır',
-  'contextPanel.browser.devServers.settings.rulesLabel': 'Kurallar',
-  'contextPanel.browser.devServers.settings.inspectLabel': 'İncele',
-  'contextPanel.browser.devServers.settings.appendRule': '{field} alanını kurallara ekle',
-  'contextPanel.browser.devServers.settings.expandServer': '{port} bağlantı noktası alanlarını göster',
-  'contextPanel.browser.devServers.settings.noServers': 'İncelenecek sunucu yok',
-  'contextPanel.browser.devServers.settings.resize': 'İletişim penceresini yeniden boyutlandır',
-  'contextPanel.browser.devServers.settings.manualHidden': 'Elle gizlenenler',
-  'contextPanel.browser.devServers.settings.hiddenByRules': 'Kurallarla gizlenenler',
-  'contextPanel.browser.devServers.settings.byRule': 'gizleyen kural: {rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': 'hiçbir keep kuralıyla eşleşmiyor',
-  'contextPanel.browser.devServers.settings.namePlaceholder': 'Bu bağlantı noktası için ad',
-  'contextPanel.browser.devServers.settings.namePort': '{port} bağlantı noktasını adlandır',
   'sidebarFilesTree.menu.openInDefaultApp': 'Varsayılan uygulamada aç',
   'sessions.sidebar.header.displayMode.showChats': 'Sohbetler bölümünü göster',
   'sessions.scheduledTasks.editor.useDefaults.label': 'Oturum varsayılanlarını kullan',

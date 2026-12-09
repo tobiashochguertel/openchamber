@@ -20,6 +20,7 @@ import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { u
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
@@ -63,6 +64,7 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
@@ -71,6 +73,7 @@ import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
@@ -233,6 +236,7 @@ export const dict: Record<I18nKey, string> = {
   ...aboutReleaseNotesI18n.pl,
   ...themePackageI18n.pl,
   ...connectionUnavailableI18n.pl,
+  ...partLoadFailedI18n.pl,
   ...updateCheckErrorsI18n.pl,
   ...secretRequestI18n.pl,
   ...questionsInChatI18n.pl,
@@ -275,6 +279,7 @@ export const dict: Record<I18nKey, string> = {
   ...projectActionsI18n.pl,
   ...gitIdentityEditorI18n.pl,
   ...environmentI18n.pl,
+  ...projectRepositoryI18n.pl,
   ...providersI18n.pl,
   ...mcpGridI18n.pl,
   ...pluginsGridI18n.pl,
@@ -283,6 +288,7 @@ export const dict: Record<I18nKey, string> = {
   ...diffReviewedI18n['pl'],
   ...gitRepositoriesI18n['pl'],
   ...contextWindowI18n['pl'],
+  ...usageHistoryI18n['pl'],
   ...markdownOutlineI18n['pl'],
   ...markdownGithubI18n['pl'],
   ...autocompleteScopeI18n['pl'],
@@ -2982,6 +2988,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.goal.dialog.evaluationModelLabel': 'Model oceniający',
   'chat.goal.status.active': 'Aktywny',
   'chat.goal.status.evaluating': 'Ocenianie…',
+  'chat.goal.status.waitingForSubagents': 'Czeka na subagentów…',
   'chat.goal.status.paused': 'Wstrzymany',
   'chat.goal.status.blocked': 'Zablokowany',
   'chat.goal.status.budgetLimited': 'Budżet wyczerpany',
@@ -3198,6 +3205,7 @@ export const dict: Record<I18nKey, string> = {
   'planView.actions.improve': 'Ulepsz',
   'planView.actions.sendToNewSession': 'Wyślij do nowej sesji',
   'planView.actions.sendToNewWorktreeSession': 'Wyślij do nowej sesji drzewa pracy',
+  'planView.actions.runOnSeveralModels': 'Uruchom na kilku modelach',
   'planView.error.previewUnavailable': 'Podgląd jest niedostępny',
   'planView.error.saveFailed': 'Nie udało się zapisać',
   'planView.error.loadFailed': 'Nie udało się wczytać tego planu',
@@ -3594,6 +3602,8 @@ export const dict: Record<I18nKey, string> = {
   'mobileUpdate.toast.available.description': 'Wersja {version} jest gotowa dla Androida.',
   'mobileUpdate.toast.actions.download': 'Pobierz',
   'updateDialog.fallback.updateViaTerminal': 'Lub zaktualizuj przez terminal:',
+  'updateDialog.fallback.runAsRoot': 'Uruchom na serwerze jako root:',
+  'updateDialog.error.npmPermissionDenied': 'Brak prawa zapisu do {directory}.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} jest dostępny. Zaktualizuj go na komputerze, na którym działa.',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} wymaga OpenCode {required}. Ten serwer ma {current}. Najpierw zaktualizuj OpenCode.',
   'updateDialog.header.updateAvailable': 'Dostępna aktualizacja',
@@ -4088,39 +4098,6 @@ export const dict: Record<I18nKey, string> = {
   'contextPanel.browser.devServers.hide': 'Ukryj port {port} na tej liście',
   'contextPanel.browser.devServers.showHiddenSingle': 'Pokaż ukryte porty: {count}',
   'contextPanel.browser.devServers.showHiddenPlural': 'Pokaż ukryte porty: {count}',
-  'contextPanel.browser.devServers.name': 'Nazwij port {port}',
-  'contextPanel.browser.devServers.nameDialog.title': 'Nazwij ten serwer deweloperski',
-  'contextPanel.browser.devServers.nameDialog.placeholder': 'np. HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': 'Zapisane dla portu {port} na tym komputerze.',
-  'contextPanel.browser.devServers.nameDialog.reset': 'Resetuj',
-  'contextPanel.browser.devServers.nameDialog.save': 'Zapisz',
-  'contextPanel.browser.devServers.configure': 'Konfiguruj serwery deweloperskie',
-  'contextPanel.browser.devServers.settings.title': 'Serwery deweloperskie',
-  'contextPanel.browser.devServers.settings.filtersTab': 'Filtry',
-  'contextPanel.browser.devServers.settings.hiddenTab': 'Ukryte',
-  'contextPanel.browser.devServers.settings.namesTab': 'Nazwy',
-  'contextPanel.browser.devServers.settings.filtersHint': 'Jedna reguła na wiersz; początkowe ! ukrywa dopasowania. Termy: pole=wartość, pole~część, pole!=wartość lub samo pole dla obecności. Pola: port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd.',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} nieprawidłowych reguł',
-  'contextPanel.browser.devServers.settings.matchCount': 'Wyświetlono {visible} z {total}',
-  'contextPanel.browser.devServers.settings.hiddenCount': '{count} ukrytych',
-  'contextPanel.browser.devServers.settings.noHidden': 'Brak ukrytych portów',
-  'contextPanel.browser.devServers.settings.noNames': 'Brak nazwanych portów',
-  'contextPanel.browser.devServers.settings.show': 'Pokaż',
-  'contextPanel.browser.devServers.settings.showPort': 'Pokaż port {port}',
-  'contextPanel.browser.devServers.settings.showAll': 'Pokaż wszystkie',
-  'contextPanel.browser.devServers.settings.clearName': 'Usuń nazwę portu {port}',
-  'contextPanel.browser.devServers.settings.rulesLabel': 'Reguły',
-  'contextPanel.browser.devServers.settings.inspectLabel': 'Inspekcja',
-  'contextPanel.browser.devServers.settings.appendRule': 'Dodaj {field} do reguł',
-  'contextPanel.browser.devServers.settings.expandServer': 'Pokaż pola portu {port}',
-  'contextPanel.browser.devServers.settings.noServers': 'Brak serwerów do inspekcji',
-  'contextPanel.browser.devServers.settings.resize': 'Zmień rozmiar okna',
-  'contextPanel.browser.devServers.settings.manualHidden': 'Ukryte ręcznie',
-  'contextPanel.browser.devServers.settings.hiddenByRules': 'Ukryte przez reguły',
-  'contextPanel.browser.devServers.settings.byRule': 'ukryty przez regułę: {rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': 'nie pasuje do żadnej reguły zachowania',
-  'contextPanel.browser.devServers.settings.namePlaceholder': 'Nazwa tego portu',
-  'contextPanel.browser.devServers.settings.namePort': 'Nazwij port {port}',
   'sidebarFilesTree.menu.openInDefaultApp': 'Otwórz w domyślnej aplikacji',
   'sessions.sidebar.header.displayMode.showChats': 'Pokaż sekcję czatów',
   'sessions.scheduledTasks.editor.useDefaults.label': 'Używaj domyślnych ustawień sesji',

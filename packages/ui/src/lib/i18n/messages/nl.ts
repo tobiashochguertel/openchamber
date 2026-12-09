@@ -19,6 +19,7 @@ import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { u
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
@@ -62,6 +63,7 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
@@ -70,6 +72,7 @@ import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
 import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
@@ -232,6 +235,7 @@ export const dict = {
   ...aboutReleaseNotesI18n.nl,
   ...themePackageI18n.nl,
   ...connectionUnavailableI18n.nl,
+  ...partLoadFailedI18n.nl,
   ...updateCheckErrorsI18n.nl,
   ...secretRequestI18n.nl,
   ...questionsInChatI18n.nl,
@@ -274,6 +278,7 @@ export const dict = {
   ...projectActionsI18n.nl,
   ...gitIdentityEditorI18n.nl,
   ...environmentI18n.nl,
+  ...projectRepositoryI18n.nl,
   ...providersI18n.nl,
   ...mcpGridI18n.nl,
   ...pluginsGridI18n.nl,
@@ -282,6 +287,7 @@ export const dict = {
   ...diffReviewedI18n['nl'],
   ...gitRepositoriesI18n['nl'],
   ...contextWindowI18n['nl'],
+  ...usageHistoryI18n['nl'],
   ...markdownOutlineI18n['nl'],
   ...markdownGithubI18n['nl'],
   ...autocompleteScopeI18n['nl'],
@@ -1976,6 +1982,7 @@ export const dict = {
   'planView.actions.implement': 'Implementeren',
   'planView.actions.sendToNewSession': 'Naar nieuwe sessie sturen',
   'planView.actions.sendToNewWorktreeSession': 'Naar nieuwe worktree-sessie sturen',
+  'planView.actions.runOnSeveralModels': 'Op meerdere modellen uitvoeren',
   'planView.actions.copyPlanContents': 'Inhoud van plan kopiëren',
   'planView.state.loading': 'Laden...',
   'diffView.binary.unavailable': 'De inhoud van dit bestand kan niet worden getoond.',
@@ -2256,6 +2263,7 @@ export const dict = {
   'chat.goal.dialog.evaluationModelLabel': 'Evaluatiemodel',
   'chat.goal.status.active': 'Actief',
   'chat.goal.status.evaluating': 'Evalueren…',
+  'chat.goal.status.waitingForSubagents': 'Wacht op subagents…',
   'chat.goal.status.paused': 'Gepauzeerd',
   'chat.goal.status.blocked': 'Geblokkeerd',
   'chat.goal.status.budgetLimited': 'Budget bereikt',
@@ -3560,6 +3568,8 @@ export const dict = {
   'updateDialog.status.waitingForServer': 'Wachten op server...',
   'updateDialog.status.autoReloadHint': 'De pagina wordt automatisch herladen zodra de update voltooid is.',
   'updateDialog.fallback.updateViaTerminal': 'Of werk bij via de terminal:',
+  'updateDialog.fallback.runAsRoot': 'Voer op de server uit als root:',
+  'updateDialog.error.npmPermissionDenied': 'Geen schrijfrechten voor {directory}.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} is beschikbaar. Werk het bij op de computer waarop het draait.',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} heeft OpenCode {required} nodig. Deze server heeft {current}. Werk eerst OpenCode bij.',
   'updateDialog.actions.copyCommand': 'Opdracht kopiëren',
@@ -4083,39 +4093,6 @@ export const dict = {
   'contextPanel.browser.devServers.hide': 'Poort {port} in deze lijst verbergen',
   'contextPanel.browser.devServers.showHiddenSingle': '{count} verborgen poort tonen',
   'contextPanel.browser.devServers.showHiddenPlural': '{count} verborgen poorten tonen',
-  'contextPanel.browser.devServers.name': 'Poort {port} een naam geven',
-  'contextPanel.browser.devServers.nameDialog.title': 'Deze dev-server een naam geven',
-  'contextPanel.browser.devServers.nameDialog.placeholder': 'bijv. HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': 'Opgeslagen voor poort {port} op deze machine.',
-  'contextPanel.browser.devServers.nameDialog.reset': 'Herstellen',
-  'contextPanel.browser.devServers.nameDialog.save': 'Opslaan',
-  'contextPanel.browser.devServers.configure': 'Dev-servers configureren',
-  'contextPanel.browser.devServers.settings.title': 'Dev-servers',
-  'contextPanel.browser.devServers.settings.filtersTab': 'Filters',
-  'contextPanel.browser.devServers.settings.hiddenTab': 'Verborgen',
-  'contextPanel.browser.devServers.settings.namesTab': 'Namen',
-  'contextPanel.browser.devServers.settings.filtersHint': 'Eén regel per regel; een leidende ! verbergt treffers. Termen: veld=waarde, veld~deel, veld!=waarde of een veld alleen voor aanwezigheid. Velden: port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd.',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} ongeldige regels',
-  'contextPanel.browser.devServers.settings.matchCount': '{visible} van {total} getoond',
-  'contextPanel.browser.devServers.settings.hiddenCount': '{count} verborgen',
-  'contextPanel.browser.devServers.settings.noHidden': 'Geen verborgen poorten',
-  'contextPanel.browser.devServers.settings.noNames': 'Geen benoemde poorten',
-  'contextPanel.browser.devServers.settings.show': 'Tonen',
-  'contextPanel.browser.devServers.settings.showPort': 'Poort {port} tonen',
-  'contextPanel.browser.devServers.settings.showAll': 'Alles tonen',
-  'contextPanel.browser.devServers.settings.clearName': 'Naam van poort {port} verwijderen',
-  'contextPanel.browser.devServers.settings.rulesLabel': 'Regels',
-  'contextPanel.browser.devServers.settings.inspectLabel': 'Inspecteren',
-  'contextPanel.browser.devServers.settings.appendRule': '{field} aan de regels toevoegen',
-  'contextPanel.browser.devServers.settings.expandServer': 'Velden voor poort {port} tonen',
-  'contextPanel.browser.devServers.settings.noServers': 'Geen servers om te inspecteren',
-  'contextPanel.browser.devServers.settings.resize': 'Dialoogvenster aanpassen',
-  'contextPanel.browser.devServers.settings.manualHidden': 'Handmatig verborgen',
-  'contextPanel.browser.devServers.settings.hiddenByRules': 'Verborgen door regels',
-  'contextPanel.browser.devServers.settings.byRule': 'verborgen door regel: {rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': 'komt met geen keep-regel overeen',
-  'contextPanel.browser.devServers.settings.namePlaceholder': 'Naam voor deze poort',
-  'contextPanel.browser.devServers.settings.namePort': 'Poort {port} een naam geven',
   'sidebarFilesTree.menu.openInDefaultApp': 'Openen in standaardapp',
   'sessions.sidebar.header.displayMode.showChats': 'Chatsectie tonen',
   'sessions.scheduledTasks.editor.useDefaults.label': 'Standaardinstellingen voor sessies gebruiken',
