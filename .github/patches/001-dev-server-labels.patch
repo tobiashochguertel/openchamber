@@ -1059,7 +1059,7 @@ index 6123012a78..e02febac3f 100644
      });
    });
 diff --git c/packages/web/server/lib/dev-servers/routes.ts w/packages/web/server/lib/dev-servers/routes.ts
-index b4c8b39826..a4c5d883aa 100644
+index b4c8b39826..d6fa93048b 100644
 --- c/packages/web/server/lib/dev-servers/routes.ts
 +++ w/packages/web/server/lib/dev-servers/routes.ts
 @@ -13,6 +13,7 @@ import {
@@ -1075,41 +1075,41 @@ index b4c8b39826..a4c5d883aa 100644
  
  export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.readFile }: DevServerScannerOptions): DevServerScanner => {
 -  let cache: { at: number; listeners: DevServerListener[] } | null = null;
-+  let cache: { at: number; value: DevServerDiscoveryResult } | null = null;
++  let cache: { at: number; servers: DevServer[] } | null = null;
  
    const scan = async (): Promise<ScanResult> => {
      const isWindows = platform === 'win32';
-@@ -141,21 +142,27 @@ export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.
-   return {
-     async discover({ ownPorts = [] }: DiscoverOptions = {}): Promise<DevServerDiscoveryResult> {
-       const now = Date.now();
--      if (!cache || now - cache.at >= CACHE_TTL_MS) {
--        const result = await scan();
--        if (!result.ok) return result;
+@@ -144,17 +145,24 @@ export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.
+       if (!cache || now - cache.at >= CACHE_TTL_MS) {
+         const result = await scan();
+         if (!result.ok) return result;
 -        cache = { at: now, listeners: result.listeners };
-+      if (cache && now - cache.at < CACHE_TTL_MS) return cache.value;
-+
-+      const result = await scan();
-+      if (!result.ok) {
-+        return result;
-       }
+-      }
  
 -      const servers = selectDevServerCandidates(cache.listeners, {
-+      const rawServers = selectDevServerCandidates(result.listeners, {
-         ownPorts,
-         ownPids: [process.pid],
-       }).map((entry) => ({
-         ...entry,
-         url: `http://localhost:${entry.port}/`,
-       }));
-+      const servers = await enrichServers(rawServers, {
-+        runCommand: (command, args, timeoutMs) => runCommand(spawn, command, args, timeoutMs),
-+      });
+-        ownPorts,
+-        ownPids: [process.pid],
+-      }).map((entry) => ({
+-        ...entry,
+-        url: `http://localhost:${entry.port}/`,
+-      }));
++        const rawServers = selectDevServerCandidates(result.listeners, {
++          ownPids: [process.pid],
++        }).map((entry) => ({
++          ...entry,
++          url: `http://localhost:${entry.port}/`,
++        }));
++        cache = {
++          at: now,
++          servers: await enrichServers(rawServers, {
++            runCommand: (command, args, timeoutMs) => runCommand(spawn, command, args, timeoutMs),
++          }),
++        };
++      }
  
--      return { ok: true, servers };
-+      const value: DevServerDiscoveryResult = { ok: true, servers };
-+      cache = { at: now, value };
-+      return value;
++      const servers = ownPorts.length === 0
++        ? cache.servers
++        : cache.servers.filter((server) => !ownPorts.includes(server.port));
+       return { ok: true, servers };
      },
    };
- };
