@@ -100,13 +100,13 @@ export type FilterableDevServer = {
   readonly cwd?: string;
 };
 
-export type FilterTerm = {
+type FilterTerm = {
   readonly field: string;
   readonly op: 'exists' | '=' | '!=' | '~' | '!~' | '>' | '<';
   readonly value: string;
 };
 
-export type FilterRule =
+type FilterRule =
   | { readonly ok: true; readonly negate: boolean; readonly terms: FilterTerm[] }
   | { readonly ok: false; readonly error: string };
 
@@ -235,7 +235,7 @@ const matchTerm = (server: FilterableDevServer, term: FilterTerm): boolean => {
   }
 };
 
-export const serverMatchesFilterRule = (server: FilterableDevServer, rule: FilterRule): boolean => {
+const serverMatchesFilterRule = (server: FilterableDevServer, rule: FilterRule): boolean => {
   if (!rule.ok || rule.terms.length === 0) return false;
   return rule.terms.every((term) => matchTerm(server, term));
 };
