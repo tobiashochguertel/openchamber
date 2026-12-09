@@ -1059,7 +1059,7 @@ index 6123012a78..e02febac3f 100644
      });
    });
 diff --git c/packages/web/server/lib/dev-servers/routes.ts w/packages/web/server/lib/dev-servers/routes.ts
-index b4c8b39826..b20c359906 100644
+index b4c8b39826..a4c5d883aa 100644
 --- c/packages/web/server/lib/dev-servers/routes.ts
 +++ w/packages/web/server/lib/dev-servers/routes.ts
 @@ -13,6 +13,7 @@ import {
@@ -1070,12 +1070,32 @@ index b4c8b39826..b20c359906 100644
  
  const SCAN_TIMEOUT_MS = 2_500;
  const CACHE_TTL_MS = 3_000;
-@@ -147,13 +148,16 @@ export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.
-         cache = { at: now, listeners: result.listeners };
+@@ -117,7 +118,7 @@ const withProcessDirectories = async (spawn: typeof nodeSpawn, listeners: DevSer
+ };
+ 
+ export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.readFile }: DevServerScannerOptions): DevServerScanner => {
+-  let cache: { at: number; listeners: DevServerListener[] } | null = null;
++  let cache: { at: number; value: DevServerDiscoveryResult } | null = null;
+ 
+   const scan = async (): Promise<ScanResult> => {
+     const isWindows = platform === 'win32';
+@@ -141,21 +142,27 @@ export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.
+   return {
+     async discover({ ownPorts = [] }: DiscoverOptions = {}): Promise<DevServerDiscoveryResult> {
+       const now = Date.now();
+-      if (!cache || now - cache.at >= CACHE_TTL_MS) {
+-        const result = await scan();
+-        if (!result.ok) return result;
+-        cache = { at: now, listeners: result.listeners };
++      if (cache && now - cache.at < CACHE_TTL_MS) return cache.value;
++
++      const result = await scan();
++      if (!result.ok) {
++        return result;
        }
  
 -      const servers = selectDevServerCandidates(cache.listeners, {
-+      const rawServers = selectDevServerCandidates(cache.listeners, {
++      const rawServers = selectDevServerCandidates(result.listeners, {
          ownPorts,
          ownPids: [process.pid],
        }).map((entry) => ({
@@ -1086,5 +1106,10 @@ index b4c8b39826..b20c359906 100644
 +        runCommand: (command, args, timeoutMs) => runCommand(spawn, command, args, timeoutMs),
 +      });
  
-       return { ok: true, servers };
+-      return { ok: true, servers };
++      const value: DevServerDiscoveryResult = { ok: true, servers };
++      cache = { at: now, value };
++      return value;
      },
+   };
+ };
