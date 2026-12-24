@@ -28,7 +28,7 @@ void importWindow.happyDOM.close();
 const directory = '/repo';
 const sessionId = 'session-1';
 const column = { sessionId, directory };
-const DOM_GLOBAL_NAMES = ['window', 'document', 'navigator', 'Node', 'Element', 'HTMLElement', 'Text', 'CustomEvent', 'DOMRect', 'MutationObserver', 'localStorage', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'FileReader', 'File', 'ClipboardEvent', 'DataTransfer', 'CSS', 'IS_REACT_ACT_ENVIRONMENT'] as const;
+const DOM_GLOBAL_NAMES = ['window', 'document', 'navigator', 'Node', 'Element', 'HTMLElement', 'Text', 'CustomEvent', 'DOMRect', 'MutationObserver', 'ResizeObserver', 'localStorage', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'FileReader', 'File', 'ClipboardEvent', 'DataTransfer', 'CSS', 'IS_REACT_ACT_ENVIRONMENT'] as const;
 
 let win: Window;
 let previous: (readonly [string, PropertyDescriptor | undefined])[];
@@ -49,7 +49,7 @@ beforeEach(async () => {
   win = new Window({ url: 'http://localhost' });
   previous = DOM_GLOBAL_NAMES.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
   const values = { window: win, document: win.document, navigator: win.navigator, Node: win.Node, Element: win.Element,
-    HTMLElement: win.HTMLElement, Text: win.Text, CustomEvent: win.CustomEvent, DOMRect: win.DOMRect, MutationObserver: win.MutationObserver,
+    HTMLElement: win.HTMLElement, Text: win.Text, CustomEvent: win.CustomEvent, DOMRect: win.DOMRect, MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
     localStorage: win.localStorage, getComputedStyle: win.getComputedStyle.bind(win), requestAnimationFrame: win.requestAnimationFrame.bind(win),
     cancelAnimationFrame: win.cancelAnimationFrame.bind(win), FileReader: win.FileReader, File: win.File, ClipboardEvent: win.ClipboardEvent,
     DataTransfer: win.DataTransfer, CSS: win.CSS, IS_REACT_ACT_ENVIRONMENT: true };
@@ -101,7 +101,7 @@ afterEach(async () => {
 
 const textIn = (selector: string, index = 0): Text => {
   const node = scroller.querySelectorAll(selector)[index]?.firstChild;
-  if (!(node instanceof win.Text)) throw new Error(`No text in ${selector}`);
+  if (!(node instanceof Text)) throw new Error(`No text in ${selector}`);
   return node;
 };
 const select = (anchor: Text, anchorOffset: number, focus: Text, focusOffset: number) => act(async () => {
@@ -126,6 +126,26 @@ test('one menu takes a selection in any answer of the transcript', async () => {
   await select(textIn('[data-message-id="second"] p'), 4, textIn('[data-message-id="second"] p'), 10);
   await type('X');
   expect(editor()?.textContent).toBe('X');
+});
+
+test('a comment on a triple-clicked paragraph quotes the paragraph and keeps its place in the answer', async () => {
+  const body = scroller.querySelector('[data-message-id="first"] [data-chat-quote-root]');
+  const next = scroller.querySelector('[data-message-id="second"]');
+  if (!body || !next) throw new Error('fixture element missing');
+  body.insertAdjacentHTML('beforeend', '<div data-message-footer=""><span>Model name</span></div>');
+  await act(async () => {
+    document.getSelection()?.setBaseAndExtent(textIn('[data-message-id="first"] p'), 0, next, 0);
+    document.dispatchEvent(new window.Event('selectionchange'));
+  });
+  await type('W');
+  expect(editor()?.textContent).toBe('W');
+  await act(async () => {
+    editor()?.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  const drafts = Object.values(useInlineCommentDraftStore.getState().drafts).flat();
+  expect(drafts).toHaveLength(1);
+  expect(drafts[0]?.code).toBe('Checking the source before the answer');
+  expect(drafts[0]?.anchor?.text.trim()).toBe('Checking the source before the answer');
 });
 
 test('a backward drag across two slices of one answer belongs to that answer', async () => {

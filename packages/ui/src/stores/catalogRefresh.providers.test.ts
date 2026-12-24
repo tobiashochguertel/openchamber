@@ -1,11 +1,19 @@
 import { beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { directoryEnvironment } from './test-support/directoryEnvironment';
+import React, { act } from 'react';
+import type { OpenCodeEvent } from '@opencode/client';
 
 const CHATS = '/workspace/chats';
 const PROJECT = '/workspace/project';
 const SETTINGS = '/workspace/settings-project';
 const UNRELATED = '/workspace/unrelated';
 const environment = directoryEnvironment({ home: '/workspace', lastDirectory: PROJECT });
+const previousActEnvironment = Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true });
+environment.cleanup(() => {
+  if (previousActEnvironment) Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', previousActEnvironment);
+  else Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+});
 const catalogs = new Map<string, string[]>();
 const providerModels = new Map<string, string[]>();
 const reads: Array<{ path: string; directory: string }> = [];
@@ -28,6 +36,7 @@ environment.respond(async (url, init) => {
   if (url.pathname === '/api/model/default') return Response.json({ data: { providerID: catalogs.get(directory)?.[0], modelID: 'model' } });
   if (url.pathname === '/api/agent' || url.pathname === '/api/command') return Response.json({ data: [] });
   if (url.pathname === '/api/plugin') return Response.json({ data: [{ source: { type: 'builtin' }, features: {}, state: { status: 'active' } }] });
+  if (url.pathname === '/api/integration' || url.pathname.startsWith('/api/websearch')) return Response.json({ data: [] });
   if (url.pathname === '/api/config' || url.pathname === '/api/config/mcp') return Response.json([]);
   if (url.pathname === '/api/config/disabled-agents') return Response.json({ disabledAgents: [] });
   if (url.pathname === '/api/config/command-configs') return Response.json({ commands: [] });
@@ -42,6 +51,7 @@ environment.respond(async (url, init) => {
 });
 
 const { opencodeClient } = await import('@/lib/opencode/client');
+const { serverCapabilities } = await import('@/lib/opencode/server-capabilities');
 const { getRuntimeApiBaseUrl, getRuntimeKey, switchRuntimeEndpoint } = await import('@/lib/runtime-switch');
 const { useProjectsStore } = await import('./useProjectsStore');
 const { selectProvidersForDirectory, useConfigStore } = await import('./useConfigStore');
@@ -49,6 +59,11 @@ const { refreshStoresForCatalogKind, refreshStoresForCatalogKinds } = await impo
 const { subscribeCredentialChanges } = await import('@/lib/opencode/integration-catalog');
 const { ChildStoreManager } = await import('@/sync/child-store');
 const { createEventRoutingIndex, handleEvent } = await import('@/sync/sync-context');
+const { routeWireEvent } = await import('@/lib/opencode/events');
+const { createRoot } = await import('react-dom/client');
+const { I18nProvider } = await import('@/lib/i18n');
+const { useProviderIntegrations } = await import('@/components/sections/providers/useProviderIntegrations');
+const { notifyStreamGap } = await import('@/sync/stream-gap');
 const originalRuntime = { apiBaseUrl: getRuntimeApiBaseUrl(), runtimeKey: getRuntimeKey() };
 
 const ids = (directory: string) => selectProvidersForDirectory(useConfigStore.getState(), directory).map(provider => provider.id);
@@ -86,6 +101,166 @@ beforeEach(async () => {
 });
 
 describe('provider catalog refresh directories', () => {
+  test('wire catalog bursts read integrations once for a mounted page and never when closed', async () => {
+    const childStores = new ChildStoreManager();
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const Reader = () => { useProviderIntegrations(SETTINGS, getRuntimeKey()); return null; };
+    const send = (type: 'integration.updated' | 'credential.updated' | 'config.updated') => {
+      const wire: OpenCodeEvent = type === 'credential.updated'
+        ? { id: 'evt', created: 1000, type, data: { integrationID: 'provider', credentialID: 'account' } }
+        : { id: 'evt', created: 1000, type, data: {} };
+      for (const { directory, event } of routeWireEvent(wire)) {
+        handleEvent(directory, event, childStores, createEventRoutingIndex(), getRuntimeKey());
+      }
+    };
+    const batch = async (types: Array<'integration.updated' | 'credential.updated' | 'config.updated'>) => {
+      reads.length = 0;
+      await act(async () => {
+        for (const type of types) send(type);
+        jest.advanceTimersByTime(250);
+        await environment.settle();
+      });
+      return reads.filter(read => read.path === '/api/integration').length;
+    };
+    try {
+      await act(async () => {
+        root.render(React.createElement(I18nProvider, null, React.createElement(Reader)));
+        await environment.settle();
+      });
+      expect(await batch(['integration.updated'])).toBe(1);
+      expect(reads.filter(read => ['/api/provider', '/api/model', '/api/usage'].includes(read.path))).toEqual([]);
+      jest.advanceTimersByTime(5000);
+      await environment.settle();
+      expect(reads.filter(read => ['/api/provider', '/api/model', '/api/usage'].includes(read.path))).toEqual([]);
+      expect(await batch(['integration.updated'])).toBe(1);
+      expect(await batch(['credential.updated', 'integration.updated'])).toBe(1);
+      expect(await batch(['config.updated', 'integration.updated'])).toBe(1);
+      await act(async () => root.unmount());
+      expect(await batch(['integration.updated'])).toBe(0);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      childStores.disposeAll();
+    }
+  });
+
+  test('stream gaps refresh only a mounted reader on its current runtime', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const runtime = getRuntimeKey();
+    const Reader = () => { useProviderIntegrations(SETTINGS, runtime); return null; };
+    const invalidate = spyOn(serverCapabilities, 'invalidate');
+    try {
+      await act(async () => {
+        root.render(React.createElement(I18nProvider, null, React.createElement(Reader)));
+        await environment.settle();
+      });
+      reads.length = 0;
+      const beforeOtherRuntimeGap = invalidate.mock.calls.length;
+      await act(async () => { notifyStreamGap('another-runtime'); await environment.settle(); });
+      expect(reads.filter(read => read.path === '/api/integration')).toHaveLength(0);
+      expect(invalidate.mock.calls).toHaveLength(beforeOtherRuntimeGap);
+      await act(async () => { notifyStreamGap(runtime); await environment.settle(); });
+      expect(reads.filter(read => read.path === '/api/integration')).toHaveLength(1);
+      expect(invalidate.mock.calls.at(-1)).toEqual([]);
+      switchRuntimeEndpoint({ runtimeKey: 'gap-runtime-b', apiBaseUrl: 'https://gap-runtime-b.test' });
+      reads.length = 0;
+      await act(async () => { notifyStreamGap(runtime); await environment.settle(); });
+      expect(reads.filter(read => read.path === '/api/integration')).toHaveLength(0);
+      await act(async () => root.unmount());
+      switchRuntimeEndpoint(originalRuntime);
+      reads.length = 0;
+      notifyStreamGap(runtime);
+      await environment.settle();
+      expect(reads.filter(read => read.path === '/api/integration')).toHaveLength(0);
+    } finally {
+      invalidate.mockRestore();
+      await act(async () => root.unmount());
+      host.remove();
+      switchRuntimeEndpoint(originalRuntime);
+    }
+  });
+
+  test('a config event for one project lets an integration change refresh a page open on another, each reader once', async () => {
+    const childStores = new ChildStoreManager();
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const Readers = () => {
+      useProviderIntegrations(SETTINGS, getRuntimeKey());
+      useProviderIntegrations(UNRELATED, getRuntimeKey());
+      return null;
+    };
+    const send = (directory: string, kind: 'config' | 'integration') => {
+      handleEvent(directory, { type: 'catalog.updated', properties: { kind } }, childStores, createEventRoutingIndex(), getRuntimeKey());
+    };
+    const batch = async (events: Array<[string, 'config' | 'integration']>) => {
+      reads.length = 0;
+      await act(async () => {
+        for (const [directory, kind] of events) send(directory, kind);
+        jest.advanceTimersByTime(250);
+        await environment.settle();
+      });
+      return reads.filter(read => read.path === '/api/integration').map(read => read.directory).sort();
+    };
+    try {
+      await act(async () => {
+        root.render(React.createElement(I18nProvider, null, React.createElement(Readers)));
+        await environment.settle();
+      });
+      expect(await batch([[UNRELATED, 'config'], ['global', 'integration']])).toEqual([SETTINGS, UNRELATED]);
+      expect(await batch([[SETTINGS, 'config'], [SETTINGS, 'integration']])).toEqual([SETTINGS, UNRELATED]);
+      expect(await batch([['global', 'config'], ['global', 'integration']])).toEqual([SETTINGS, UNRELATED]);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      childStores.disposeAll();
+    }
+  });
+
+  test('an OpenCode restart refreshes a mounted reader on its current runtime without a later event', async () => {
+    const childStores = new ChildStoreManager();
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const runtime = getRuntimeKey();
+    const Reader = () => { useProviderIntegrations(SETTINGS, runtime); return null; };
+    const invalidate = spyOn(serverCapabilities, 'invalidate');
+    const restart = async (runtimeKey: string) => {
+      reads.length = 0;
+      await act(async () => {
+        handleEvent('global', { type: 'server.connected', properties: {} }, childStores, createEventRoutingIndex(), runtimeKey);
+        await environment.settle();
+      });
+      return reads.filter(read => read.path === '/api/integration').length;
+    };
+    try {
+      await act(async () => {
+        root.render(React.createElement(I18nProvider, null, React.createElement(Reader)));
+        await environment.settle();
+      });
+      expect(await restart(runtime)).toBe(1);
+      expect(invalidate.mock.calls.at(-1)).toEqual([]);
+      const beforeOtherRuntimeRestart = invalidate.mock.calls.length;
+      expect(await restart('another-runtime')).toBe(0);
+      expect(invalidate.mock.calls).toHaveLength(beforeOtherRuntimeRestart);
+      switchRuntimeEndpoint({ runtimeKey: 'restart-runtime-b', apiBaseUrl: 'https://restart-runtime-b.test' });
+      expect(await restart(runtime)).toBe(0);
+      switchRuntimeEndpoint(originalRuntime);
+      await act(async () => root.unmount());
+      expect(await restart(runtime)).toBe(0);
+    } finally {
+      invalidate.mockRestore();
+      await act(async () => root.unmount());
+      host.remove();
+      switchRuntimeEndpoint(originalRuntime);
+      childStores.disposeAll();
+    }
+  });
+
   test('refreshes the Settings catalog while an untargeted Chat draft owns the active catalog', async () => {
     const unrelated = selectProvidersForDirectory(useConfigStore.getState(), UNRELATED);
     catalogs.set(SETTINGS, ['settings-provider', 'custom-provider']);
@@ -97,6 +272,18 @@ describe('provider catalog refresh directories', () => {
     expect(useConfigStore.getState().currentModelId).toBe('chat-provider/model');
     expect(selectProvidersForDirectory(useConfigStore.getState(), UNRELATED)).toBe(unrelated);
     expect(providerReads().sort()).toEqual([CHATS, SETTINGS]);
+  });
+
+  test('Settings without a project follows model discovery while the composer owns a Chats directory', async () => {
+    const close = subscribeCredentialChanges(() => {}, null);
+    try {
+      catalogs.set('', ['gateway']);
+      await refreshStoresForCatalogKind('model', [CHATS]);
+      expect(selectProvidersForDirectory(useConfigStore.getState(), null).map(provider => provider.id)).toEqual(['gateway']);
+      expect(providerReads().sort()).toEqual(['', CHATS]);
+    } finally {
+      close();
+    }
   });
 
   test('a config, provider and model burst reads each affected provider catalog once', async () => {

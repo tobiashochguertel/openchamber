@@ -6,6 +6,16 @@ These scripts own desktop asset staging, Electron bundling and native-module rep
 
 ## Invariants
 
+- The web build carries both patched Windows terminal addons. Electron keeps
+  the target's `conpty.node` unpacked and excludes stock copies. The package
+  check verifies its PE architecture and digest. The desktop smoke workflow
+  starts a real terminal with the installed executable on each Windows CPU.
+  The managed OpenCode server has its own separate `@lydell/node-pty`.
+
+- The macOS vibrancy addon uses the Node-API headers from the build Node
+  installation. `afterPack` compiles for the target architecture into Resources
+  before signing. Development loads its separate build from `.cache`.
+
 - Packaging requires both each unpacked Git helper bootstrap and its sibling
   runtime. The helpers are launched from their physical unpacked paths.
 
@@ -21,15 +31,20 @@ These scripts own desktop asset staging, Electron bundling and native-module rep
   normal server builds. Nix builds use a plain `resources/app` tree with
   TypeScript stack-trace mapping enabled and keep the same server layout as the CLI.
 
-- Packaging rebuilds the SDK before the web server is bundled because the server imports its built exports. Asset-copy failure removes partially staged output so a later package cannot consume it.
-- `early-startup.mjs` remains a shared runtime import of both main bundles. Inlining it gives entry and main separate handoff slots. The web server and native dependencies remain external: inlining the server can promote bun-pty's guarded dynamic import into a load-time `bun:ffi` import that Node cannot resolve.
+- Local packaging rebuilds the SDK before bundling the web server because the server imports its built exports. Linux and Windows release and Canary jobs restore the verified web build after installation and use the SDK that their own postinstall built. Asset-copy failure removes partially staged output so a later package cannot consume it.
+- `early-startup.mjs` and `linux-window-blur-start.mjs` remain shared runtime imports of the main bundles. Inlining them gives entry and main separate handoff slots, and the start failure and log lines recorded before main loads never reach it. The web server and native dependencies remain external: inlining the server can promote bun-pty's guarded dynamic import into a load-time `bun:ffi` import that Node cannot resolve.
 - Canary and Stable keep the same app identity, installation, profile, and protocol handler so updates replace each other. Channel-specific icon paths remain complete when the release configuration gains another icon.
 - macOS executable UUIDs derive from appId and remain stable across versions so Local Network consent survives updates. Rewriting the UUID precedes signing. ARM64 receives an ad-hoc signature after the rewrite so unsigned builds launch; x64 runs unsigned and its unsigned Electron framework prevents the same codesign operation.
 - macOS icon assets for old and new OS versions come from the same icon document and the selected channel's directory.
 - Package-content validation checks both accidental inclusions and missing runtime inputs. The UI ships once in Resources/web-dist; helper executables used by git and SSH exist outside ASAR, and the server's package manifest remains available for version reads. Target-specific ripgrep binaries ship in resources while build-host platform packages stay out of the archive.
 - Electron repair validates executable architecture as well as version and presence. A same-version binary for another architecture still cannot launch. Repair removes partial extraction and stale path metadata before rerunning postinstall, preferring Bun extraction and retaining the Node fallback. Architecture selection follows Electron's Rosetta behavior.
-- Native rebuilding uses the hoisted workspace node_modules and forces relinking against Electron. Prebuilt Node-API addons used by the separate speech worker receive architecture verification rather than an Electron rebuild.
+- Native rebuilding uses the hoisted workspace node_modules and forces relinking against Electron. Prebuilt Node-API addons used by the separate speech worker are not rebuilt. Before electron-builder collects node_modules, `before-pack.cjs` places the target's platform packages of `sherpa-onnx-node` and `piper-phonemize-node` beside their wrappers, from the registry with the sha512 in bun.lock, unless the install already holds them. Every other architecture's package stays out of the archive, and the packaged check requires the target's addons unpacked and reads their headers.
 - Bundled OpenCode is pinned by the exact `@opencode/server` development dependency, the package the bundle is built from, so the pin and the bundled code cannot disagree. Development explicitly passes the staged server directory because Electron's development resourcesPath points to Electron's own resources.
+- The development launcher and behavior stand check the staged bundle's
+  fingerprint of the OpenChamber prepare scripts as well as the OpenCode
+  version and target. A patch can change the server contract while all
+  upstream version and native target fields stay the same. The stand rebuilds
+  stale artifacts; the launcher reports the command to restage them.
 - macOS stages the managed OpenCode process probe beside the bundled server. Verification checks its Mach-O architecture and executable mode, inspects a real same-user listener and environment, and checks that a registry lock survives contention and releases when its owner dies. Packaged verification uses the packaged Electron executable in Node mode when it matches the host architecture. Nix puts the probe in the same Resources location. An embedded dev backend can use a staged probe or compile it when the developer has Command Line Tools.
 - Cross-built Windows ARM64 executables cannot run on x64 builders. The bundled OpenCode server's `--version` runs on Node there, which needs none of its native code, while header checks of every staged native file still prove the architecture because ARM64 Windows can also run an incorrect x64 binary. Ripgrep archives are verified against the lockfile's platform-specific sha512, including cached archives and architectures absent from the host installation.
 - Archive extraction uses paths relative to the destination because GNU tar under Git Bash interprets an absolute Windows drive path as a remote host.
@@ -38,6 +53,16 @@ These scripts own desktop asset staging, Electron bundling and native-module rep
 - SignPath signs only app-owned executables. The two signing requests bracket the app build and installer build; upstream binaries keep their upstream signatures. The second pass reuses the unpacked app because the signed executable contains its ASAR hash. The sign hook swaps the uninstaller at the point between NSIS generation and embedding.
 
 ## Decisions
+
+### Why local macOS builds prefer Apple Development
+
+macOS can tie privacy grants to the exact bytes of an ad-hoc build. Local builds select a valid Apple Development identity by fingerprint so changed builds satisfy the same signing requirement. Without one they use ad-hoc signing. Neither needs notarization. CI and explicit signing settings keep their own selection.
+
+Local signing passes `timestamp=none` because the default makes a network request for each signed file, including Electron locale packs. The signing requirement macOS uses for privacy grants stays the same.
+
+### Why release builds reuse only the portable web output
+
+The release and Canary matrices can share emitted server and CLI JavaScript and browser assets for the same source commit and web package version. Each target still compacts the server locally and stages its own bundled OpenCode and native dependencies. macOS packages through the existing local build path, so a macOS-only release recovery needs no shared artifact.
 
 ### Why executable headers and not installation metadata alone
 
@@ -58,6 +83,10 @@ The registry supplies the target platform's native packages because the host ins
 ### Why the Claude Agent SDK is fetched separately
 
 OpenCode's Claude Agent provider imports the optional peer version named by `@opencode/core`. Its JavaScript is bundled from the registry because installing it as a dependency would also fetch a 240 MB Claude Code platform binary. The provider starts the user's own `claude`, so that binary is unused.
+
+### Why speech addons are staged before packing and not installed for the target
+
+A cross-arch build (Windows arm64 on an x64 runner, macOS x64 on an arm64 runner) installs only the build host's platform packages, so the app shipped the host's addon and the speech worker could not load it. Installing for the target with `bun install --cpu` would also swap the native tools the build itself runs, such as Rollup and esbuild. The `beforePack` hook gets the target architecture from electron-builder and runs for every way the app is packaged: `package.mjs`, the SignPath build, and the direct electron-builder call of the macOS release. `smoke-packaged-speech.mjs` proves an installed build at run time: it speaks a sentence with local TTS and transcribes it with local dictation through the app's own worker, and the desktop smoke workflow runs it on Windows x64 and on a Windows on ARM runner.
 
 ### Why Linux version verification runs on Node
 

@@ -7,14 +7,20 @@ const sortedUnique = (values: string[]) => [...new Set(values)].sort();
 
 type ServiceScope = NonNullable<CapabilityScope['service']>;
 type OptionalScope<T> = T | null | undefined;
+type ScopedContributions = Pick<OpenChamberManifest['contributes'],
+  'filesystem' | 'origins' | 'urlSchemes' | 'integration' | 'service' | 'sourceControl' | 'sessionEvents'
+  | 'notifications' | 'tracker' | 'quota' | 'mentions' | 'sessionControl' | 'links' | 'inlineWidgets' | 'waits'>;
 
-export const guestGrantScope = (guest: Partial<OpenChamberManifest['contributes']>) => {
+export const guestGrantScope = (guest: ScopedContributions) => {
   const scope: CapabilityScope = {};
   if (Array.isArray(guest.filesystem) && guest.filesystem.length > 0) {
     scope.filesystem = sortedUnique(guest.filesystem);
   }
   if (Array.isArray(guest.origins) && guest.origins.length > 0) {
     scope.origins = sortedUnique(guest.origins);
+  }
+  if (Array.isArray(guest.urlSchemes) && guest.urlSchemes.length > 0) {
+    scope.urlSchemes = sortedUnique(guest.urlSchemes);
   }
   if (guest.integration) {
     const api = resolveIntegrationApi(guest.integration);
@@ -80,6 +86,16 @@ export const guestGrantScope = (guest: Partial<OpenChamberManifest['contributes'
       urls: sortedUnique(guest.links.urls?.item ?? []),
     };
   }
+  if (Array.isArray(guest.inlineWidgets) && guest.inlineWidgets.length > 0) {
+    scope.inlineWidgets = guest.inlineWidgets.map((widget) => ({
+      name: widget.name,
+      args: [...widget.args],
+      origin: widget.triggers?.urls?.origin ?? null,
+      identifier: widget.triggers?.urls?.identifier ?? null,
+      urls: sortedUnique(widget.triggers?.urls?.item ?? []),
+      content: widget.content !== undefined,
+    })).sort((a, b) => (a.name < b.name ? -1 : 1));
+  }
   if (Array.isArray(guest.waits) && guest.waits.length > 0) {
     scope.wake = sortedUnique(guest.waits.map((wait) => wait.id));
   }
@@ -115,6 +131,14 @@ const sameTracker = (a: ServiceScope['tracker'], b: ServiceScope['tracker']) => 
     && sameList(a.urls, b.urls))
 );
 
+type InlineWidgetScope = NonNullable<CapabilityScope['inlineWidgets']>[number];
+
+const sameInlineWidgets = (a: InlineWidgetScope[], b: InlineWidgetScope[]) => a.length === b.length && a.every((widget, index) => {
+  const other = b[index];
+  return Boolean(other && widget.name === other.name && widget.args.join('\n') === other.args.join('\n') && widget.origin === other.origin
+    && widget.identifier === other.identifier && sameList(widget.urls, other.urls) && widget.content === other.content);
+});
+
 const sameQuota = (a: ServiceScope['quota'], b: ServiceScope['quota']) => (
   (!a && !b) || Boolean(a && b && sameList(a.providers, b.providers))
 );
@@ -138,11 +162,17 @@ export const effectiveGrants = (granted: GuestCapability[], stored: CapabilitySc
     return Boolean(a && b && a.action === b.action && a.origin === b.origin && a.identifier === b.identifier
       && sameList(a.keys, b.keys) && sameList(a.urls, b.urls));
   }
+  if (capability === 'inlineWidgets') {
+    return !!stored?.inlineWidgets && sameInlineWidgets(stored.inlineWidgets, current.inlineWidgets ?? []);
+  }
   if (capability === 'filesystem') {
     return !!stored?.filesystem && sameList(stored.filesystem, current.filesystem ?? []);
   }
   if (capability === 'origins') {
     return !!stored?.origins && sameList(stored.origins, current.origins ?? []);
+  }
+  if (capability === 'urlSchemes') {
+    return !!stored?.urlSchemes && sameList(stored.urlSchemes, current.urlSchemes ?? []);
   }
   if (capability === 'wake') {
     return !!stored?.wake && sameList(stored.wake, current.wake ?? []);

@@ -71,6 +71,7 @@ const pendingIn = (key: string) => (providerRequests.get(key)?.size ?? 0) > 0;
 
 interface QuotaSettingsState {
   displayMode: 'usage' | 'remaining';
+  resetDisplay: 'absolute' | 'relative';
   savedDropdownProviderIds: string[] | null;
   selectedModels: Record<string, string[]>;
   expandedFamilies: Record<string, string[]>;
@@ -87,7 +88,9 @@ interface QuotaStore extends QuotaSettingsState {
   fetchProviderQuota: (providerId: QuotaProviderId, invalidate?: boolean, machine?: QuotaMachine) => Promise<boolean>;
   setSelectedProvider: (providerId: QuotaProviderId | null) => void;
   setDisplayMode: (mode: 'usage' | 'remaining') => void;
+  setResetDisplay: (display: 'absolute' | 'relative') => void;
   setProviderInDropdown: (providerId: QuotaProviderId, shown: boolean) => string[];
+  orderDropdownProviders: (orderedIds: readonly string[]) => string[];
   setSelectedModels: (providerId: string, modelNames: string[]) => void;
   setExpandedFamilies: (providerId: string, familyIds: string[]) => void;
   toggleFamilyExpanded: (providerId: string, familyId: string) => void;
@@ -98,6 +101,11 @@ interface QuotaStore extends QuotaSettingsState {
   reconcileClaudeSelection: (options: { changed: boolean }) => Promise<void>;
 }
 
+const savedOrDefaultDropdownProviderIds = (state: Pick<QuotaStore, 'savedDropdownProviderIds' | 'scopes'>): readonly string[] => (
+  state.savedDropdownProviderIds
+    ?? [...new Set([...quotaProviderIds([]), ...Object.values(state.scopes).flatMap((scope) => quotaProviderIds(scope.extensionProviders))])]
+);
+
 const resolveDropdownProviderIds = (saved: readonly string[] | null, known: readonly QuotaProviderId[]): QuotaProviderId[] => (
   saved === null
     ? [...known]
@@ -106,6 +114,7 @@ const resolveDropdownProviderIds = (saved: readonly string[] | null, known: read
 
 const parseSettings = (data: DesktopSettings): QuotaSettingsState => ({
   displayMode: data.usageDisplayMode === 'remaining' ? 'remaining' : 'usage',
+  resetDisplay: data.usageResetDisplay === 'relative' ? 'relative' : 'absolute',
   savedDropdownProviderIds: data.usageDropdownProviders ?? null,
   selectedModels: data.usageSelectedModels ?? {},
   expandedFamilies: data.usageExpandedFamilies ?? {},
@@ -113,6 +122,7 @@ const parseSettings = (data: DesktopSettings): QuotaSettingsState => ({
 
 const defaultQuotaSettings = (): QuotaSettingsState => ({
   displayMode: 'usage',
+  resetDisplay: 'absolute',
   savedDropdownProviderIds: null,
   selectedModels: {},
   expandedFamilies: {},
@@ -305,7 +315,7 @@ export const useQuotaStore = create<QuotaStore>()(
                 const previous = scope.results.find(entry => entry.providerId === providerId);
                 const keepPrevious = previous?.configured && !invalidate && previous.selection === result.selection;
                 const results = keepPrevious
-                  ? scope.results
+                  ? withLoginVerdict(scope.results, providerId, result.loginExpired)
                   : [...scope.results.filter(entry => entry.providerId !== providerId), result];
                 return { results, refreshErrors: { ...scope.refreshErrors, [providerId]: message }, error: message };
               });
@@ -434,11 +444,19 @@ export const useQuotaStore = create<QuotaStore>()(
 
       setSelectedProvider: (providerId) => set({ selectedProviderId: providerId }),
       setDisplayMode: (mode) => set({ displayMode: mode }),
+      setResetDisplay: (display) => set({ resetDisplay: display }),
       setProviderInDropdown: (providerId, shown) => {
-        const state = get();
-        const base: readonly string[] = state.savedDropdownProviderIds
-          ?? [...new Set([...quotaProviderIds([]), ...Object.values(state.scopes).flatMap((scope) => quotaProviderIds(scope.extensionProviders))])];
+        const base = savedOrDefaultDropdownProviderIds(get());
         const next = shown ? [...new Set([...base, providerId])] : base.filter((id) => id !== providerId);
+        set({ savedDropdownProviderIds: next });
+        return next;
+      },
+
+      orderDropdownProviders: (orderedIds) => {
+        const base = savedOrDefaultDropdownProviderIds(get());
+        const moved = new Set(orderedIds);
+        const queue = orderedIds.filter((id) => base.includes(id));
+        const next = base.map((id) => (moved.has(id) ? queue.shift() ?? id : id));
         set({ savedDropdownProviderIds: next });
         return next;
       },
@@ -537,6 +555,15 @@ const updateQuotaAutoRefresh = () => {
   }
   refreshVisibleQuotas();
   if (quotaAutoRefreshInterval === null) quotaAutoRefreshInterval = window.setInterval(refreshVisibleQuotas, QUOTA_REFRESH_INTERVAL_MS);
+};
+
+const withLoginVerdict = (results: ProviderResult[], providerId: QuotaProviderId, loginExpired: ProviderResult['loginExpired']): ProviderResult[] => {
+  if (results.every((entry) => entry.providerId !== providerId || entry.loginExpired === loginExpired)) return results;
+  return results.map((entry) => {
+    if (entry.providerId !== providerId) return entry;
+    const { loginExpired: _previous, ...kept } = entry;
+    return loginExpired ? { ...kept, loginExpired } : kept;
+  });
 };
 
 export const useQuotaAutoRefresh = (visible = true, allProviders = false, machine: QuotaMachine = null) => {

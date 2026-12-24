@@ -45,11 +45,14 @@ export interface SettingsRuntimeContext {
   isWeb: boolean;
   isDesktop: boolean;
   isMobile: boolean;
+  isTablet?: boolean;
   routingAvailable: boolean;
   enterpriseMode: boolean;
   jevBlockedByEnterprise: boolean;
   accountsAvailable: boolean;
   remoteMachines?: boolean;
+  devicesBlocked?: boolean;
+  policyKnown?: boolean;
 }
 
 export interface SettingsPageMeta {
@@ -91,7 +94,7 @@ export const SETTINGS_PAGE_METADATA: readonly SettingsPageMeta[] = [
     group: 'projects',
     kind: 'single',
     keywords: ['machine', 'machines', 'computer', 'ssh', 'remote', 'instance', 'instances', 'tunnel', 'tunnels', 'forwarding', 'connection', 'hub'],
-    isAvailable: (ctx) => !ctx.isVSCode,
+    isAvailable: (ctx) => !ctx.isVSCode && (ctx.remoteMachines !== false || ctx.devicesBlocked !== true),
   },
   {
     slug: 'providers',
@@ -293,7 +296,7 @@ export function getSettingsNavIcon(slug: SettingsPageSlug): IconName | null {
     case 'projects':
       return 'folders';
     case 'remote-instances':
-      return 'server';
+      return 'machine';
     case 'appearance':
       return 'palette';
     case 'chat':

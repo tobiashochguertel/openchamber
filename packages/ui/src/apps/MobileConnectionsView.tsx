@@ -8,6 +8,8 @@ import { OpenChamberLogo } from '@/components/ui/OpenChamberLogo';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { useWaitingBlink } from '@/hooks/useDurationTicker';
 import { useI18n } from '@/lib/i18n';
+import type { PairingConnectionPayload } from '@/lib/connectionPayload';
+import { mobileConnectLinkRefusalKey } from '@/lib/connectLinkHeadersConfirm';
 import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
 import { cn } from '@/lib/utils';
 
@@ -56,6 +58,11 @@ export const MobileConnectionsView: React.FC<Props> = (props) => {
     connections, isBusy, isPasswordBusy, error, pendingConnection,
     connect, submitPassword, cancelPassword, saveConnection, removeConnection, setError, connectAccountMachine,
   } = conn;
+  const redeemPairing = async (pairing: PairingConnectionPayload): Promise<void> => {
+    const refusal = mobileConnectLinkRefusalKey(pairing);
+    if (refusal) setError(t(refusal));
+    else await conn.redeemPairingConnection(pairing);
+  };
   const savedIds = React.useMemo(() => new Set(connections.flatMap((connection) => [connection.instanceId, pushServerIdOf(connection)].filter((id): id is string => Boolean(id)))), [connections]);
 
   const [formTarget, setFormTarget] = React.useState<FormTarget | null>(null);
@@ -133,7 +140,7 @@ export const MobileConnectionsView: React.FC<Props> = (props) => {
       const payload = parseConnectionPayload(value);
       if (payload) {
         if ('pairing' in payload) {
-          void conn.redeemPairingConnection(payload.pairing);
+          void redeemPairing(payload.pairing);
           return;
         }
         setUrl(payload.url);
@@ -195,7 +202,7 @@ export const MobileConnectionsView: React.FC<Props> = (props) => {
           break;
         case 'pairing':
           setIsCompletingScan(true);
-          await conn.redeemPairingConnection(result.pairing);
+          await redeemPairing(result.pairing);
           break;
         case 'permission-denied':
           setError(t('mobile.connect.scan.permissionDenied'));
@@ -583,7 +590,10 @@ export const MobileConnectionsView: React.FC<Props> = (props) => {
       >
         <div className="mx-auto flex w-full max-w-[380px] flex-1 flex-col">
           {leadConnection || pendingConnection ? (
-            <header className="flex items-center gap-2 px-1 pb-4 pt-2">
+            <header
+              className="flex items-center gap-2 px-1 pb-4 pt-2"
+              style={{ paddingLeft: 'max(0.25rem, calc(var(--oc-window-controls-left, 0px) - max(1rem, (100vw - 380px) / 2)))' }}
+            >
               {logo(24)}
               <span className="typography-ui-label font-semibold">OpenChamber</span>
             </header>

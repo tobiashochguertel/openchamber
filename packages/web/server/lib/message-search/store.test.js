@@ -69,12 +69,25 @@ describe.skipIf(!open)('message search store', () => {
   });
 
   it('pages globally newest session representatives without duplicates, including timestamp ties', () => {
-    const store = openMessageSearchStore(open(':memory:'));
+    const connection = open(':memory:');
+    const bodies = [];
+    const track = (row) => {
+      if (row?.text !== undefined) bodies.push(row.text);
+      return row;
+    };
+    const store = openMessageSearchStore({
+      ...connection,
+      *iterate(...args) {
+        for (const row of connection.iterate(...args)) yield track(row);
+      },
+      all: (...args) => connection.all(...args).map(track),
+      get: (...args) => track(connection.get(...args)),
+    });
     for (const id of ['a', 'b', 'c', 'd', 'e']) seedSession(store, id);
     store.putMessages([
-      { id: 'a100', sessionId: 'a', role: 'user', createdAt: 100, text: 'common term' },
+      { id: 'a100', sessionId: 'a', role: 'user', createdAt: 100, text: 'common newest' },
       { id: 'b90', sessionId: 'b', role: 'user', createdAt: 90, text: 'common term' },
-      { id: 'a70', sessionId: 'a', role: 'user', createdAt: 70, text: 'common term' },
+      { id: 'a70', sessionId: 'a', role: 'user', createdAt: 70, text: 'common duplicate' },
       { id: 'c60', sessionId: 'c', role: 'user', createdAt: 60, text: 'common term' },
       { id: 'd60', sessionId: 'd', role: 'user', createdAt: 60, text: 'common term' },
       { id: 'e60', sessionId: 'e', role: 'user', createdAt: 60, text: 'common term' },
@@ -85,9 +98,11 @@ describe.skipIf(!open)('message search store', () => {
     const third = groupedPage(store, { createdAt: second.hits.at(-1).createdAt, sessionId: second.hits.at(-1).sessionId });
 
     expect(first.hits.map((hit) => hit.sessionId)).toEqual(['a', 'b']);
+    expect(first.hits[0]).toMatchObject({ text: 'common newest', matchCount: 2 });
     expect(second.hits.map((hit) => hit.sessionId)).toEqual(['e', 'd']);
     expect(third.hits.map((hit) => hit.sessionId)).toEqual(['c']);
     expect(new Set([...first.hits, ...second.hits, ...third.hits].map((hit) => hit.sessionId)).size).toBe(5);
+    expect(bodies.sort()).toEqual(['common newest', ...Array(4).fill('common term')]);
     store.close();
   });
 
@@ -202,5 +217,128 @@ describe.skipIf(!open)('message search store', () => {
     expect(migrated.readSession('a')).toMatchObject({ user_cursor: 'cursor', archived_at: null, lifecycle_known: 0 });
     expect(migrated.search({ match: toMatchExpression('searchable'), limit: 20 })).toHaveLength(1);
     migrated.close();
+  });
+
+  it('checkpoints WAL and runs optimize on close unless skipMaintenance is passed', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'message-search-close-'));
+    temporaryDirectories.push(directory);
+    const file = path.join(directory, 'message-search.sqlite');
+    const connection = open(file);
+    const executed = [];
+    const tracked = {
+      ...connection,
+      exec: (sql) => {
+        executed.push(sql);
+        connection.exec(sql);
+      },
+    };
+    const store = openMessageSearchStore(tracked);
+    seedSession(store, 's1');
+    const payload = 'searchable '.repeat(400);
+    store.putMessages(
+      Array.from({ length: 40 }, (_, index) => ({
+        id: `m_${index}`,
+        sessionId: 's1',
+        role: 'user',
+        createdAt: index + 1,
+        text: `${payload} token_${index}`,
+      })),
+    );
+    store.deleteSession('s1');
+    store.optimizeFts();
+    executed.length = 0;
+
+    store.close();
+
+    const walSize = fs.existsSync(`${file}-wal`) ? fs.statSync(`${file}-wal`).size : 0;
+    expect(walSize).toBe(0);
+    expect(executed).toEqual(['PRAGMA wal_checkpoint(TRUNCATE)', 'PRAGMA optimize']);
+  });
+
+  describe('giving freed space back to the disk on an idle close', () => {
+    const indexFile = () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'message-search-reclaim-'));
+      temporaryDirectories.push(directory);
+      return path.join(directory, 'message-search.sqlite');
+    };
+    const fill = (store, sessionId, count) => {
+      seedSession(store, sessionId);
+      store.putMessages(Array.from({ length: count }, (_, index) => ({
+        id: `${sessionId}_${index}`,
+        sessionId,
+        role: 'user',
+        createdAt: index + 1,
+        text: `${sessionId} ${index} `.repeat(300),
+      })));
+    };
+    const pragma = (file, name) => {
+      const connection = open(file);
+      try {
+        return Number(connection.get(`PRAGMA ${name}`)[name]);
+      } finally {
+        connection.close();
+      }
+    };
+
+    it('shrinks a new index after its sessions are deleted, and keeps what remains searchable', () => {
+      const file = indexFile();
+      const store = openMessageSearchStore(open(file));
+      fill(store, 'kept', 50);
+      fill(store, 'dropped', 900);
+      store.close();
+      const fullSize = fs.statSync(file).size;
+
+      const reopened = openMessageSearchStore(open(file));
+      reopened.deleteSession('dropped');
+      reopened.optimizeFts();
+      reopened.close({ reclaimSpace: true });
+
+      expect(fs.statSync(file).size).toBeLessThan(fullSize / 2);
+      const after = openMessageSearchStore(open(file));
+      expect(after.search({ match: toMatchExpression('kept'), limit: 200 })).toHaveLength(50);
+      after.close();
+    });
+
+    it('rewrites an older index once when a quarter of it is free, and leaves it alone below that', () => {
+      const file = indexFile();
+      const store = openMessageSearchStore(open(file));
+      expect(pragma(file, 'auto_vacuum')).toBe(2);
+      store.close();
+      const plain = open(file);
+      plain.exec('PRAGMA auto_vacuum = NONE; VACUUM');
+      plain.close();
+      expect(pragma(file, 'auto_vacuum')).toBe(0);
+
+      const older = openMessageSearchStore(open(file));
+      fill(older, 'kept', 3000);
+      fill(older, 'few', 700);
+      older.deleteSession('few');
+      older.optimizeFts();
+      older.close({ reclaimSpace: true });
+      expect(pragma(file, 'auto_vacuum')).toBe(0);
+      expect(pragma(file, 'freelist_count')).toBeGreaterThan(1024);
+
+      const mostlyFreed = openMessageSearchStore(open(file));
+      mostlyFreed.deleteSession('kept');
+      mostlyFreed.close({ reclaimSpace: true });
+      expect(pragma(file, 'auto_vacuum')).toBe(2);
+      expect(pragma(file, 'freelist_count')).toBe(0);
+    });
+  });
+
+  it('skips close maintenance when skipMaintenance is passed', () => {
+    const connection = open(':memory:');
+    const executed = [];
+    const tracked = {
+      ...connection,
+      exec: (sql) => {
+        executed.push(sql);
+        connection.exec(sql);
+      },
+    };
+    const store = openMessageSearchStore(tracked);
+    executed.length = 0;
+    store.close({ skipMaintenance: true });
+    expect(executed).toEqual([]);
   });
 });

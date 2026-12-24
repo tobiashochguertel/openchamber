@@ -28,7 +28,7 @@ jobs:
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.login != 'openchamber-bot[bot]' && (github.event.comment.body == '/oc-review' || startsWith(github.event.comment.body, '/oc-review ') || github.event.comment.body == '@openchamber-bot review' || startsWith(github.event.comment.body, '@openchamber-bot review '))) ||
       (github.event_name == 'pull_request_review_comment' && github.event.comment.user.login != 'openchamber-bot[bot]' && (github.event.comment.body == '/oc-review' || startsWith(github.event.comment.body, '/oc-review ') || github.event.comment.body == '@openchamber-bot review' || startsWith(github.event.comment.body, '@openchamber-bot review ')))
     runs-on: ubuntu-latest
-    # Read access for the contribution gate check.
+    # Read access for the in-house issue check.
     permissions:
       contents: read
       issues: read
@@ -39,7 +39,7 @@ jobs:
       - name: Generate access-check token
         id: app-token
         if: github.event_name != 'pull_request_target'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.OC_REVIEW_APP_ID }}
           private-key: ${{ secrets.OC_REVIEW_APP_PRIVATE_KEY }}
@@ -62,14 +62,13 @@ jobs:
           script: |
             const {
               COMMITTED_MEDIA,
-              GATE_LABEL,
-              GATE_MARKER,
+              IN_HOUSE_GATE,
               MISSING_SCREENSHOTS,
               UNPROVEN_RUNTIME,
-              evaluateContributionGate,
               evaluateRuntimeProof,
               evaluateVisualEvidence,
               isWaived,
+              linkedInHouseIssues,
               listPullFiles,
             } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/pr-checks.cjs`);
             const { owner, repo } = context.repo;
@@ -77,8 +76,7 @@ jobs:
             const files = await listPullFiles({ github, owner, repo, pr });
 
             const failing = [];
-            const gate = await evaluateContributionGate({ github, owner, repo, pr, files, workspace: process.env.GITHUB_WORKSPACE });
-            if (!gate.exempt && !gate.passes) failing.push({ name: "contribution gate", label: GATE_LABEL, marker: GATE_MARKER });
+            if ((await linkedInHouseIssues({ github, owner, repo, pr })).length > 0) failing.push({ name: "links an in-house issue", ...IN_HOUSE_GATE });
             const evidence = evaluateVisualEvidence({ pr, files });
             if (evidence.committedMedia.length > 0) failing.push({ name: "evidence in the branch", ...COMMITTED_MEDIA });
             if (evidence.missingScreenshots) failing.push({ name: "no screenshot", ...MISSING_SCREENSHOTS });
@@ -211,7 +209,7 @@ jobs:
       - name: Generate review app token
         id: app-token
         if: steps.pr.outputs.draft == 'false'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.OC_REVIEW_APP_ID }}
           private-key: ${{ secrets.OC_REVIEW_APP_PRIVATE_KEY }}
@@ -231,9 +229,11 @@ jobs:
           # names. `gh pr diff` is refused past 20,000 diff lines, and inside
           # this pipeline that failure read as "no sensitive files". Here a
           # failed listing fails the step.
+          # Agents read guidance and config at any depth; GitHub reads `.github/`
+          # only at the repository root.
           changed_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate \
             --jq '.[] | .filename, (.previous_filename // empty)')"
-          changed_sensitive_files="$(printf '%s\n' "$changed_files" | grep -E '^(AGENTS\.md|CONTRIBUTING\.md|\.agents/skills/|\.github/PULL_REQUEST_TEMPLATE\.md$|\.github/workflows/|\.opencode/agent/|\.opencode/opencode\.json$)' || true)"
+          changed_sensitive_files="$(printf '%s\n' "$changed_files" | grep -E '^(.*/)?(AGENTS\.md|CONTRIBUTING\.md|\.opencode/opencode\.json)$|^(.*/)?(\.agents/skills/|\.opencode/agent/)|^\.github/(PULL_REQUEST_TEMPLATE\.md$|workflows/|scripts/|actions/)' || true)"
 
           if [ -n "$changed_sensitive_files" ]; then
             {
@@ -470,9 +470,8 @@ jobs:
           fi
           echo "Author role: $role"
           echo "role=$role" >> "$GITHUB_OUTPUT"
-          # The list the contribution gate reads (pr-checks.cjs), from the base
-          # branch: a review_comment run checks out the PR's merge ref, where a PR
-          # could add its own author. A failed read leaves the author untrusted.
+          # The trusted-contributor list, from the base branch: a review_comment
+          # run checks out the PR's merge ref, where a PR could add its own author. A failed read leaves the author untrusted.
           trusted="no"
           if list="$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/trusted-contributors?ref=${PR_BASE_REF}" \
               -H 'Accept: application/vnd.github.raw')" \

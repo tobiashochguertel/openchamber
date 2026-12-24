@@ -30,6 +30,9 @@ public class MainActivity extends BridgeActivity {
     private String currentShareContent;
     private String currentShareDelivery;
 
+    /** Null when the WebView has no web message listener; the page then offers no save. */
+    private PictureSaveChannel pictureSave;
+
     /**
      * Reading a share means file I/O and base64. One reader for the whole process keeps shares in
      * arrival order and stops a recreated activity from starting a second one; at most one more
@@ -65,15 +68,20 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FileSharePlugin.class);
         registerPlugin(ImagePastePlugin.class);
         registerPlugin(PushKeyPlugin.class);
+        registerPlugin(PushSettingsPlugin.class);
         registerPlugin(AccountKeyPlugin.class);
         registerPlugin(PushBannersPlugin.class);
         registerPlugin(ReadingAudioFocusPlugin.class);
+        registerPlugin(VoiceConversationPlugin.class);
+        registerPlugin(DictationHoldPlugin.class);
         registerPlugin(WindowLayoutPlugin.class);
         registerPlugin(RuntimeWebSocketPlugin.class);
         registerPlugin(WidgetBridgePlugin.class);
         registerPlugin(MobileDevTunnelPlugin.class);
         registerPlugin(SharedFilesPlugin.class);
         registerPlugin(ShortcutRequestsPlugin.class);
+        registerPlugin(CameraCapturesPlugin.class);
+        CameraCaptures.sweepOnce(CameraCaptureChromeClient.capturesDir(this));
         if (savedInstanceState != null) {
             SharedPayloadStore.restoreSettled(savedInstanceState.getStringArrayList(STATE_SETTLED_SHARES));
         }
@@ -200,7 +208,19 @@ public class MainActivity extends BridgeActivity {
         // content. Swap in ours before the bridge resolves the WebView by id.
         setContentView(R.layout.activity_main);
         super.load();
+        // Capacitor's camera chooser leaves its photo files behind; this client owns them.
+        getBridge().getWebView().setWebChromeClient(new CameraCaptureChromeClient(getBridge()));
+        // Before the first page commits, so the app's document gets window.ocPictureSave.
+        pictureSave = PictureSaveChannel.install(this, getBridge().getWebView(), getBridge().getLocalUrl());
         keepKeyboardFromPaddingTheWebView();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (pictureSave != null && pictureSave.onRequestPermissionsResult(requestCode, grantResults)) {
+            return;
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
     /**

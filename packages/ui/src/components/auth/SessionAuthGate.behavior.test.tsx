@@ -250,7 +250,7 @@ mock.module('@/components/icon/Icon', () => ({
   Icon: () => null,
 }));
 
-mock.module('@/components/desktop/DesktopHostSwitcher', () => ({
+mock.module('@/components/desktop/DesktopHostSwitcherInline', () => ({
   DesktopHostSwitcherInline: () => 'host-switcher',
 }));
 
@@ -304,6 +304,8 @@ mock.module('@/stores/useDirectoryStore', () => ({
 mock.module('@/lib/runtime-auth', () => ({
   getRuntimeBearerTokenSync: () => runtimeBearerToken,
   getRuntimeExtraHeadersSync: mock(() => ({})),
+  isRuntimeRelayPending: () => false,
+  readInjectedRuntimeApiBaseUrl: () => '',
 }));
 
 mock.module('@/lib/runtime-switch', () => ({

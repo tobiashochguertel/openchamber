@@ -1,6 +1,6 @@
 
-import { RangeSetBuilder, StateEffect, StateField, type Transaction } from '@codemirror/state';
-import { Decoration, Direction, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
+import { Prec, RangeSetBuilder, StateEffect, StateField, type StateCommand, type Transaction } from '@codemirror/state';
+import { Decoration, Direction, EditorView, keymap, WidgetType, type DecorationSet } from '@codemirror/view';
 
 import { CHIP_TRAILING_PUNCTUATION, INLINE_REFERENCE_CHIP_CLASS, REFERENCE_CHIP_LABEL_CLASS, SKILL_CHIP_ICON_HREF } from '@/lib/messages/inlineMessageLinks';
 import { getFileTypeIconHref } from '@/lib/fileTypeIcons';
@@ -8,8 +8,7 @@ import { findAttachmentCitationRanges, findLocalFileLinks } from '../../attachme
 import { resolveHighlightSegments, DEFAULT_HIGHLIGHT_CLASS, type HighlightRange } from '../../composerHighlight';
 import { findSessionLinks, sessionLinkKey } from '@/lib/sessionLinks';
 import { findWebLinks } from '../referenceLinks';
-import { filterKnownTokens, scanPrefixTokens } from '../language/prefixTokens';
-import { tokenizeComposer, tokenizeMentions, type ComposerLanguageContext } from '../language/tokenize';
+import { tokenizeComposer, type ComposerLanguageContext } from '../language/tokenize';
 
 export const setLanguageContext = StateEffect.define<ComposerLanguageContext>();
 
@@ -74,6 +73,7 @@ class ReferenceChipWidget extends WidgetType {
             dismissName?: string;
             unavailable?: boolean;
             openTarget?: string;
+            unlinkText?: string;
         } = {},
     ) {
         super();
@@ -82,11 +82,12 @@ class ReferenceChipWidget extends WidgetType {
     get dismissName() { return this.options.dismissName; }
     get unavailable() { return this.options.unavailable === true; }
     get openTarget() { return this.options.openTarget; }
+    get unlinkText() { return this.options.unlinkText; }
 
     eq(other: ReferenceChipWidget): boolean {
         return other.label === this.label && other.title === this.title && other.iconHref === this.iconHref
             && other.dismissName === this.dismissName && other.unavailable === this.unavailable
-            && other.openTarget === this.openTarget;
+            && other.openTarget === this.openTarget && other.unlinkText === this.unlinkText;
     }
 
     toDOM(view: EditorView): HTMLElement {
@@ -134,7 +135,12 @@ const basename = (path: string): string => {
 
 type ReferenceChipDecorations = { chips: DecorationSet; glue: DecorationSet };
 
-function referenceChips(text: string, context: ComposerLanguageContext, typingEnd: number | null): ReferenceChipDecorations {
+function referenceChips(
+    text: string,
+    context: ComposerLanguageContext,
+    typingEnd: number | null,
+    { mentions, skills, snippets }: ReturnType<typeof tokenizeComposer>,
+): ReferenceChipDecorations {
     if (context.inputMode === 'shell' || !text) return { chips: Decoration.none, glue: Decoration.none };
     const themeVariant = context.fileIconVariant ?? 'dark';
     const chips: ChipRange[] = [];
@@ -172,11 +178,11 @@ function referenceChips(text: string, context: ComposerLanguageContext, typingEn
         }
     }
 
-    if (text.includes('@')) {
+    if (mentions.length) {
         const hint = context.mentionDismissal?.hint;
         const titleOf = (name: string) => (hint ? `@${name}\n${hint}` : `@${name}`);
         const dismissable = (name: string) => (context.mentionDismissal ? name : undefined);
-        for (const mention of tokenizeMentions(text, context)) {
+        for (const mention of mentions) {
             const name = text.slice(mention.start + 1, mention.end);
             if (mention.kind === 'agent') {
                 addToken(mention.start, mention.end, new ReferenceChipWidget(name, titleOf(name), AGENT_CHIP_ICON_HREF, { dismissName: dismissable(name.toLowerCase()) }));
@@ -187,25 +193,25 @@ function referenceChips(text: string, context: ComposerLanguageContext, typingEn
         }
     }
 
-    if (context.knownSkillNames) {
-        for (const token of filterKnownTokens(scanPrefixTokens(text, '$'), context.knownSkillNames)) {
-            addToken(token.start, token.end, new ReferenceChipWidget(token.name, `$${token.name}`, SKILL_CHIP_ICON_HREF));
-        }
+    for (const token of skills) {
+        addToken(token.start, token.end, new ReferenceChipWidget(token.name, `$${token.name}`, SKILL_CHIP_ICON_HREF));
     }
 
-    for (const token of filterKnownTokens(scanPrefixTokens(text, '#'), context.knownSnippetTriggers)) {
+    for (const token of snippets) {
         addToken(token.start, token.end, new ReferenceChipWidget(token.name, `#${token.name}`, SNIPPET_CHIP_ICON_HREF));
     }
 
     if (context.sessionLinkChips?.size) {
         for (const range of findSessionLinks(text, context.sessionLinkOrigins ?? [])) {
             const chip = context.sessionLinkChips.get(sessionLinkKey(range.target));
-            if (chip) chips.push({ start: range.start, end: range.end, widget: new ReferenceChipWidget(chip.label, chip.title, chip.iconHref) });
+            if (!chip) continue;
+            const unlinkText = range.target.messageId === null ? range.target.sessionId : undefined;
+            chips.push({ start: range.start, end: range.end, widget: new ReferenceChipWidget(chip.label, chip.title, chip.iconHref, { unlinkText }) });
         }
     }
 
     if (context.referenceLinkChips?.size) {
-        for (const range of findWebLinks(text)) {
+        for (const range of findWebLinks(text, context.sharedPageLinks)) {
             const chip = context.referenceLinkChips.get(range.link);
             if (chip) chips.push({ start: range.start, end: range.end, widget: new ReferenceChipWidget(chip.label, chip.title, chip.iconHref, { openTarget: `link:${chip.openUrl ?? range.link}` }) });
         }
@@ -228,7 +234,8 @@ function referenceChips(text: string, context: ComposerLanguageContext, typingEn
 const chipGlue = Decoration.mark({ attributes: { style: 'white-space: nowrap' } });
 
 function buildDecorations(text: string, context: ComposerLanguageContext, typingEnd: number | null = null) {
-    const ranges = tokenizeComposer(text, context);
+    const tokens = tokenizeComposer(text, context);
+    const { ranges } = tokens;
     const builder = new RangeSetBuilder<Decoration>();
     for (const segment of resolveHighlightSegments(text, ranges)) {
         if (segment.className === DEFAULT_HIGHLIGHT_CLASS) continue;
@@ -236,7 +243,7 @@ function buildDecorations(text: string, context: ComposerLanguageContext, typing
     }
     return {
         highlights: builder.finish(),
-        ...referenceChips(text, context, typingEnd),
+        ...referenceChips(text, context, typingEnd, tokens),
         isolates: context.inputMode === 'shell' && text.length > 0
             ? Decoration.set([ltrIsolate.range(0, text.length)])
             : technicalIsolates(ranges),
@@ -322,11 +329,32 @@ const chipOpening = EditorView.domEventHandlers({
     },
 });
 
+export const unlinkSessionChipBeforeCaret: StateCommand = ({ state, dispatch }) => {
+    const { main } = state.selection;
+    if (state.selection.ranges.length > 1 || !main.empty) return false;
+    const found: Array<{ from: number; to: number; text: string }> = [];
+    state.field(decorationField).chips.between(main.head, main.head, (from, to, value) => {
+        const widget: unknown = value.spec.widget;
+        if (to === main.head && widget instanceof ReferenceChipWidget && widget.unlinkText) found.push({ from, to, text: widget.unlinkText });
+    });
+    const [unlink] = found;
+    if (!unlink) return false;
+    const { from, to, text } = unlink;
+    dispatch(state.update({
+        changes: { from, to, insert: text },
+        selection: { anchor: from + text.length },
+        userEvent: 'delete.backward',
+        scrollIntoView: true,
+    }));
+    return true;
+};
+
 export function composerLanguage(initial: ComposerLanguageContext = EMPTY_CONTEXT) {
     return [
         languageContextField.init(() => initial),
         decorationField,
         mentionChipDismissal,
         chipOpening,
+        Prec.high(keymap.of([{ key: 'Backspace', run: unlinkSessionChipBeforeCaret }])),
     ];
 }

@@ -43,7 +43,7 @@ afterEach(async () => {
 });
 
 const context: SourceControlReadContext = {
-  provider: 'github', instance: 'github.com', directory: '/work/app', repositoryId: 'repo-1',
+  provider: 'github', instance: 'github.com', directory: '/nodes/0123456789ab/work/app', repositoryId: 'repo-1',
   accountId: 'github.com#7', bindingRevision: 1, primaryRemote: 'origin',
 };
 const pull = (draft: boolean): RepositoryChangeRequestReference => ({
@@ -78,12 +78,16 @@ const setUp = async (overrides: Partial<SourceControlCapabilities> = {}, descrip
   useSourceControlProviderRegistry.setState({ ordered, byId: new Map(ordered.map((entry) => [entry.id, entry])), status: 'ready', holdsList: true });
   const sent: Array<{ kind: 'ready' | 'draft'; input: ReadyChangeRequestInput | DraftChangeRequestInput }> = [];
   const states: SetIssueStateInput[] = [];
+  const capabilityRequests: Array<{ directory: string | undefined; noDeviceGrant?: boolean }> = [];
   const base = createWebAPIs();
   const apis = (): RuntimeAPIs => ({
     ...base,
     sourceControl: {
       ...base.sourceControl,
-      capabilities: async () => capabilities(overrides),
+      capabilities: async (_identity, directory, options) => {
+        capabilityRequests.push({ directory, ...options });
+        return capabilities(overrides);
+      },
       changeRequestReady: async (input) => {
         sent.push({ kind: 'ready', input });
         return { status: 'succeeded', replayed: false, result: { ready: true }, actor: { provider: input.provider, instance: input.instance, providerAccountId: 'github.com#7' }, target: { repositoryId: input.repositoryId, bindingRevision: input.bindingRevision, primaryRemote: input.primaryRemote, project: { id: '1', owner: 'acme', name: 'app' } } };
@@ -98,7 +102,7 @@ const setUp = async (overrides: Partial<SourceControlCapabilities> = {}, descrip
       },
     },
   });
-  return { apis, sent, states };
+  return { apis, sent, states, capabilityRequests };
 };
 
 const render = async (apis: RuntimeAPIs, node: React.ReactNode) => {
@@ -134,7 +138,11 @@ const clickItem = async (label: string) => {
 
 describe('the state menu of a change request', () => {
   test('offers ready for review on a draft, and sends it', async () => {
-    const { sent } = await openMenu(pull(true));
+    const { sent, capabilityRequests } = await openMenu(pull(true));
+    expect(capabilityRequests.length).not.toBe(0);
+    for (const request of capabilityRequests) {
+      expect(request).toMatchObject({ directory: context.directory, noDeviceGrant: true });
+    }
     expect(menuItems()).toContain('Ready for review');
     expect(menuItems()).not.toContain('Convert to draft');
     await clickItem('Ready for review');
@@ -188,14 +196,15 @@ describe('who gets a state menu', () => {
 });
 
 describe('the state menu of an issue', () => {
-  test('offers both close reasons on a host that keeps one, and sends the chosen one', async () => {
+  test('offers all three close reasons on a host that keeps one, and sends the chosen one', async () => {
     const { states } = await openMenu(issue());
     const items = menuItems();
     expect(items).toContain('Close as completed');
     expect(items).toContain('Close as not planned');
+    expect(items).toContain('Close as duplicate');
     expect(menuItems()).not.toContain('Close issue');
-    await clickItem('Close as not planned');
-    expect(states.map((input) => [input.state, input.reason])).toEqual([['closed', 'not_planned']]);
+    await clickItem('Close as duplicate');
+    expect(states.map((input) => [input.state, input.reason])).toEqual([['closed', 'duplicate']]);
     expect(states[0]?.target).toMatchObject({ number: 5 });
   });
 
@@ -230,9 +239,10 @@ describe('the state menu of an issue', () => {
     expect(menuItems()).toEqual(['Ready for review', 'Close pull request']);
   });
 
-  test('offers both close reasons to a viewer the host says can write', async () => {
+  test('offers all three close reasons to a viewer the host says can write', async () => {
     await openMenu(issue(), {}, undefined, true);
     expect(menuItems()).toContain('Close as completed');
     expect(menuItems()).toContain('Close as not planned');
+    expect(menuItems()).toContain('Close as duplicate');
   });
 });

@@ -128,6 +128,32 @@ const nativePaste = (target: GhosttyTerminalSurface, text: string, timeStamp?: n
   return paste;
 };
 
+test('a wheel event sends repeated mouse reports in order within the WebSocket frame limit', async () => {
+  const { surface: terminal, mouseData } = await createSurface();
+  terminal.write('\x1b[?1000h\x1b[?1006h');
+  const wheel = (deltaY: number) => {
+    const event = new MouseEvent('wheel', { clientX: 8, clientY: 8, altKey: true });
+    terminal.canvas.dispatchEvent(Object.assign(event, { deltaY, deltaMode: 1 }));
+  };
+  wheel(-1);
+  wheel(1);
+  const [up, down] = mouseData;
+  expect(up.startsWith('\x1b[<72;')).toBe(true);
+  expect(down.startsWith('\x1b[<73;')).toBe(true);
+  mouseData.length = 0;
+  wheel(3);
+  wheel(-4);
+  expect(mouseData).toEqual([down.repeat(3), up.repeat(4)]);
+
+  mouseData.length = 0;
+  wheel(12_000);
+  expect(mouseData.join('')).toBe(down.repeat(12_000));
+  for (const d of mouseData) {
+    const frame = JSON.stringify({ t: 'write', v: 3, s: crypto.randomUUID(), d });
+    expect(1 + new TextEncoder().encode(frame).length).toBeLessThanOrEqual(64 * 1024);
+  }
+});
+
 describe('Linux selection clipboard wiring', () => {
   test('middle-click motion preserves the selection and PRIMARY while still suppressing release paste', async () => {
     const { surface: terminal, pastes, mouseData, primaryWrites } = await createSurface();
@@ -292,6 +318,34 @@ describe('Linux selection clipboard wiring', () => {
     }));
 
     expect(mouseData).toEqual(['browser paste']);
+  });
+
+  test('a middle mousedown on Linux keeps the browser from moving focus off the terminal', async () => {
+    const cases: Array<{ platform: string; modifiers: { ctrlKey?: boolean; metaKey?: boolean }; prevented: boolean }> = [
+      { platform: 'Linux x86_64', modifiers: {}, prevented: true },
+      { platform: 'Linux x86_64', modifiers: { ctrlKey: true }, prevented: true },
+      { platform: 'Linux x86_64', modifiers: { metaKey: true }, prevented: true },
+      { platform: 'Win32', modifiers: {}, prevented: false },
+      { platform: 'MacIntel', modifiers: {}, prevented: false },
+    ];
+    for (const { platform, modifiers, prevented } of cases) {
+      const { surface: terminal } = await createSurface({ middleClickPaste: false, platform });
+      const press = new MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, button: 1, clientX: 8, clientY: 8, ...modifiers,
+      });
+      terminal.canvas.dispatchEvent(press);
+      expect(press.defaultPrevented).toBe(prevented);
+      const leftPress = new MouseEvent('mousedown', {
+        bubbles: true, cancelable: true, button: 0, clientX: 8, clientY: 8,
+      });
+      terminal.canvas.dispatchEvent(leftPress);
+      expect(leftPress.defaultPrevented).toBe(true);
+      terminal.dispose();
+      surface = null;
+      await dom?.happyDOM.close();
+      dom = null;
+      restoreGlobals();
+    }
   });
 
   test('a browser TUI leaves a native middle-click paste alone', async () => {

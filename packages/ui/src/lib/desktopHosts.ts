@@ -3,7 +3,7 @@ import type { ConnectProof } from '@openchamber/account-core';
 import { machineRefusalOf, type AccountMachine, type MachineGrant, type MachineRefusal } from '@/lib/account/machines';
 import { hasDesktopInvoke, invokeDesktop } from '@/lib/desktop';
 import { createRelayTunnelClient, isRelayLimitReached } from '@/lib/relay/tunnel-client';
-import { parsePairingConnectionPayload, type PairingEndpointCandidate } from '@/lib/connectionPayload';
+import { parsePairingConnectionPayload, type PairingConnectionPayload, type PairingEndpointCandidate } from '@/lib/connectionPayload';
 import { fetchBypassingRuntimeBridge } from '@/lib/runtime-fetch';
 
 type DesktopInvoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -58,11 +58,18 @@ const parseHostRelay = (value: unknown): DesktopHostRelay | null => {
   return { relayUrl, serverId, hostEncPubJwk: jwk as JsonWebKey };
 };
 
+const windowChoice = z.object({
+  id: z.string().min(1), name: z.string(), serverId: z.string().min(1), addresses: z.array(z.string()),
+});
+export type WindowChoice = z.infer<typeof windowChoice>;
+
 type DesktopHostsConfig = {
+  unpairedWindows?: WindowChoice[];
   hosts: DesktopHost[];
   defaultHostId: string | null;
   initialHostChoiceCompleted: boolean;
   localOrigin?: string | null;
+  remoteMachinesBlocked?: boolean;
 };
 
 type DesktopHostsConfigInput = {
@@ -87,7 +94,7 @@ const PAIRING_REDEEM_TIMEOUT_MS = 15_000;
 export type DesktopHostImport = { hosts: DesktopHost[]; hostId: string };
 
 type DesktopRedeemCandidate =
-  | { kind: 'direct'; url: string }
+  | { kind: 'direct'; url: string; requestHeaders?: Record<string, string> }
   | { kind: 'relay'; relay: DesktopHostRelay; grant?: string };
 
 type DesktopRedeemBody = {
@@ -128,24 +135,30 @@ const answersAs = async (directUrl: string, serverId: string): Promise<boolean> 
   }
 };
 
+const redeemRequest = (body: DesktopRedeemBody, requestHeaders: Record<string, string> | undefined): RequestInit => {
+  const headers = new Headers(requestHeaders);
+  headers.set('Content-Type', 'application/json');
+  headers.set('Accept', 'application/json');
+  const init: RequestInit = { method: 'POST', headers, body: JSON.stringify(body) };
+  if (requestHeaders) init.redirect = 'error';
+  return init;
+};
+
 const redeemDesktopHostToken = async (
   candidates: DesktopRedeemCandidate[],
   path: string,
   body: DesktopRedeemBody,
   expectedServerId: string | null = null,
+  current: () => boolean = () => true,
 ): Promise<DesktopRedeemResult> => {
-  const redeemInit: RequestInit = {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(body),
-  };
   const answeredStatuses: number[] = [];
   let refusal: MachineRefusal | null = null;
   for (const candidate of candidates) {
+    if (!current()) break;
     if (candidate.kind === 'relay') {
       const tunnel = createRelayTunnelClient({ ...candidate.relay, grant: candidate.grant });
       try {
-        const response = await tunnel.fetch(path, { ...redeemInit, signal: AbortSignal.timeout(PAIRING_REDEEM_TIMEOUT_MS) });
+        const response = await tunnel.fetch(path, { ...redeemRequest(body, undefined), signal: AbortSignal.timeout(PAIRING_REDEEM_TIMEOUT_MS) });
         const token = await readRedeemedToken(response);
         if (token) return { status: 'ok', relay: candidate.relay, token };
         answeredStatuses.push(response.status);
@@ -160,8 +173,11 @@ const redeemDesktopHostToken = async (
     const directUrl = normalizeHostUrl(candidate.url);
     if (!directUrl) continue;
     if (expectedServerId && !await answersAs(directUrl, expectedServerId)) continue;
+    if (!current()) break;
     try {
-      const response = await fetchBypassingRuntimeBridge(`${directUrl}${path}`, { ...redeemInit, redirect: expectedServerId ? 'error' : redeemInit.redirect, signal: AbortSignal.timeout(PAIRING_REDEEM_TIMEOUT_MS) });
+      const init = redeemRequest(body, candidate.requestHeaders);
+      if (expectedServerId) init.redirect = 'error';
+      const response = await fetchBypassingRuntimeBridge(`${directUrl}${path}`, { ...init, signal: AbortSignal.timeout(PAIRING_REDEEM_TIMEOUT_MS) });
       const token = await readRedeemedToken(response);
       if (token) return { status: 'ok', directUrl, token };
       answeredStatuses.push(response.status);
@@ -184,13 +200,18 @@ const desktopRedeemDevice = async (clientLabel: string): Promise<DesktopRedeemBo
   };
 };
 
+export const desktopPairingRedeemRequest = async (payload: PairingConnectionPayload): Promise<RequestInit> => redeemRequest(
+  { ...await desktopRedeemDevice(payload.label || 'OpenChamber Desktop'), pairingId: payload.pairingId, secret: payload.secret },
+  payload.headers,
+);
+
 const newHostId = (): string => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
   ? crypto.randomUUID()
   : `host-${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
 const upsertRedeemedHost = (
   hosts: DesktopHost[],
-  redeemed: { label?: string; directUrl?: string; relay?: DesktopHostRelay; token: string; instanceId?: string },
+  redeemed: { label?: string; directUrl?: string; relay?: DesktopHostRelay; token: string; instanceId?: string; requestHeaders?: Record<string, string> },
 ): DesktopHostImport => {
   const { relay, directUrl } = redeemed;
   const url = directUrl || (relay ? relayHostDisplayUrl(relay.serverId) : null);
@@ -209,6 +230,7 @@ const upsertRedeemedHost = (
     clientToken: redeemed.token,
     relay: relay ?? existing?.relay,
     instanceId: redeemed.instanceId ?? existing?.instanceId,
+    requestHeaders: redeemed.requestHeaders ?? existing?.requestHeaders,
   };
   return {
     hostId,
@@ -221,18 +243,28 @@ const upsertRedeemedHost = (
 export const importDesktopHostPairing = async (
   link: string,
   hosts: DesktopHost[],
+  expectedServerId?: string,
+  current?: () => boolean,
 ): Promise<DesktopHostImport> => {
   const payload = parsePairingConnectionPayload(link);
   if (!payload) throw new Error('invalid-connect-link');
+  if (expectedServerId && payload.headers) throw new Error('unsupported-headers');
+  if (expectedServerId && ((payload.serverId && payload.serverId !== expectedServerId)
+    || payload.candidates.some((candidate) => candidate.type === 'relay' && candidate.serverId !== expectedServerId))) {
+    throw new Error('server-mismatch');
+  }
 
   const candidates = [...payload.candidates]
     .sort((a, b) => (a.type === 'relay' ? 1 : 0) - (b.type === 'relay' ? 1 : 0))
     .map((candidate): DesktopRedeemCandidate => (candidate.type === 'relay'
       ? { kind: 'relay', relay: { relayUrl: candidate.relayUrl, serverId: candidate.serverId, hostEncPubJwk: candidate.hostEncPubJwk }, grant: candidate.grant }
-      : { kind: 'direct', url: candidate.url }));
+      : { kind: 'direct', url: candidate.url, requestHeaders: payload.headers }));
   const body = { ...await desktopRedeemDevice(payload.label || 'OpenChamber Desktop'), pairingId: payload.pairingId, secret: payload.secret };
-  const redeemed = await redeemDesktopHostToken(candidates, '/api/client-auth/pairing/redeem', body);
-  if (redeemed.status !== 'ok') throw new Error('pairing-redeem-failed');
+  const redeemed = await redeemDesktopHostToken(candidates, '/api/client-auth/pairing/redeem', body, expectedServerId, current);
+  if (redeemed.status !== 'ok') {
+    if (expectedServerId && !redeemed.answeredStatuses.length) throw new Error('connection-failed');
+    throw new Error('pairing-redeem-failed');
+  }
 
   const relayCandidate = payload.candidates.find(
     (candidate): candidate is Extract<PairingEndpointCandidate, { type: 'relay' }> => candidate.type === 'relay',
@@ -244,7 +276,29 @@ export const importDesktopHostPairing = async (
     .filter((candidate): candidate is Extract<PairingEndpointCandidate, { type: 'lan' | 'tunnel' }> => candidate.type !== 'relay')
     .map((candidate) => normalizeHostUrl(candidate.url))
     .find((value): value is string => Boolean(value));
-  return upsertRedeemedHost(hosts, { label: payload.label, directUrl: redeemed.directUrl || firstDirectUrl, relay, token: redeemed.token });
+  return upsertRedeemedHost(hosts, { label: payload.label, directUrl: redeemed.directUrl || (expectedServerId ? undefined : firstDirectUrl), relay, token: redeemed.token, requestHeaders: payload.headers });
+};
+
+const openClient = z.object({ token: z.string().trim().min(1) });
+
+export const tryOpenDesktopHost = async (choice: WindowChoice, current: () => boolean): Promise<DesktopHost | undefined> => {
+  for (const address of choice.addresses) {
+    const url = normalizeHostUrl(address);
+    if (!url || !current() || !await answersAs(url, choice.serverId)) continue;
+    const identity = await desktopRedeemDevice(choice.name);
+    if (!current()) return;
+    try {
+      const response = await fetchBypassingRuntimeBridge(`${url}/api/client-auth/clients`, {
+        method: 'POST', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(PAIRING_REDEEM_TIMEOUT_MS),
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...identity, label: identity.deviceName }),
+      });
+      if (!response.ok) continue;
+      const client = openClient.safeParse(await response.json());
+      if (client.success) return { id: newHostId(), label: choice.name, url, apiUrl: url, clientToken: client.data.token };
+    } catch {
+      continue;
+    }
+  }
 };
 
 const accountRouteRank = (candidate: DesktopRedeemCandidate): number => {
@@ -263,11 +317,12 @@ export const importDesktopHostFromAccount = async (
   machine: AccountMachine,
   { grant, proof }: MachineGrant,
   hosts: DesktopHost[],
+  current?: () => boolean,
 ): Promise<DesktopHostImport> => {
   const candidates = accountMachineRedeemCandidates(machine);
   const usesRelay = candidates.some((candidate) => candidate.kind === 'relay');
   const body = { ...await desktopRedeemDevice('OpenChamber Desktop'), grant, proof, usesRelay };
-  const redeemed = await redeemDesktopHostToken(candidates.filter((candidate) => candidate.kind === 'relay'), '/api/client-auth/account-grant/redeem', body, machine.serverId);
+  const redeemed = await redeemDesktopHostToken(candidates.filter((candidate) => candidate.kind === 'relay'), '/api/client-auth/account-grant/redeem', body, machine.serverId, current);
   if (redeemed.status !== 'ok') {
     if (redeemed.refusal) throw new Error(redeemed.refusal);
     const rejected = redeemed.answeredStatuses.some((status) => status < 500);
@@ -465,7 +520,16 @@ export const desktopHostsGet = async (): Promise<DesktopHostsConfig> => {
     raw.initialHostChoiceCompleted === true || raw.initial_host_choice_completed === true;
   const localOrigin = readString(raw, 'localOrigin') || readString(raw, 'local_origin');
 
-  return { hosts, defaultHostId, initialHostChoiceCompleted, localOrigin };
+  const choices = z.array(windowChoice).safeParse(raw.unpairedWindows);
+  const config: DesktopHostsConfig = { hosts, defaultHostId, initialHostChoiceCompleted, localOrigin, remoteMachinesBlocked: raw.remoteMachinesBlocked === true };
+  if (choices.success && !config.remoteMachinesBlocked) config.unpairedWindows = choices.data;
+  return config;
+};
+
+export const attachDesktopWindow = async (choice: WindowChoice, host: DesktopHost): Promise<DesktopHost> => {
+  const entry = { ...host, nodeId: choice.id, serverId: choice.serverId, label: choice.name };
+  await invokeDesktop('desktop_attach_machine_window', { host: entry });
+  return entry;
 };
 
 export const desktopHostsSet = async (config: DesktopHostsConfigInput): Promise<void> => {
@@ -492,9 +556,10 @@ export const desktopHostsPatch = async ({ upsert = [], remove = [], defaultHostI
   const changed = new Map(upsert.map((host) => [host.id, host]));
   const added = upsert.filter((host) => !current.hosts.some((entry) => entry.id === host.id));
   const hosts = [...added, ...current.hosts.filter((host) => !remove.includes(host.id)).map((host) => changed.get(host.id) ?? host)];
-  const next = { ...current, hosts, defaultHostId: defaultHostId === undefined ? current.defaultHostId : defaultHostId, initialHostChoiceCompleted: true };
+  const keptDefault = current.defaultHostId && remove.includes(current.defaultHostId) ? 'local' : current.defaultHostId;
+  const next = { ...current, hosts, defaultHostId: defaultHostId === undefined ? keptDefault : defaultHostId, initialHostChoiceCompleted: true };
   await desktopHostsSet(next);
-  return next;
+  return desktopHostsGet();
 };
 
 export const desktopLocalClientTokenGet = async (): Promise<string> => {
@@ -510,7 +575,7 @@ export const desktopSwitchToLocal = async (): Promise<boolean> => {
   return (await invoke('desktop_switch_to_local').catch(() => false)) === true;
 };
 
-export const desktopInstallIdGet = async (): Promise<string> => {
+const desktopInstallIdGet = async (): Promise<string> => {
   const invoke = getInvoke();
   if (!invoke) return '';
   const raw = await invoke('desktop_install_id_get').catch(() => null);

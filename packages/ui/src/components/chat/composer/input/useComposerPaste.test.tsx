@@ -51,6 +51,8 @@ describe('useComposerPaste large-text choice', () => {
             blur() { focused = false; },
             isFocused: () => focused,
             getValue: () => value,
+            getSettledValue: () => value,
+            waitForPendingInput: async () => 'none',
             getSelection: () => selection,
             setSelection(start, end = start) { selection = { start, end }; },
             selectAll() { selection = { start: 0, end: value.length }; },
@@ -64,6 +66,8 @@ describe('useComposerPaste large-text choice', () => {
             },
             caretCoords: () => null,
             getScrollDOM: () => null,
+            setHeightBound() {},
+            revealCaret() {},
         };
         editorRef.current = editor;
     });
@@ -103,6 +107,7 @@ describe('useComposerPaste large-text choice', () => {
             i18n: { t: (key: string) => key },
             referenceDrafts: { receivedPageBases: [] },
             editorActions: {
+                attachShareLink() {},
                 updateAutocompleteState() {}, markFileMentionPasteSuppression() {},
                 insertTextAtSelection(inserted: string) { editorRef.current?.insertText(inserted); },
             },
@@ -111,7 +116,7 @@ describe('useComposerPaste large-text choice', () => {
             fileIntake: { attachFilesWithCitation: async () => {} },
             mobileShell: { mobileShell: {
                 expanded: false, focused: false, overlayHostBusy: false, dictationActive: false,
-                expand() {}, onDictationActiveChange() {}, holdDictationSend() {}, onEditorFocus() {}, onEditorBlur() {},
+                expand() {}, onDictationActiveChange() {}, holdSend() {}, holdDictationSend() {}, onEditorFocus() {}, onEditorBlur() {},
                 skipNextOverlayCloseRestore() {}, cancelOverlayCloseRestore() {},
             } },
         });

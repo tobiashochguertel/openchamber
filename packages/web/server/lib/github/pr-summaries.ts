@@ -211,6 +211,14 @@ function splitCheckContexts(contexts: CheckContext[]) {
 
 const PASSING_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
 
+export function unpassedCheckNames(contexts: CheckContext[]) {
+  const { checkRuns, statuses } = splitCheckContexts(contexts);
+  return [...new Set([
+    ...dedupeCheckRuns(checkRuns).filter((run) => !run.conclusion || !PASSING_CONCLUSIONS.has(run.conclusion)).map((run) => run.name),
+    ...statuses.filter((status) => status.state !== 'success').map((status) => status.name),
+  ])];
+}
+
 function failedCheckNames(contexts: CheckContext[]) {
   const { checkRuns, statuses } = splitCheckContexts(contexts);
   return [...new Set([
@@ -246,7 +254,7 @@ const issueNodeSchema = z.object({
 
 const toIssueState = (node: z.infer<typeof issueNodeSchema>) => {
   if (node.state === 'OPEN') return 'open';
-  return node.stateReason === 'NOT_PLANNED' || node.stateReason === 'DUPLICATE' ? 'not_planned' : 'completed';
+  return node.stateReason === 'DUPLICATE' ? 'duplicate' : node.stateReason === 'NOT_PLANNED' ? 'not_planned' : 'completed';
 };
 
 function toIssueSummary(ref: SummaryRef, value: GitHubEnvelope['issue']) {

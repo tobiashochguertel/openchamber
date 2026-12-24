@@ -30,7 +30,20 @@ const jevSourceSchema = z.enum(['typesafe', 'zen-free']);
 
 const classifierSourceSchema = z.enum(['off', 'zen-promo', 'zen-key', 'openrouter', 'vercel', 'gemini', 'typesafe', 'custom']);
 
-const customEndpointSchema = z.object({ url: z.string().min(1), urlRedacted: z.boolean().optional(), model: z.string().min(1), keyPresent: z.boolean(), pinned: z.boolean().default(false) });
+const geminiModelSchema = z.enum(['gemini-decision-1', 'gemini-decision-2']);
+export type GeminiDecisionModel = z.infer<typeof geminiModelSchema>;
+
+const customEndpointFormatSchema = z.enum(['systemone', 'decisions']);
+export type CustomEndpointFormat = z.infer<typeof customEndpointFormatSchema>;
+
+const customEndpointSchema = z.object({
+  url: z.string().min(1),
+  urlRedacted: z.boolean().optional(),
+  model: z.string().min(1),
+  keyPresent: z.boolean(),
+  pinned: z.boolean().default(false),
+  format: customEndpointFormatSchema.catch('systemone'),
+});
 
 const knownSourceOrNullSchema = classifierSourceSchema.nullable().catch(null);
 
@@ -49,6 +62,7 @@ export const routingStateSchema = z.object({
   jevAvailable: z.boolean().default(true),
   tokenPresent: z.boolean(),
   geminiKeyPresent: z.boolean().default(false),
+  geminiModel: geminiModelSchema.nullable().default(null).catch(null),
   customEndpoint: customEndpointSchema.nullable().default(null),
   enterpriseMode: z.boolean().default(false),
   jevSource: jevSourceSchema,
@@ -68,6 +82,7 @@ export interface CustomEndpointInput {
   url: string;
   model: string;
   key?: string | null;
+  format?: 'decisions';
 }
 
 export const ROUTING_UNAVAILABLE: RoutingState = {
@@ -76,6 +91,7 @@ export const ROUTING_UNAVAILABLE: RoutingState = {
   jevAvailable: false,
   tokenPresent: false,
   geminiKeyPresent: false,
+  geminiModel: null,
   customEndpoint: null,
   enterpriseMode: false,
   jevSource: 'zen-free',
@@ -124,6 +140,17 @@ export const saveGeminiKey = async (key: string, directory?: string): Promise<Ro
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ key }),
   }));
+
+export const saveGeminiModel = async (model: GeminiDecisionModel, directory?: string): Promise<RoutingState> => {
+  const response = await runtimeFetch(`${classifierPath(directory)}/classifier/gemini/model`, {
+    directory,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+  });
+  if (response.status === 404) throw new Error('Gemini model selection is unavailable on this server');
+  return readState(response);
+};
 
 export const clearGeminiKey = async (directory?: string): Promise<RoutingState> =>
   readState(await runtimeFetch(`${classifierPath(directory)}/classifier/gemini`, { directory, method: 'DELETE' }));

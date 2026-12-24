@@ -292,7 +292,7 @@ export const ProvidersPage: React.FC = () => {
 
   const { logoBusyId, applyLogoPlan } = useLocalProviderLogoPlan();
 
-  const handleSaveCustomProvider = async (plan: CustomProviderPersistPlan) => {
+  const handleSaveCustomProvider = async (plan: CustomProviderPersistPlan, onConfigWritten: () => void) => {
     const current = captureRuntimeInstance();
     setAuthBusyKey(`custom:${plan.providerID}`);
     setLastCustomPersistId(plan.providerID);
@@ -305,7 +305,7 @@ export const ProvidersPage: React.FC = () => {
           ? (editingCustomScope ?? resolveProviderConfigScope(providerSources[editingCustomProviderId]))
           : 'user',
       }, {
-        t, setCustomProviderIcon, applyLogoPlan,
+        t, setCustomProviderIcon, applyLogoPlan, onConfigWritten,
         onKeyFailure: () => setCustomAuthFailureHint(t('settings.providers.page.custom.authFailure.keyAfterConfig')),
         onSaved: (finishAttempt) => {
           toast.success(t('settings.providers.page.toast.customProviderSaved', { provider: plan.name }));
@@ -504,9 +504,8 @@ export const ProvidersPage: React.FC = () => {
     );
   }
 
-  if (!selectedProvider) {
-    return (
-      <ClassificationTarget.Provider value={classifierTarget}>
+  if (!selectedProvider) return (
+    <ClassificationTarget.Provider value={classifierTarget}>
       <ProviderGrid
         providers={providers}
         catalog={catalog}
@@ -518,11 +517,11 @@ export const ProvidersPage: React.FC = () => {
         onOpenClassification={() => setSelectedProvider(CLASSIFICATION_PAGE_ID)}
         disabledProviders={disabledProviders}
         toggleLockReason={toggleLockReason}
+        requestedProviderId={selectedProviderId}
         onEnableProvider={(providerId) => void handleProviderDisabled(providerId, false)}
       />
-      </ClassificationTarget.Provider>
-    );
-  }
+    </ClassificationTarget.Provider>
+  );
 
   const providerModels = Array.isArray(selectedProvider.models) ? selectedProvider.models : [];
   const canHideModels = visibility.ready && !settingsOnlyProviders.includes(selectedProvider);

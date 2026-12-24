@@ -1,11 +1,18 @@
 import type { createOpenCodeClient } from '../openchamber-sessions/opencode-client.js';
+import type { PermissionRule } from '../opencode/permission-rules.js';
 
 type InstructionEntries = ReturnType<typeof createOpenCodeClient>['experimental']['session']['instructions']['entry'];
+
+export interface KnowledgeNoteOrigin {
+  sessionId: string;
+  messageId?: string;
+}
 
 export interface KnowledgeNote {
   id: string;
   body: string;
   createdAt: number;
+  origin?: KnowledgeNoteOrigin;
 }
 
 export interface KnowledgePlan {
@@ -49,7 +56,6 @@ export interface Checkout {
 }
 
 export interface KnowledgeInput {
-  heavyRunHelper?: string | undefined;
   notes?: KnowledgeNote[] | undefined;
   plans?: KnowledgePlan[] | undefined;
   memory: MemoryIndex;
@@ -59,16 +65,25 @@ export interface KnowledgeInput {
   secrets?: boolean;
   workflows?: boolean;
   projectActions?: boolean;
+  machines?: boolean;
   checkout?: Checkout | null;
   responseStyleInstruction?: string | null | undefined;
   extensions?: string | undefined;
-  lead?: { brief: string | null | undefined } | null | undefined;
+  lead?: { brief: string | null | undefined; modelApproval?: boolean } | null | undefined;
 }
 
 export interface KnowledgeEntries {
   'openchamber.pinned'?: string;
   'openchamber.memory': string;
   'openchamber.guidance': string;
+  'openchamber.naming': string;
+  'openchamber.machines': string;
+  'openchamber.actions': string;
+  'openchamber.render': string;
+  'openchamber.secrets': string;
+  'openchamber.workflow': string;
+  'openchamber.cards': string;
+  'openchamber.memory-rules': string;
   'openchamber.checkout'?: string;
   'openchamber.response-style'?: string;
   'openchamber.extensions'?: string;
@@ -76,29 +91,25 @@ export interface KnowledgeEntries {
   'openchamber.lead-brief'?: string;
 }
 
+export interface KnowledgeSummaryNote {
+  id: string;
+  body: string;
+  origin?: KnowledgeNoteOrigin | null;
+}
+
 export interface KnowledgeSummary {
-  notes: Pick<KnowledgeNote, 'id' | 'body'>[];
+  notes: KnowledgeSummaryNote[];
   plans: Pick<KnowledgePlan, 'id' | 'title'>[];
+  unreadablePlans?: string[];
   memory: { global: number; project: number };
 }
 
-export interface GuidanceOptions {
-  heavyRunHelper?: string | undefined;
-  linking: boolean;
-  naming: boolean;
-  rendering: boolean;
-  secrets: boolean;
-  workflows: boolean;
-  projectActions: boolean;
-  lead?: boolean;
-}
-
 export interface SessionKnowledgeDependencies {
-  heavyRunHelper?: (directory: string) => string;
   projectContextRuntime: {
     readContext: (projectId: string) => Promise<{
       notes: KnowledgeNote[];
       plans: Pick<KnowledgePlan, 'id' | 'title'>[];
+      sharedPlansError?: string | undefined;
     }>;
     readPlan: (projectId: string, planId: string) => Promise<{ body: string } | null>;
   };
@@ -113,6 +124,7 @@ export interface SessionKnowledgeDependencies {
   resolveProjectId: (directory: string) => Promise<string | null>;
   isAgentMemoryEnabled?: () => Promise<boolean>;
   isToolHost?: (directory: string) => Promise<boolean | null>;
+  readAgentRules?: (sessionId: string, directory: string, nextAgent?: string) => Promise<PermissionRule[] | null>;
   isMemoryToolAvailable?: () => Promise<boolean>;
   isSessionLinkingAvailable?: (() => boolean | Promise<boolean>) | null;
   isWorkNamingAvailable?: (directory: string) => boolean | Promise<boolean>;
@@ -122,13 +134,16 @@ export interface SessionKnowledgeDependencies {
   isSecretRequestAvailable?: () => boolean | Promise<boolean>;
   isWorkflowAvailable?: () => boolean | Promise<boolean>;
   hasProjectActions?: (directory: string) => boolean | Promise<boolean>;
+  isMachineWorkAvailable?: () => boolean | Promise<boolean>;
   readExtensionInstructions?: (directory: string) => Promise<string | null>;
   readLeadBrief?: ((sessionId: string) => Promise<string | null>) | null;
+  isLeadModelApprovalEnabled?: () => Promise<boolean>;
   readSessionMetadata?: ((sessionId: string) => Promise<SessionMetadata | undefined>) | null;
   persistSessionMetadata?: ((sessionId: string, directory: string, patch: {
     openchamber: { project_context_pins: SessionPins };
   }) => Promise<SessionMetadata>) | null;
   instructionEntries?: {
+    list?: (sessionId: string, directory: string) => ReturnType<InstructionEntries['list']>;
     put: (sessionId: string, directory: string, key: string, text: string) => ReturnType<InstructionEntries['put']>;
     remove: (sessionId: string, directory: string, key: string) => ReturnType<InstructionEntries['remove']>;
   } | null;

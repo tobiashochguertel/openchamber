@@ -1,7 +1,11 @@
 import express from 'express';
 import request from 'supertest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createRoutingRuntime } from './runtime.js';
 import { registerRoutingPromptRewrite, registerRoutingRoutes } from './routes.js';
 
 /**
@@ -53,6 +57,61 @@ const createApp = ({ routeSend, autoSessions = new Set() } = {}) => {
   });
   return { app, runtime, forwarded };
 };
+
+describe('Gemini model settings', () => {
+  it('uses the saved model for the probe, preserves the key and provider, and can switch back', async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'routing-gemini-model-'));
+    const fetchImpl = vi.fn(async () => Response.json({
+      answers: { probe: { type: 'choice', choice: 'blue', confidence: 1 } },
+    }));
+    const mount = () => {
+      const app = express();
+      const runtime = createRoutingRuntime({
+        dataDir,
+        fetchImpl,
+        buildOpenCodeUrl: () => 'http://localhost:1/',
+        getOpenCodeAuthHeaders: () => ({}),
+        enterpriseMode: () => false,
+        readPinnedEndpoint: () => null,
+        readProviderKeys: () => ({ zenKey: null, openrouterKey: null, vercelKey: null, geminiKey: null }),
+      });
+      registerRoutingRoutes(app, runtime);
+      registerRoutingRoutes(app, runtime, true);
+      return request(app);
+    };
+    const local = '/api/routing';
+    const machine = '/api/config/machine-classification';
+    const setModel = '/classifier/gemini/model';
+    try {
+      const app = mount();
+      const unconfigured = await app.get(local).expect(200);
+      expect(unconfigured.body.geminiModel).toBe('gemini-decision-1');
+      const initial = await app.put(local + setModel).send({ model: 'gemini-decision-1' }).expect(200);
+      expect(initial.body.classification.selected).toBe(unconfigured.body.classification.selected);
+      const configured = await app.put(local + '/classifier/gemini').send({ key: 'mock-gemini-key' }).expect(200);
+      expect(configured.body.geminiModel).toBe('gemini-decision-1');
+      expect((await app.post(local + '/classifier/test').send({}).expect(200)).body.model).toBe('gemini-decision-1');
+      await app.put(machine + setModel).send({ model: 'gemini-decision-2' }).expect(200);
+      await app.put(local + setModel).send({ model: 'unknown-model' }).expect(400);
+
+      const restarted = mount();
+      const state = await restarted.get(local).expect(200);
+      expect(state.body).toMatchObject({ geminiModel: 'gemini-decision-2', geminiKeyPresent: true, classification: { selected: 'gemini' } });
+      expect(state.text).not.toContain('mock-gemini-key');
+      const tested = await restarted.post(local + '/classifier/test').send({}).expect(200);
+      expect(tested.body).toMatchObject({ ok: true, model: 'gemini-decision-2' });
+      const [url, options] = fetchImpl.mock.lastCall;
+      expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/decisions');
+      expect(options.headers['x-goog-api-key']).toBe('mock-gemini-key');
+      expect(JSON.parse(options.body).model).toBe('gemini-decision-2');
+
+      await restarted.put(local + setModel).send({ model: 'gemini-decision-1' }).expect(200);
+      expect((await restarted.post(local + '/classifier/test').send({}).expect(200)).body.model).toBe('gemini-decision-1');
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('routing send rewrite', () => {
   it('swallows the Auto sentinel on a model switch instead of forwarding it', async () => {
@@ -233,9 +292,9 @@ describe('routing routes', () => {
     await request(app).put('/api/routing/classifier').send({ source: [] }).expect(200);
     expect(runtime.setClassifierSource).toHaveBeenCalledWith([]);
     await request(app).put('/api/routing/classifier/custom').send({ url: 42, model: false }).expect(200);
-    expect(runtime.setCustomEndpoint).toHaveBeenCalledWith({ url: 42, model: false, key: undefined });
+    expect(runtime.setCustomEndpoint).toHaveBeenCalledWith({ url: 42, model: false, key: undefined, format: undefined });
     await request(app).post('/api/routing/classifier/test').send({ custom: 'invalid' }).expect(200);
-    expect(runtime.testClassifier).toHaveBeenCalledWith({ url: undefined, model: undefined, key: undefined }, false);
+    expect(runtime.testClassifier).toHaveBeenCalledWith({ url: undefined, model: undefined, key: undefined, format: undefined }, false);
     await request(app).post('/api/routing/classifier/test').send({ custom: null }).expect(200);
     expect(runtime.testClassifier).toHaveBeenLastCalledWith(undefined, false);
   });
@@ -252,8 +311,8 @@ describe('routing routes', () => {
     expect(runtime.clearToken).toHaveBeenCalled();
     await request(app).put('/api/routing/classifier').send({ source: 'zen-key' }).expect(200);
     expect(runtime.setClassifierSource).toHaveBeenCalledWith('zen-key');
-    await request(app).put('/api/routing/classifier/custom').send({ url: 'https://jev.example.com/v1', model: 'jev-latest', key: 'k', extra: true }).expect(200);
-    expect(runtime.setCustomEndpoint).toHaveBeenCalledWith({ url: 'https://jev.example.com/v1', model: 'jev-latest', key: 'k' });
+    await request(app).put('/api/routing/classifier/custom').send({ url: 'https://jev.example.com/v1', model: 'jev-latest', key: 'k', format: 'decisions', extra: true }).expect(200);
+    expect(runtime.setCustomEndpoint).toHaveBeenCalledWith({ url: 'https://jev.example.com/v1', model: 'jev-latest', key: 'k', format: 'decisions' });
     await request(app).delete('/api/routing/classifier/custom').expect(200);
     expect(runtime.clearCustomEndpoint).toHaveBeenCalled();
     await request(app).put('/api/routing/classifier/gemini').send({ key: 'g-key', extra: true }).expect(200);

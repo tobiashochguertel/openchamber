@@ -79,6 +79,97 @@ describe('importDesktopHostPairing', () => {
   test('rejects malformed pairing links before changing hosts', async () => {
     await expect(importDesktopHostPairing('not-a-connect-link', [])).rejects.toThrow('invalid-connect-link');
   });
+
+  const headerLink = (url: string, headers?: Record<string, string>) => `openchamber://connect?v=2&p=${Buffer.from(JSON.stringify({
+    v: 2, pairingId: 'pair_1', secret: 'secret_1', label: 'Proxied', candidates: [{ type: 'lan', url }], headers,
+  })).toString('base64url')}`;
+  const installIdBridge = (cmd: string) => (cmd === 'desktop_install_id_get' ? 'install-1' : null);
+
+  test('cancel during identity verification leaves the one-time desktop link unused', async () => {
+    let active = true;
+    const paths: string[] = [];
+    const server = await serveTestHttp((request, response) => {
+      paths.push(request.url ?? '');
+      active = false;
+      response.end(JSON.stringify({ serverId: 'studio' }));
+    });
+    try {
+      await expect(withDesktopBridge(installIdBridge, () =>
+        importDesktopHostPairing(headerLink(server.url.toString()), [], 'studio', () => active))).rejects.toThrow();
+      expect(paths).toEqual(['/health']);
+    } finally {
+      server.close();
+    }
+  });
+
+  test('checks the selected computer before sending a link or requesting a separate desktop token', async () => {
+    const { tryOpenDesktopHost } = await import('./desktopHosts');
+    const paths: string[] = [];
+    const server = await serveTestHttp((request, response) => {
+      paths.push(request.url ?? '');
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify(request.url === '/health' ? { serverId: 'studio' }
+        : request.url === '/api/client-auth/clients' ? { token: 'open-token' } : { clientToken: 'link-token' }));
+    });
+    try {
+      const link = headerLink(server.url.toString());
+      const choice = { id: 'node', serverId: 'studio', name: 'Studio', addresses: [server.url.toString()] };
+      await withDesktopBridge(installIdBridge, async () => {
+        await expect(importDesktopHostPairing(link, [], 'other')).rejects.toThrow();
+        expect(await tryOpenDesktopHost({ ...choice, serverId: 'other' }, () => true)).toBeUndefined();
+        expect(paths).toEqual(['/health', '/health']);
+        expect((await tryOpenDesktopHost(choice, () => true))?.clientToken).toBe('open-token');
+        expect((await importDesktopHostPairing(link, [], choice.serverId)).hosts[0]?.clientToken).toBe('link-token');
+      });
+    } finally {
+      server.close();
+    }
+  });
+
+  test('sends the link headers with the redeem, keeps its own JSON headers, and stores them on the host', async () => {
+    const seen: Array<Record<string, string | string[] | undefined>> = [];
+    const host = await serveTestHttp((request, response) => {
+      seen.push(request.headers);
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ clientToken: 'issued-token' }));
+    });
+    try {
+      const url = host.url.toString().replace(/\/$/, '');
+      const imported = await withDesktopBridge(installIdBridge, () => importDesktopHostPairing(headerLink(url, { 'x-proxy-token': 'tok-1', 'CF-Access-Client-Id': 'id-1' }), []));
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ 'x-proxy-token': 'tok-1', 'cf-access-client-id': 'id-1', 'content-type': 'application/json', accept: 'application/json' });
+      expect(imported.hosts[0]).toMatchObject({ url, clientToken: 'issued-token', requestHeaders: { 'x-proxy-token': 'tok-1', 'CF-Access-Client-Id': 'id-1' } });
+      expect(imported.hosts[0].relay).toBeUndefined();
+
+      const again = await withDesktopBridge(installIdBridge, () => importDesktopHostPairing(headerLink(url), imported.hosts));
+      expect(again.hosts).toHaveLength(1);
+      expect(again.hosts[0].requestHeaders).toEqual({ 'x-proxy-token': 'tok-1', 'CF-Access-Client-Id': 'id-1' });
+      expect(seen[1]?.['x-proxy-token']).toBeUndefined();
+    } finally {
+      host.close();
+    }
+  });
+
+  test('never follows a redirect with the link headers and saves nothing', async () => {
+    const elsewhere: string[] = [];
+    const other = await serveTestHttp((request, response) => {
+      elsewhere.push(String(request.headers['x-proxy-token'] ?? ''));
+      response.end(JSON.stringify({ clientToken: 'stolen' }));
+    });
+    const host = await serveTestHttp((_request, response) => {
+      response.statusCode = 307;
+      response.setHeader('Location', new URL('/api/client-auth/pairing/redeem', other.url).toString());
+      response.end();
+    });
+    try {
+      const url = host.url.toString().replace(/\/$/, '');
+      await expect(withDesktopBridge(installIdBridge, () => importDesktopHostPairing(headerLink(url, { 'X-Proxy-Token': 'tok-1' }), []))).rejects.toThrow('pairing-redeem-failed');
+      expect(elsewhere).toEqual([]);
+    } finally {
+      host.close();
+      other.close();
+    }
+  });
 });
 
 const granted = { grant: 'oc_grant_abc', proof: { deviceId: 'dev_1', nonce: 'AAAAAAAAAAAAAAAAAAAAAA', at: 1, sig: 'A'.repeat(86) } };
@@ -440,6 +531,30 @@ describe('desktopHostsPatch', () => {
       { hosts: [{ id: 'new' }, { id: 'ssh-1' }, { id: 'studio' }], defaultHostId: 'ssh-1' },
       { hosts: [{ id: 'ssh-1' }], defaultHostId: 'ssh-1' },
     ]);
+  });
+
+  test('removing the host that opens at start falls back to Local, and an explicit choice wins', async () => {
+    const saved: unknown[] = [];
+    await withDesktopBridge(async (cmd, args) => {
+      if (cmd === 'desktop_hosts_get') return { hosts: [{ id: 'studio', label: 'Studio', url: 'https://studio.example/' }], defaultHostId: 'studio' };
+      if (cmd === 'desktop_hosts_set') saved.push(args.input);
+      return null;
+    }, async () => {
+      await desktopHostsPatch({ remove: ['studio'] });
+      await desktopHostsPatch({ remove: ['studio'], defaultHostId: 'ssh-1' });
+    });
+    expect(saved).toMatchObject([{ hosts: [], defaultHostId: 'local' }, { hosts: [], defaultHostId: 'ssh-1' }]);
+  });
+
+  test('answers with the list as saved, so a connection just added carries the machine the save gave it', async () => {
+    const connection = { id: 'new', label: 'New', url: 'https://new.example/' };
+    let stored: object[] = [];
+    const added = await withDesktopBridge(async (cmd) => {
+      if (cmd === 'desktop_hosts_get') return { hosts: stored, defaultHostId: 'local' };
+      if (cmd === 'desktop_hosts_set') stored = [{ ...connection, nodeId: 'node-new' }];
+      return null;
+    }, () => desktopHostsPatch({ upsert: [connection] }));
+    expect(added.hosts).toMatchObject([{ id: 'new', nodeId: 'node-new' }]);
   });
 });
 

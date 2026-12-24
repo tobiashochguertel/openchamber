@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { createScheduledTaskService } from '../scheduled-tasks/service.js';
 import { createChatsScope } from '../scheduled-tasks/chats-scope.js';
 import { createExistingSessionTasks } from '../scheduled-tasks/existing-session.js';
 import { createProjectConfigRuntime } from '../projects/project-config.js';
+import { loopFingerprint, parseLoopDefinition } from '../scheduled-tasks/loops.js';
 import { createPrWatchRuntime } from '../pr-watch/runtime.js';
 import { createLaterPages } from './later-pages.js';
 
@@ -42,28 +43,71 @@ const createPersistedScheduleService = async (schedule) => {
   const unrelated = { ...task, id: 'task-other', name: 'Other task' };
   const file = config.resolveProjectConfigPath('project-1');
   await fs.writeFile(file, JSON.stringify({ version: 1, custom: { keep: 'settings' }, scheduledTasks: [task, unrelated] }));
-  const readSettingsFromDiskMigrated = async () => ({ projects: [{ id: 'project-1', path: root }] });
+  const switches = { agentScheduleToolEnabled: true, hubStanding: 'allowed' };
+  const readSettingsFromDiskMigrated = async () => ({ projects: [{ id: 'project-1', path: root }], agentScheduleToolEnabled: switches.agentScheduleToolEnabled });
+  // Runs once, at the nth 'read' (just before a read of the tasks), 'wait' (right after that read, or in a new task's model check), 'session' (in OpenCode's check of a task's session) or 'standing' (in the recheck of a hub's credential).
+  let meanwhile = null;
+  const inTheWait = async (at) => {
+    if (meanwhile?.at !== at || --meanwhile.nth > 0) return;
+    const { write } = meanwhile;
+    meanwhile = null;
+    await write();
+  };
+  const runNow = vi.fn(async () => ({ ok: true, sessionID: 'ses_run' }));
   const scheduledTaskService = createScheduledTaskService({
     readSettingsFromDiskMigrated,
     sanitizeProjects: (projects) => projects,
     projectConfigRuntime: config,
+    readModelCatalog: async () => {
+      await inTheWait('wait');
+      return [{ providerID: 'provider', id: 'model' }];
+    },
     // Exercise service and storage together without starting timers or dispatching.
     scheduledTasksRuntime: {
+      validateTarget: async () => {
+        await inTheWait('session');
+        return { directory: root };
+      },
+      runNow,
       syncProject: async (id) => {
         if (syncsUntilFailure > 0 && --syncsUntilFailure === 0) throw new Error('fixture scheduler sync failed');
+        await inTheWait('read');
         if (syncWritesState) {
           for (const { id: taskId } of await config.listScheduledTasks(id)) await config.updateScheduledTaskState(id, taskId, { updatedAt: Date.now() });
         }
-        return config.listScheduledTasks(id);
+        const tasks = await config.listScheduledTasks(id);
+        await inTheWait('wait');
+        return tasks;
       },
     },
   });
   const upsert = vi.spyOn(scheduledTaskService, 'upsert');
-  const { service } = createService({ scheduledTaskService });
+  const { service } = createService({
+    scheduledTaskService,
+    readSettingsFromDiskMigrated,
+    isOpenCodeDirectoryTrusted: async () => true,
+  });
+  const fromHub = {
+    hubCaller: { hub: 'hub-1', hubLabel: 'Laptop' },
+    hubStanding: async () => {
+      await inTheWait('standing');
+      return switches.hubStanding;
+    },
+  };
   return {
-    upsert, task, history, unrelated,
+    upsert, runNow, task, history, unrelated, config, switches, root,
+    meanwhile: (write, at = 'wait', nth = 1) => { meanwhile = { write, at, nth }; },
+    stored: async () => (await config.listScheduledTasks('project-1')).find((entry) => entry.id === task.id),
     update: (input) => service.execute('schedule.update', { projectId: 'project-1', taskId: task.id, ...input }),
     create: (input) => service.execute('schedule.create', { projectId: 'project-1', daily: '09:00', model: 'provider/model', ...input }),
+    toggle: (disabled) => service.execute('schedule.toggle', { projectId: 'project-1', taskId: task.id, disabled }),
+    hub: {
+      update: (input) => service.execute('schedule.update', { projectId: 'project-1', taskId: task.id, ...input }, undefined, fromHub),
+      create: (input) => service.execute('schedule.create', { projectId: 'project-1', daily: '09:00', model: 'provider/model', ...input }, undefined, fromHub),
+      toggle: (disabled) => service.execute('schedule.toggle', { projectId: 'project-1', taskId: task.id, disabled }, undefined, fromHub),
+      remove: () => service.execute('schedule.delete', { projectId: 'project-1', taskId: task.id }, undefined, fromHub),
+      run: () => service.execute('schedule.run', { projectId: 'project-1', taskId: task.id }, undefined, fromHub),
+    },
     bytes: () => fs.readFile(file, 'utf8'),
     read: async () => JSON.parse(await fs.readFile(file, 'utf8')),
     failWrite: (value) => { failRename = value; },
@@ -247,6 +291,188 @@ describe('persisted schedule.update patches', () => {
   });
 });
 
+describe('an agent\'s schedule save that waits before the project lock', () => {
+  let fixture;
+  beforeEach(async () => { fixture = await createPersistedScheduleService({ kind: 'daily', times: ['09:00'] }); });
+  afterEach(() => fixture.cleanup());
+
+  it.each([
+    ['a paired hub', (f) => f.hub.update({ permissionAutoAccept: true })],
+    ['this machine\'s agent', (f) => f.update({ permissionAutoAccept: true })],
+  ])('refuses %s an edit of a task the person changed meanwhile, and keeps the person\'s edit', async (_caller, edit) => {
+    fixture.meanwhile(async () => {
+      const current = await fixture.stored();
+      await fixture.config.upsertScheduledTask('project-1', { ...current, execution: { ...current.execution, prompt: 'The person rewrote this' } }, { origin: 'user' });
+    });
+
+    await expect(edit(fixture)).rejects.toMatchObject({ statusCode: 409 });
+    const saved = await fixture.stored();
+    expect(saved.execution).toMatchObject({ prompt: 'The person rewrote this' });
+    expect(saved.execution).not.toHaveProperty('permissionAutoAccept');
+  });
+
+  it.each([
+    ['a paired hub', (f) => f.hub.toggle(false)],
+    ['this machine\'s agent', (f) => f.toggle(false)],
+  ])('refuses %s a toggle of a task the person changed meanwhile, and keeps the person\'s edit', async (_caller, toggle) => {
+    fixture.meanwhile(async () => {
+      const current = await fixture.stored();
+      await fixture.config.upsertScheduledTask('project-1', { ...current, execution: { ...current.execution, prompt: 'The person rewrote this' } }, { origin: 'user' });
+    });
+
+    await expect(toggle(fixture)).rejects.toMatchObject({ statusCode: 409 });
+    expect(await fixture.stored()).toMatchObject({ enabled: false, execution: { prompt: 'The person rewrote this' } });
+  });
+
+  it('saves a paired hub\'s edit of a task that only ran meanwhile, and keeps that run', async () => {
+    fixture.meanwhile(() => fixture.config.updateScheduledTaskState('project-1', fixture.task.id, { lastRunAt: 300, lastStatus: 'sent', lastSessionId: 'ses_new', nextRunAt: 400 }));
+
+    await fixture.hub.update({ prompt: 'The hub\'s prompt' });
+    expect(await fixture.stored()).toMatchObject({ execution: { prompt: 'The hub\'s prompt' }, state: { lastRunAt: 300, lastSessionId: 'ses_new' } });
+  });
+
+  it('answers not found for an edit of a task deleted meanwhile, instead of writing it back', async () => {
+    fixture.meanwhile(() => fixture.config.deleteScheduledTask('project-1', fixture.task.id));
+
+    await expect(fixture.hub.update({ prompt: 'Back again' })).rejects.toMatchObject({ statusCode: 404 });
+    expect(await fixture.stored()).toBeUndefined();
+  });
+
+  it('refuses an edit of a task a repository loop took over meanwhile, so the loop gets none of it', async () => {
+    const loop = {
+      scope: 'project', filePath: '/repo/.agents/loops/keep.md', fingerprint: 'loop-fingerprint',
+      definition: { name: fixture.task.name, enabled: true, schedule: { kind: 'cron', cron: '0 9 * * *', timezone: 'UTC' }, execution: { prompt: 'The loop\'s prompt', providerID: 'provider', modelID: 'model' } },
+    };
+    fixture.meanwhile(() => fixture.config.reconcileLoopTasks('project-1', [loop]));
+
+    await expect(fixture.hub.update({ permissionAutoAccept: true })).rejects.toMatchObject({ statusCode: 409 });
+    const adopted = await fixture.stored();
+    expect(adopted).toMatchObject({ loopFile: loop.filePath, execution: { prompt: 'The loop\'s prompt' } });
+    expect(adopted.execution).not.toHaveProperty('permissionAutoAccept');
+  });
+
+  describe.each([
+    ['meanwhile', 'wait'],
+    ['after the hub\'s access check and before it read the task', 'read'],
+  ])('when account sync gives the task to another device %s', (_when, at) => {
+    it.each([
+      ['edit', (f) => f.hub.update({ prompt: 'Hub prompt' })],
+      ['toggle on', (f) => f.hub.toggle(false)],
+    ])('refuses a paired hub\'s %s and leaves the task to that device', async (_save, save) => {
+      fixture.config.configureTaskSyncDevice('device_a');
+      const fromDeviceB = {
+        input: { name: fixture.task.name, schedule: fixture.task.schedule, execution: { ...fixture.task.execution, prompt: 'Device B changed this' } },
+        runsOn: 'device_b', enabled: true,
+      };
+      fixture.meanwhile(() => fixture.config.importScheduledTask('project-1', fixture.task.id, fromDeviceB, () => true, () => true, () => true), at);
+
+      await expect(save(fixture)).rejects.toMatchObject({ statusCode: 409 });
+      expect(await fixture.stored()).toMatchObject({ runsOn: 'device_b', enabled: false, execution: { prompt: 'Device B changed this' } });
+    });
+  });
+
+  it.each([
+    ['a paired hub', (f) => f.hub.toggle(false)],
+    ['this machine\'s agent', (f) => f.toggle(false)],
+  ])('keeps a run that finished while %s turned the task on', async (_caller, toggle) => {
+    fixture.meanwhile(() => fixture.config.updateScheduledTaskState('project-1', fixture.task.id, { lastRunAt: 300, lastStatus: 'sent', lastSessionId: 'ses_new', nextRunAt: 400 }));
+
+    await toggle(fixture);
+    expect(await fixture.stored()).toMatchObject({ enabled: true, state: { lastRunAt: 300, lastStatus: 'sent', lastSessionId: 'ses_new' } });
+  });
+
+  describe('a paired hub turning off a loop task', () => {
+    const adoptApprovedLoop = async () => {
+      const filePath = path.join(fixture.root, '.agents', 'loops', 'keep.md');
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, `---\nname: ${fixture.task.name}\nschedule: "0 9 * * *"\nenabled: true\nmodel: provider/model\n---\nThe loop's prompt.\n`);
+      const definition = parseLoopDefinition(filePath);
+      await fixture.config.setLoopApproval('project-1', filePath, loopFingerprint(definition));
+      await fixture.config.reconcileLoopTasks('project-1', [{ scope: 'project', filePath, fingerprint: loopFingerprint(definition), definition }]);
+      expect(await fixture.stored()).toMatchObject({ loopFile: filePath, enabled: true });
+      return filePath;
+    };
+
+    it('turns the loop file off when nothing changes meanwhile', async () => {
+      const filePath = await adoptApprovedLoop();
+
+      await fixture.hub.toggle(true);
+      expect(parseLoopDefinition(filePath)).toMatchObject({ enabled: false });
+    });
+
+    it('leaves the loop file on when the person turns the hub\'s agents off after its first check', async () => {
+      const filePath = await adoptApprovedLoop();
+      fixture.meanwhile(() => { fixture.switches.hubStanding = 'agents_off'; }, 'wait', 2);
+
+      await expect(fixture.hub.toggle(true)).rejects.toMatchObject({ statusCode: 403, code: 'refused_by_policy' });
+      expect(parseLoopDefinition(filePath)).toMatchObject({ enabled: true });
+    });
+  });
+
+  describe('a paired hub\'s schedule.delete and schedule.run of a task bound to a session, while this machine checks the session', () => {
+    const bind = () => fixture.config.upsertScheduledTask('project-1', { ...fixture.task, targetSessionId: 'ses_target' });
+    const toAnotherDevice = (f) => f.config.importScheduledTask('project-1', f.task.id, { input: { name: f.task.name, schedule: f.task.schedule, execution: f.task.execution }, runsOn: 'device_b', enabled: true }, () => true, () => true, () => true);
+
+    it('deletes and runs the task when nothing changes meanwhile', async () => {
+      await bind();
+      await expect(fixture.hub.run()).resolves.toMatchObject({ sessionId: 'ses_run' });
+      expect(fixture.runNow).toHaveBeenCalledTimes(1);
+      await expect(fixture.hub.remove()).resolves.toMatchObject({ deleted: true });
+      expect(await fixture.stored()).toBeUndefined();
+    });
+
+    it('refuses the hub\'s schedule.run when account sync gives the task to another device during the hub\'s recheck, and runs nothing', async () => {
+      fixture.config.configureTaskSyncDevice('device_a');
+      await bind();
+      fixture.meanwhile(() => toAnotherDevice(fixture), 'standing');
+
+      await expect(fixture.hub.run()).rejects.toMatchObject({ statusCode: 409, message: 'This task belongs to another machine' });
+      expect(fixture.runNow).not.toHaveBeenCalled();
+    });
+
+    describe.each([
+      ['the person turns the agent scheduler tool off', (f) => { f.switches.agentScheduleToolEnabled = false; }, { statusCode: 403 }],
+      ['the person turns this hub\'s agents off', (f) => { f.switches.hubStanding = 'agents_off'; }, { statusCode: 403, code: 'refused_by_policy' }],
+      ['the person revokes this hub', (f) => { f.switches.hubStanding = 'revoked'; }, { statusCode: 403, message: 'Hub access was revoked on this computer' }],
+      ['account sync gives the task to another device', (f) => toAnotherDevice(f), { statusCode: 409, message: 'This task belongs to another machine' }],
+    ])('when %s meanwhile', (_change, change, refusal) => {
+      beforeEach(async () => {
+        fixture.config.configureTaskSyncDevice('device_a');
+        await bind();
+        fixture.meanwhile(() => change(fixture), 'session');
+      });
+
+      it('refuses the hub\'s schedule.delete and keeps the task', async () => {
+        await expect(fixture.hub.remove()).rejects.toMatchObject(refusal);
+        expect(await fixture.stored()).toBeDefined();
+      });
+
+      it('refuses the hub\'s schedule.run and runs nothing', async () => {
+        await expect(fixture.hub.run()).rejects.toMatchObject(refusal);
+        expect(fixture.runNow).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe.each([
+    ['turns the agent scheduler tool off', (f) => { f.switches.agentScheduleToolEnabled = false; }, { statusCode: 403 }],
+    ['turns this hub\'s agents off', (f) => { f.switches.hubStanding = 'agents_off'; }, { statusCode: 403, code: 'refused_by_policy' }],
+    ['revokes this hub', (f) => { f.switches.hubStanding = 'revoked'; }, { statusCode: 403, message: 'Hub access was revoked on this computer' }],
+  ])('when the person %s meanwhile', (_change, turnOff, refusal) => {
+    it.each([
+      ['schedule.create', (f) => f.hub.create({ name: 'From the hub', prompt: 'Hub prompt' })],
+      ['schedule.update', (f) => f.hub.update({ prompt: 'Hub prompt' })],
+      ['schedule.toggle', (f) => f.hub.toggle(false)],
+    ])('refuses the hub\'s %s and writes nothing', async (_action, save) => {
+      const before = await fixture.bytes();
+      fixture.meanwhile(() => turnOff(fixture));
+
+      await expect(save(fixture)).rejects.toMatchObject(refusal);
+      expect(await fixture.bytes()).toBe(before);
+    });
+  });
+});
+
 // What session.list adds to a session outside In work while In work is on.
 const NOT_IN_WORK = { inWork: false, doneSuggested: false };
 
@@ -422,7 +648,7 @@ describe('OpenChamber control service', () => {
       name: 'Daily',
       schedule: { kind: 'daily', times: ['09:00'] },
       execution: expect.objectContaining({ providerID: 'provider', modelID: 'model', goalEnabled: true, goalTokenBudget: 5000 }),
-    }));
+    }), {});
     const upsertedTask = scheduledTaskService.upsert.mock.calls[0][1];
     expect(upsertedTask.execution.permissionAutoAccept).toBe(true);
   });
@@ -596,7 +822,7 @@ describe('OpenChamber control service', () => {
       task: { id: 'task-1', enabled: false },
       enabled: false,
     });
-    expect(scheduledTaskService.setEnabled).toHaveBeenCalledWith('project-1', 'task-1', false);
+    expect(scheduledTaskService.setEnabled).toHaveBeenCalledWith('project-1', 'task-1', false, {});
   });
 
   it('reports the enabled state that was saved, not the one requested', async () => {
@@ -1036,6 +1262,148 @@ describe('OpenChamber control service', () => {
         .resolves.toMatchObject({ sessionStatus: { type: 'waiting' } });
       expect(sleep).not.toHaveBeenCalled();
     });
+
+    const asking = () => ({ ses_1: {
+      pages: [{ id: 'call_1', sessionID: 'ses_1', title: 'How should I resolve the conflict?' }],
+      forms: [{ id: 'frm_1', sessionID: 'ses_1', title: 'Questions', fields: [
+        { key: 'q0', type: 'string', title: 'Rebase', description: 'Rebase onto main, or merge main in?' },
+        { key: 'q1', type: 'string', title: 'Reviewer' },
+        { key: 'token', type: 'string', title: 'Token', hidden: true },
+      ] }],
+      permissions: [
+        { id: 'per_1', sessionID: 'ses_1', directory: '/repo', action: 'shell', resources: ['git push --force-with-lease'] },
+        { id: 'per_2', sessionID: 'ses_1', directory: '/repo', action: 'read', resources: ['/repo/README.md'] },
+      ],
+    } });
+    const asked = {
+      page: { kind: 'page', title: 'How should I resolve the conflict?' },
+      form: { kind: 'form', title: 'Questions', questions: ['Rebase onto main, or merge main in?', 'Reviewer'] },
+      permission: { kind: 'permission', action: 'shell', resources: ['git push --force-with-lease'] },
+      read: { kind: 'permission', action: 'read', resources: ['/repo/README.md'] },
+    };
+
+    it('says what a waiting session waits on', async () => {
+      const { service, client } = createService({ readPendingRequests: asking });
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      client.session.list.mockResolvedValue({ data: [{ id: 'ses_1', time: {} }] });
+      const waiting = { type: 'waiting', waitingOn: [asked.page, asked.form, asked.permission, asked.read] };
+
+      await expect(service.execute('session.status', { sessionId: 'ses_1', directory: '/repo' }))
+        .resolves.toEqual({ sessionId: 'ses_1', directory: '/repo', sessionStatus: waiting });
+      await expect(service.execute('session.messages', { sessionId: 'ses_1', directory: '/repo' }))
+        .resolves.toMatchObject({ sessionStatus: waiting });
+      const listed = await service.execute('session.list', { directory: '/repo', withStatus: true });
+      expect(listed.sessions[0].status).toEqual(waiting);
+    });
+
+    it('tells a sender what its prompt waits behind', async () => {
+      const { service, client, sessionService } = createService({ readPendingRequests: asking });
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      const sent = (dispatch, options) => {
+        sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false, ...dispatch });
+        return service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', options);
+      };
+      const agent = { contextSessionId: 'ses_caller' };
+
+      const fromAgent = await sent({}, agent);
+      expect(fromAgent).toMatchObject({ promptDispatched: true, waitingOn: [asked.page, asked.form, asked.permission, asked.read] });
+      expect(fromAgent.note).toContain('waitingOn');
+      // Any other prompt ends a page's wait, and so does an agent's slash command, which OpenCode takes as the user's.
+      expect((await sent({})).waitingOn).toEqual([asked.form, asked.permission, asked.read]);
+      expect((await sent({ dispatchedAsCommand: true }, agent)).waitingOn).toEqual([asked.form, asked.permission, asked.read]);
+      expect(await sent({ promptDispatched: false, promptError: 'no queued message' }, agent)).not.toHaveProperty('waitingOn');
+    });
+
+    it('lists a request that opened while the prompt went out, without saying the agent read it', async () => {
+      let pending = {};
+      const { service, client, sessionService } = createService({ readPendingRequests: () => pending });
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      sessionService.send.mockImplementation(async () => {
+        pending = { ses_1: { pages: [], permissions: [], forms: asking().ses_1.forms } };
+        return { sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false };
+      });
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(result).toMatchObject({ promptDispatched: true, waitingOn: [asked.form] });
+      expect(result.note).toContain('may not read it');
+      expect(result.note).not.toMatch(/delivered|has read/);
+    });
+
+    it('leaves out a request the user answered while the prompt went out', async () => {
+      let pending = asking();
+      const { service, client, sessionService } = createService({ readPendingRequests: () => pending });
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      sessionService.send.mockImplementation(async () => {
+        pending = { ses_1: { ...asking().ses_1, forms: [] } };
+        return { sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false };
+      });
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(result.waitingOn).toEqual([asked.page, asked.permission, asked.read]);
+    });
+
+    it('leaves out a request a later turn opened in a session that was idle', async () => {
+      let pending = {};
+      const { service, sessionService } = createService({ readPendingRequests: () => pending });
+      sessionService.send.mockImplementation(async () => {
+        pending = asking();
+        return { sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false };
+      });
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(result).not.toHaveProperty('waitingOn');
+      expect(result).not.toHaveProperty('note');
+    });
+
+    it('sends once and says the waiting state is unknown when the status read fails', async () => {
+      const { service, client, sessionService } = createService({ readPendingRequests: asking });
+      client.session.active.mockRejectedValue(new Error('connection refused'));
+      sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(sessionService.send).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ promptDispatched: true, waitingOnUnknown: true });
+      expect(result).not.toHaveProperty('waitingOn');
+      expect(result.note).toContain('could not be read');
+      warn.mockRestore();
+    });
+
+    it('says the waiting state is unknown when the status read fails and this server knows of no request', async () => {
+      const { service, client, sessionService } = createService({ readPendingRequests: () => ({}) });
+      client.session.active.mockRejectedValue(new Error('connection refused'));
+      sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(sessionService.send).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ promptDispatched: true, waitingOnUnknown: true });
+      expect(result).not.toHaveProperty('waitingOn');
+      expect(result.note).toContain('could not be read');
+      warn.mockRestore();
+    });
+
+    it('says nothing about a prompt that no request holds', async () => {
+      const { service, client, sessionService } = createService({ readPendingRequests: pendingFor('ses_1') });
+      sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true });
+      sessionService.fork.mockResolvedValue({ sessionId: 'ses_fork', directory: '/repo', promptDispatched: true });
+      const input = { sessionId: 'ses_1', directory: '/repo', prompt: 'Go' };
+      const agent = { contextSessionId: 'ses_caller' };
+
+      // A request left from a stopped turn holds nothing: the prompt starts a new one.
+      const toIdle = await service.execute('session.send', input, '/repo', agent);
+      expect(toIdle).not.toHaveProperty('waitingOn');
+      expect(toIdle).not.toHaveProperty('note');
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      // A fork's prompt goes to a new session.
+      expect(await service.execute('session.fork', input, '/repo', agent)).not.toHaveProperty('waitingOn');
+      const nobodyAsks = createService();
+      nobodyAsks.sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true });
+      nobodyAsks.client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      const unheld = await nobodyAsks.service.execute('session.send', input, '/repo', agent);
+      expect(unheld).not.toHaveProperty('waitingOn');
+      expect(unheld).not.toHaveProperty('note');
+    });
   });
 
   it('asks for sessionId before looking up the project', async () => {
@@ -1097,6 +1465,21 @@ describe('OpenChamber control service', () => {
       expect(client.session.list).toHaveBeenCalledTimes(3);
     });
 
+    it('reports no done hint while the hint is turned off, even for one written before', async () => {
+      const { service, client } = createService({ ...withSettings({ sessionDoneHintEnabled: false }) });
+      client.session.list.mockResolvedValueOnce({ data: [
+        session('working', { metadata: open() }),
+        session('hinted', { metadata: open({ suggestDoneAt: 60 }) }),
+      ], cursor: {} });
+
+      const result = await service.execute('session.list', { inWork: true }, '/repo');
+
+      expect(result.sessions.map(({ id, inWork, doneSuggested }) => [id, inWork, doneSuggested])).toEqual([
+        ['working', true, false],
+        ['hinted', true, false],
+      ]);
+    });
+
     it('lists what choosing a session needs and leaves the rest of the record out', async () => {
       const { service, client } = createService();
       client.session.list.mockResolvedValue({ data: [{
@@ -1148,6 +1531,19 @@ describe('OpenChamber control service', () => {
       const leads = await service.execute('session.list', { leads: true }, '/repo');
       expect(leads.sessions.map(({ id }) => id)).toEqual(['lead']);
       expect(client.session.list.mock.calls.at(-1)[0]).not.toHaveProperty('directory');
+    });
+
+    it('lists a child its peers: the other sessions of the agent that runs it', async () => {
+      const { service, client } = createService();
+      const child = (id, parentID) => session(id, { metadata: { openchamber: { kind: 'operator-child', parentID } } });
+      const records = [child('me', 'ses_lead'), child('sibling', 'ses_lead'), child('theirs', 'ses_other'), session('plain')];
+      client.session.list.mockResolvedValue({ data: records });
+      client.session.get.mockImplementation(async ({ sessionID }) => records.find((record) => record.id === sessionID));
+
+      const result = await service.execute('session.list', { peers: true }, '/repo', { contextSessionId: 'me' });
+      expect(result.sessions.map(({ id }) => id)).toEqual(['sibling']);
+      await expect(service.execute('session.list', { peers: true }, '/repo', { contextSessionId: 'plain' })).rejects.toMatchObject({ statusCode: 400 });
+      await expect(service.execute('session.list', { peers: true, mine: true }, '/repo', { contextSessionId: 'me' })).rejects.toMatchObject({ statusCode: 400 });
     });
 
     it('lists the sessions the caller created with ownWork, with their status, and archives only those', async () => {
@@ -1617,7 +2013,10 @@ describe('render.page with answerLater', () => {
     client.session.get.mockResolvedValue({ id: 'ses_1', metadata: { openchamber: { kind: 'operator-child', parentID: 'ses_operator' } } });
 
     await expect(service.execute('render.page', { html: page, title: 'Pick a layout', ...wait }, '/repo', call))
-      .rejects.toMatchObject({ statusCode: 403, message: expect.stringContaining('the user does not interact with it') });
+      .rejects.toMatchObject({
+        statusCode: 403,
+        message: expect.stringMatching(/Ask your parent agent in plain text in a needs-decision report.*With result delivery active, the report can wake the parent/),
+      });
     expect((await laterPages.snapshot()).pages).toEqual([]);
     await expect(service.execute('render.page', { html: page, title: 'Pick a layout' }, '/repo', call)).resolves.toMatchObject({ shown: true });
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -1787,10 +2186,10 @@ describe('render.page', () => {
       .rejects.toMatchObject({ message: expect.stringContaining('Send it and title together in one call') });
   });
 
-  it('shows a ui program the way it shows html, named by its title', async () => {
+  it('accepts a ui program named by its title, and claims no draw when no chat can report one', async () => {
     const { service } = createService();
     const result = await service.execute('render.page', { ui: 'root = Stack([Text("hi")])', title: 'Pick' }, '/repo');
-    expect(result).toMatchObject({ shown: true, title: 'Pick' });
+    expect(result).toEqual({ drawn: 'unconfirmed', title: 'Pick', note: expect.any(String) });
   });
 
   it.each([
@@ -2166,7 +2565,7 @@ describe('browser select', () => {
 
 describe('returning a dispatched session result', () => {
   const createReturningService = (overrides = {}) => {
-    const dispatchResults = { register: vi.fn(async () => ({ id: 'dispatch-1' })) };
+    const dispatchResults = { register: vi.fn(async () => ({ id: 'dispatch-1' })), noteParentMessage: vi.fn(async () => {}) };
     const created = createService({ dispatchResults, now: () => 1_000, ...overrides });
     created.sessionService.create.mockResolvedValue({ sessionId: 'ses_child', directory: '/repo', promptDispatched: true });
     created.sessionService.send.mockResolvedValue({ sessionId: 'ses_child', directory: '/repo', promptDispatched: true, baselineAssistantMessageId: 'msg_old' });
@@ -2194,6 +2593,28 @@ describe('returning a dispatched session result', () => {
       parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 1_000, afterIdleId: 'msg_idle_old', chosenByAuto: true,
     });
     expect(result).not.toHaveProperty('baselineIdleRecordId');
+  });
+
+  it.each([
+    ['a prompt by its id', { assignmentId: 'msg_question1' }, { id: 'msg_question1' }],
+    ['a command by its position', { dispatchedAsCommand: true, commandPosition: { after: 'msg_old', pending: [] } }, { after: 'msg_old', pending: [] }],
+  ])('names %s when the parent sent it later, with or without returnResult, and not the one that created the session', async (_, receipt, prompt) => {
+    const { service, dispatchResults, sessionService } = createReturningService();
+    const answer = { sessionId: 'ses_child', directory: '/repo', promptDispatched: true, ...receipt };
+    sessionService.create.mockResolvedValue(answer);
+    sessionService.send.mockResolvedValue({ ...answer, action: 'send' });
+    const caller = { contextSessionId: 'ses_parent' };
+    await service.execute('session.create', { prompt: 'Start', ownWork: true }, '/repo', caller);
+    expect(dispatchResults.register.mock.lastCall[0]).not.toHaveProperty('prompt');
+    expect(dispatchResults.noteParentMessage).not.toHaveBeenCalled();
+
+    await service.execute('session.send', { sessionId: 'ses_child', prompt: 'And this?', returnResult: true }, '/repo', caller);
+    expect(dispatchResults.register.mock.lastCall[0]).toMatchObject({ prompt });
+    dispatchResults.noteParentMessage.mockRejectedValue(new Error('disk full'));
+    const plain = await service.execute('session.send', { sessionId: 'ses_child', prompt: 'And this?' }, '/repo', caller);
+    expect(plain).toMatchObject({ promptDispatched: true });
+    expect(plain).not.toHaveProperty('commandPosition');
+    expect(dispatchResults.noteParentMessage.mock.calls).toEqual([[{ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 1_000, prompt }]]);
   });
 
   it('does not schedule a delivery for a prompt that never landed', async () => {

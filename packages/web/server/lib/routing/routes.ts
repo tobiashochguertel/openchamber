@@ -89,6 +89,14 @@ export function registerRoutingRoutes(app: Application, runtime: RoutingRuntime,
     }
   });
 
+  app.put<JsonValue | undefined>(`${base}/classifier/gemini/model`, express.json({ limit: '4kb' }), async (req, res) => {
+    try {
+      res.json(view(await runtime.setGeminiModel(hasJsonFields(req.body) ? req.body.model : undefined)));
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
   app.delete(`${base}/classifier/gemini`, async (_req, res) => {
     try {
       res.json(view(await runtime.clearGeminiKey()));
@@ -100,7 +108,7 @@ export function registerRoutingRoutes(app: Application, runtime: RoutingRuntime,
   app.put<JsonValue | undefined>(`${base}/classifier/custom`, express.json({ limit: '16kb' }), async (req, res) => {
     try {
       const body = hasJsonFields(req.body) ? req.body : undefined;
-      res.json(view(await runtime.setCustomEndpoint({ url: body?.url, model: body?.model, key: body?.key })));
+      res.json(view(await runtime.setCustomEndpoint({ url: body?.url, model: body?.model, key: body?.key, format: body?.format })));
     } catch (error) {
       sendError(res, error);
     }
@@ -112,7 +120,7 @@ export function registerRoutingRoutes(app: Application, runtime: RoutingRuntime,
       const fields = hasJsonFields(custom) ? custom : undefined;
       const result = await runtime.testClassifier(custom === undefined || custom === null
         ? undefined
-        : { url: fields?.url, model: fields?.model, key: fields?.key }, machine && hasJsonFields(req.body) && req.body.savedCustom === true);
+        : { url: fields?.url, model: fields?.model, key: fields?.key, format: fields?.format }, machine && hasJsonFields(req.body) && req.body.savedCustom === true);
       res.json(machine ? { ...result, message: undefined } : result);
     } catch (error) {
       sendError(res, error);

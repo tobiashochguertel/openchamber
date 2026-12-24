@@ -199,6 +199,7 @@
             {"do": "see", "on": "files.row", "path": "notes.md", "count": 0, "timeout": 1},
             {"do": "hover", "on": "chat.userBubble", "text": "Чому білд у CI"},
             {"do": "click", "on": "chat.revert"},
+            {"do": "click", "on": "menu.item", "text": "Rewind conversation and files"},
             {"do": "gone", "on": "chat.userBubble", "text": "Чому білд у CI"},
             {"do": "see", "on": "files.row", "path": "notes.md", "timeout": 15}
           ]
@@ -320,6 +321,21 @@
       "reach": "Click a file in the Files tree, or click a file path the agent wrote in the chat.",
       "proof": "A tab with the file's name, the editor shows its content, a Markdown file shows rendered.",
       "scenarios": [
+        {
+          "id": "caret-phone",
+          "kind": "path",
+          "title": "The phone file editor marks the caret's line",
+          "steps": [
+            {"do": "session.create", "as": "s", "title": "Phone file caret"},
+            {"do": "open", "session": "s", "phone": true},
+            {"do": "click", "on": "phone.workspace"},
+            {"do": "click", "on": "phone.workspaceTab", "label": "Files"},
+            {"do": "click", "on": "phone.fileRow", "text": "src", "exact": true},
+            {"do": "click", "on": "phone.fileRow", "text": "api", "exact": true},
+            {"do": "click", "on": "phone.fileRow", "text": "client.ts"},
+            {"do": "see", "on": "phone.activeFileLine", "inView": true}
+          ]
+        },
         {
           "id": "from-tree",
           "kind": "path",
@@ -452,7 +468,7 @@
     {
       "id": "edit",
       "name": "Editing a file",
-      "sources": ["packages/ui/src/components/views/FilesView.tsx", "packages/ui/src/components/views/files/view/", "packages/ui/src/components/layout/SidebarFilesTree.tsx", "packages/ui/src/components/layout/sidebarFilesTree/useFileTreeListing.ts", "packages/web/server/lib/fs/routes.ts"],
+      "sources": ["packages/ui/src/components/views/FilesView.tsx", "packages/ui/src/components/views/files/view/", "packages/ui/src/components/layout/SidebarFilesTree.tsx", "packages/ui/src/components/layout/sidebarFilesTree/useFileTreeListing.ts", "packages/web/server/lib/fs/routes.ts", "packages/web/server/lib/fs/text-write.ts"],
       "what": "The editor saves what the user types to disk and shows a change made to the open file outside the app; reopening the tree after 30 seconds catches disk changes it was not notified about.",
       "reach": "Open a file in Files, type, press Cmd/Ctrl+S; or change the file outside the app while it is open.",
       "proof": "The file on disk holds the typed text after saving; the editor shows text written outside the app; after the panel has been closed for 30 seconds, reopening it makes the tree match the disk.",
@@ -529,6 +545,42 @@
             {"do": "press", "key": "End"},
             {"do": "type", "text": " // autosaved"},
             {"do": "file.expect", "path": "src/api/client.ts", "contains": "export const markRead = (id: string) => // autosaved\n"}
+          ]
+        },
+        {
+          "id": "bom-save",
+          "kind": "break",
+          "title": "Cmd/Ctrl+S on a UTF-8 file with a byte order mark keeps the mark",
+          "steps": [
+            {"do": "file.write", "path": "bom.txt", "content": ["﻿first line", "second line", ""]},
+            {"do": "session.create", "as": "s", "title": "Files BOM save"},
+            {"do": "open", "session": "s"},
+            {"do": "click", "on": "panel.surface", "surface": "editor"},
+            {"do": "click", "on": "files.row", "path": "bom.txt"},
+            {"do": "see", "on": "files.line", "text": "second line"},
+            {"do": "click", "on": "files.line", "text": "second line"},
+            {"do": "press", "key": "End"},
+            {"do": "type", "text": " saved"},
+            {"do": "see", "on": "files.line", "text": "second line saved"},
+            {"do": "press", "key": "s", "mods": ["mod"]},
+            {"do": "file.expect", "path": "bom.txt", "equals": "﻿first line\nsecond line saved\n"}
+          ]
+        },
+        {
+          "id": "bom-autosave",
+          "kind": "break",
+          "title": "Auto-save on a UTF-8 file with a byte order mark keeps the mark",
+          "steps": [
+            {"do": "file.write", "path": "bom.txt", "content": ["﻿first line", "second line", ""]},
+            {"do": "session.create", "as": "s", "title": "Files BOM autosave"},
+            {"do": "open", "session": "s"},
+            {"do": "click", "on": "panel.surface", "surface": "editor"},
+            {"do": "click", "on": "files.row", "path": "bom.txt", "clicks": 2},
+            {"do": "see", "on": "files.line", "text": "second line"},
+            {"do": "click", "on": "files.line", "text": "second line"},
+            {"do": "press", "key": "End"},
+            {"do": "type", "text": " autosaved"},
+            {"do": "file.expect", "path": "bom.txt", "equals": "﻿first line\nsecond line autosaved\n"}
           ]
         },
         {
@@ -624,7 +676,34 @@
             {"do": "see", "on": "files.searchResult", "text": "client.ts", "count": 0, "timeout": 1},
             {"do": "click", "on": "files.searchResult", "text": "long.ts"},
             {"do": "see", "on": "files.tab", "text": "long.ts"},
-            {"do": "see", "on": "files.line", "text": "export const deepNeedle", "inView": true}
+            {"do": "see", "on": "files.activeLine", "text": "export const deepNeedle", "inView": true},
+            {"do": "screenshot", "name": "caret"},
+            {"do": "press", "key": "ArrowUp"},
+            {"do": "see", "on": "files.activeLine", "text": "// filler"},
+            {"do": "remember", "on": "files.activeLine", "property": "box-shadow", "as": "caretMarker"},
+            {"do": "drag", "on": "files.lineNumber", "text": "150", "to": {"on": "files.lineNumber", "text": "151"}},
+            {"do": "see", "on": "files.activeSelectedLine", "text": "// filler"},
+            {"do": "see", "on": "files.selectedLine", "text": "export const deepNeedle"},
+            {"do": "remember", "on": "files.selectedLine", "property": "background-color", "as": "selectionColor"},
+            {"do": "style", "on": "files.activeSelectedLine", "property": "background-color", "equals": "{selectionColor}"},
+            {"do": "style", "on": "files.activeSelectedLine", "property": "box-shadow", "equals": "{caretMarker}"},
+            {"do": "screenshot", "name": "selection-dark"},
+            {"do": "click", "on": "sidebar.settings"},
+            {"do": "click", "on": "settings.search", "timeout": 60},
+            {"do": "type", "text": "color mode"},
+            {"do": "click", "on": "settings.searchResult", "text": "Color mode", "exact": true},
+            {"do": "click", "on": "settings.colorMode", "text": "Light", "exact": true},
+            {"do": "see", "on": "app.colorMode", "mode": "light"},
+            {"do": "click", "on": "settings.close"},
+            {"do": "click", "on": "files.searchResult", "text": "long.ts"},
+            {"do": "see", "on": "files.activeLine", "text": "export const deepNeedle", "inView": true},
+            {"do": "screenshot", "name": "caret-light"},
+            {"do": "press", "key": "ArrowUp"},
+            {"do": "drag", "on": "files.lineNumber", "text": "150", "to": {"on": "files.lineNumber", "text": "151"}},
+            {"do": "see", "on": "files.activeSelectedLine", "text": "// filler"},
+            {"do": "remember", "on": "files.selectedLine", "property": "background-color", "as": "selectionColorLight"},
+            {"do": "style", "on": "files.activeSelectedLine", "property": "background-color", "equals": "{selectionColorLight}"},
+            {"do": "screenshot", "name": "selection-light"}
           ]
         },
         {

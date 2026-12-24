@@ -14,6 +14,7 @@ import { useWorkingFocus } from './useWorkingFocus';
 import { useWorkingDiffNavigation } from './useWorkingDiffNavigation';
 import { useWorkingReviewedFiles } from './useWorkingReviewedFiles';
 import { useLinesOwed } from './useLinesOwed';
+import type { DiffFileLayout, DiffLayoutFile } from '../diffView/diffLayout';
 import { toWorkingFileEntry } from '../diffView/diffData';
 import { changesTreeFileOrder } from './changesTree';
 import type { WorkingFocusRequest } from './useUnifiedGitPanel';
@@ -30,9 +31,10 @@ import { DelegatedTooltip } from '@/components/ui/row-tooltip';
 import { useSettledFlag } from '@/hooks/useSettledFlag';
 import { useLatestRef } from '@/hooks/useLatestRef';
 import { ProgressiveRows } from './ProgressiveRows';
-import { getRuntimeKey } from '@/lib/runtime-switch';
+import { captureRuntimeInstance, getRuntimeKey } from '@/lib/runtime-switch';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { useUIStore } from '@/stores/useUIStore';
 
 type GitStatusFile = GitStatus['files'][number];
 
@@ -66,7 +68,7 @@ interface UnifiedWorkingChangesBodyProps {
   hasPendingIndexMutation: boolean;
   onRevertAll: (repository: string, paths: string[]) => Promise<void> | void;
   onRevertDirectory: (repository: string, paths: string[]) => Promise<void> | void;
-  getLayoutForFile: (path: string) => 'inline' | 'side-by-side';
+  getLayoutForFile: (file: DiffLayoutFile) => DiffFileLayout;
   diffWrapLines: boolean;
   diffHideWhitespace: boolean;
   contentRevisionOf: (repository: string, path: string) => number;
@@ -140,6 +142,7 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
   onChangeUnreviewedOnly,
 }) => {
   const { t } = useI18n();
+  const gitChangesViewMode = useUIStore((state) => state.gitChangesViewMode);
   const [collapsedGroups, setCollapsedGroups] = React.useState<ReadonlySet<string>>(NO_COLLAPSED);
   const [collapsedRepositories, setCollapsedRepositories] = React.useState<ReadonlySet<string>>(NO_COLLAPSED);
   const confirmDialog = useConfirmDialog();
@@ -226,12 +229,17 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
     return byRepository;
   }, [revertGroups]);
   const revertEverything = React.useCallback(async () => {
-    for (const [repository, paths] of pathsByRepository) await onRevertAll(repository, [...paths]);
+    const isCurrentVisit = captureRuntimeInstance();
+    for (const [repository, paths] of pathsByRepository) {
+      if (!isCurrentVisit()) return;
+      await onRevertAll(repository, [...paths]);
+    }
   }, [onRevertAll, pathsByRepository]);
 
   const requestRevertAll = React.useCallback(async () => {
     const count = [...pathsByRepository.values()].reduce((total, paths) => total + paths.size, 0);
     if (count === 0) return;
+    const isCurrentVisit = captureRuntimeInstance();
     const confirmed = await confirmDialog.confirm({
       title: t('gitView.changes.revertAllDialogTitle'),
       message: revertIn
@@ -242,7 +250,7 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
       action: t('gitView.changes.revertAll'),
       destructive: true,
     });
-    if (confirmed) await revertEverything();
+    if (confirmed && isCurrentVisit()) await revertEverything();
   }, [confirmDialog, pathsByRepository, revertEverything, revertIn, t]);
 
   const revealGroup = React.useCallback((groupId: string) => {
@@ -469,7 +477,7 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
         visible={visible}
         directory={group.repository}
         file={fileEntryOf(group, file)}
-        layout={getLayoutForFile(file.path)}
+        layout={getLayoutForFile(fileEntryOf(group, file))}
         wrapLines={diffWrapLines}
         hideWhitespace={diffHideWhitespace}
         isSelected={false}
@@ -573,7 +581,7 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
             memoryKey={`changes:${getRuntimeKey()}:${scopeDirectory}`}
             memoryReady
             selectedKey={resolvedSelection ? workingEntryKey(resolvedSelection) : null}
-            alwaysTree
+            alwaysTree={gitChangesViewMode === 'tree'}
             nestedInRepositories={Boolean(repositories)}
             headerBackgroundClassName="bg-background"
             scrollSurface="var(--background)"
@@ -670,7 +678,7 @@ export const UnifiedWorkingChangesBody: React.FC<UnifiedWorkingChangesBodyProps>
                               directory={group.repository}
                               commentLabel={commentLabelOf(group, file.path)}
                               visible={isExpanded && visible}
-                              layout={getLayoutForFile(file.path)}
+                              layout={getLayoutForFile(fileEntryOf(group, file))}
                               wrapLines={diffWrapLines}
                               hideWhitespace={diffHideWhitespace}
                               isExpanded={isExpanded}

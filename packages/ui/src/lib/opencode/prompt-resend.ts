@@ -9,6 +9,8 @@ type PendingSend = { readonly isCurrent: () => boolean; readonly settled: Promis
 
 const pendingSends = new Map<string, PendingSend>()
 const stopGenerations = new Map<string, number>()
+const sentMessages = new Set<string>()
+const SENT_MESSAGES_LIMIT = 500
 
 const assertSendRuntime = (runtimeKey: string | undefined, isCurrent: () => boolean): void => {
   if ((runtimeKey && runtimeKey !== getRuntimeKey()) || !isCurrent()) {
@@ -16,11 +18,18 @@ const assertSendRuntime = (runtimeKey: string | undefined, isCurrent: () => bool
   }
 }
 
-export const captureSendRuntime = (runtimeKey: string | undefined) => {
+export const captureSendRuntime = (runtimeKey: string | undefined, pending?: () => void) => {
   const isCurrent = captureRuntimeInstance()
-  const assertCanSend = () => assertSendRuntime(runtimeKey, isCurrent)
+  const assertCanSend = () => {
+    assertSendRuntime(runtimeKey, isCurrent)
+    pending?.()
+  }
+  const admit = () => {
+    assertCanSend()
+    pending = undefined
+  }
   assertCanSend()
-  return { assertCanSend, isCurrent }
+  return { assertCanSend, isCurrent, admit }
 }
 
 export async function inSessionSendOrder<T>(sessionId: string, isCurrent: () => boolean, run: () => Promise<T>): Promise<T> {
@@ -37,6 +46,15 @@ export async function inSessionSendOrder<T>(sessionId: string, isCurrent: () => 
     if (pendingSends.get(sessionId) === entry) pendingSends.delete(sessionId)
   }
 }
+
+export function noteSentMessage(id: string): string {
+  sentMessages.add(id)
+  const [oldest] = sentMessages
+  if (sentMessages.size > SENT_MESSAGES_LIMIT) sentMessages.delete(oldest)
+  return id
+}
+
+export const isSentMessage = (id: string): boolean => sentMessages.has(id)
 
 export const stopPendingResends = (sessionId: string): void => {
   stopGenerations.set(sessionId, (stopGenerations.get(sessionId) ?? 0) + 1)

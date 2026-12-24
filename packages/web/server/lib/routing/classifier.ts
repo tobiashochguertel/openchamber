@@ -12,6 +12,7 @@ import {
   ZEN_JEV_MODEL,
   ZEN_JEV_PAID_MODEL,
 } from './defaults.js';
+import type { GeminiDecisionModel } from './defaults.js';
 import { readEnterprisePolicy } from '../enterprise-mode.js';
 import type { EnterprisePolicyOptions } from '../enterprise-mode.js';
 import type { CustomEndpoint } from './store.js';
@@ -24,6 +25,7 @@ export interface ClassifierKeys {
   openrouterKey?: string | null;
   vercelKey?: string | null;
   geminiKey?: string | null;
+  geminiModel?: GeminiDecisionModel;
   customEndpoint?: CustomEndpoint | null;
 }
 export interface Classifier {
@@ -35,7 +37,7 @@ export interface ClassifierEndpoint {
   url: string;
   model: string;
   headers: Record<string, string>;
-  format?: 'gemini';
+  format?: 'gemini' | 'decisions';
 }
 const FALLBACK_ORDER: Exclude<ClassifierSource, 'off'>[] = ['typesafe', 'custom', 'openrouter', 'vercel', 'zen-key'];
 
@@ -54,6 +56,7 @@ export const parseCustomEndpointUrl = (input: string | null | undefined) => {
 };
 
 let warnedInvalidPin = false;
+let warnedInvalidPinFormat = false;
 
 export const readPinnedCustomEndpoint = (options?: EnterprisePolicyOptions): CustomEndpoint | null => {
   const pinned = readEnterprisePolicy(options).jev;
@@ -67,7 +70,14 @@ export const readPinnedCustomEndpoint = (options?: EnterprisePolicyOptions): Cus
     return null;
   }
   const model = pinned.model || JEV_MODEL;
-  return pinned.apiKey ? { url, model, key: pinned.apiKey } : { url, model };
+  const endpoint: CustomEndpoint = pinned.apiKey ? { url, model, key: pinned.apiKey } : { url, model };
+  if (pinned.format === 'decisions') {
+    endpoint.format = 'decisions';
+  } else if (pinned.format) {
+    if (!warnedInvalidPinFormat) console.warn('[routing] the pinned Jev format is ignored:', pinned.format);
+    warnedInvalidPinFormat = true;
+  }
+  return endpoint;
 };
 
 const LEGACY_SOURCES: ClassifierSource[] = ['zen-promo', 'zen-key', 'typesafe'];
@@ -110,7 +120,9 @@ export const classifierEndpoint = (...args:
     const { customEndpoint } = keys;
     const headers: Record<string, string> = {};
     if (customEndpoint.key) headers.authorization = `Bearer ${customEndpoint.key}`;
-    return { url: customEndpoint.url, model: customEndpoint.model, headers };
+    return customEndpoint.format
+      ? { url: customEndpoint.url, model: customEndpoint.model, headers, format: customEndpoint.format }
+      : { url: customEndpoint.url, model: customEndpoint.model, headers };
   }
   const { typesafeKey, zenKey, openrouterKey, vercelKey } = keys;
   if (source === 'typesafe') {
@@ -123,7 +135,7 @@ export const classifierEndpoint = (...args:
     return { url: VERCEL_JEV_API_URL, model: VERCEL_JEV_MODEL, headers: { authorization: `Bearer ${vercelKey}` } };
   }
   if (source === 'gemini') {
-    return { url: GEMINI_DECISIONS_API_URL, model: GEMINI_DECISIONS_MODEL, headers: { 'x-goog-api-key': keys.geminiKey }, format: 'gemini' };
+    return { url: GEMINI_DECISIONS_API_URL, model: keys.geminiModel ?? GEMINI_DECISIONS_MODEL, headers: { 'x-goog-api-key': keys.geminiKey }, format: 'gemini' };
   }
   if (source === 'zen-key') {
     return { url: ZEN_JEV_API_URL, model: ZEN_JEV_PAID_MODEL, headers: { authorization: `Bearer ${zenKey}`, 'x-opencode-client': ZEN_CLIENT_ID } };

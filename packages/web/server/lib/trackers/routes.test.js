@@ -10,6 +10,7 @@ import { LINEAR_TRACKER_DESCRIPTOR } from '../linear/tracker.js';
 import { createTrackerRegistry } from './registry.js';
 import { TrackerRouteError } from './route-error.js';
 import { registerTrackerRoutes } from './routes.js';
+import { createServerPublicOriginResolver } from './session-origin.js';
 
 const descriptorFor = (id, capabilities = {}) => {
   const descriptor = structuredClone(LINEAR_TRACKER_DESCRIPTOR);
@@ -28,7 +29,11 @@ const fakeTracker = () => ({
   list: vi.fn(async () => ({ connected: true, items: [item], cursor: null, hasMore: false })),
   get: vi.fn(async () => ({ connected: true, item })),
   states: vi.fn(async () => ({ connected: true, states: [] })),
+  filters: vi.fn(async () => ({ connected: true, filters: [{ id: 'f-1', name: 'My queue' }] })),
   updateState: vi.fn(async () => ({ connected: true, item })),
+  comments: {
+    create: vi.fn(async () => ({ connected: true, comment: { id: 'c-1' } })),
+  },
   liveSummaries: vi.fn(),
   matchUrl: () => null,
   mapping: {
@@ -59,7 +64,7 @@ describe('tracker routes', () => {
 
   beforeEach(() => {
     tracker = fakeTracker();
-    app = createApp([{ descriptor: descriptorFor('fake'), load: async () => tracker }]);
+    app = createApp([{ descriptor: descriptorFor('fake', { filters: { people: true, priority: true, saved: true } }), load: async () => tracker }]);
   });
 
   afterEach(() => {
@@ -95,7 +100,23 @@ describe('tracker routes', () => {
 
   it('lists provider descriptors as plain JSON', async () => {
     const response = await request(app).get('/api/tracker/providers').expect(200);
-    expect(response.body).toEqual({ providers: [descriptorFor('fake')] });
+    expect(response.body).toEqual({ providers: [descriptorFor('fake', { filters: { people: true, priority: true, saved: true } })] });
+  });
+
+  it('caps /providers for shipped readers while the current reader asks for every pattern', async () => {
+    const patterns = Array.from({ length: 10 }, (_, index) => ({
+      host: 'fake.test',
+      path: `^/project${index}/([A-Za-z][A-Za-z0-9_]{0,31}-\\d{1,16})(?:/|$)`,
+      origin: 'https://fake.test',
+    }));
+    const big = createApp([{ descriptor: { ...descriptorFor('fake'), urlPatterns: patterns }, load: async () => tracker }]);
+    // A client capped at eight patterns still sees the tracker and a usable set.
+    const shipped = await request(big).get('/api/tracker/providers').expect(200);
+    expect(shipped.body.providers).toHaveLength(1);
+    expect(shipped.body.providers[0].id).toBe('fake');
+    expect(shipped.body.providers[0].urlPatterns).toEqual(patterns.slice(0, 8));
+    const current = await request(big).get('/api/tracker/providers?patterns=full').expect(200);
+    expect(current.body.providers[0].urlPatterns).toEqual(patterns);
   });
 
   it('answers 404 UNKNOWN_TRACKER for an unknown provider on every route', async () => {
@@ -108,11 +129,13 @@ describe('tracker routes', () => {
       request(app).get('/api/tracker/nope/items/get?id=ENG-12'),
       request(app).post('/api/tracker/nope/items/update').send({ id: 'ENG-12', stateId: 's' }),
       request(app).get('/api/tracker/nope/states?containerId=t'),
+      request(app).get('/api/tracker/nope/filters'),
       request(app).get('/api/tracker/nope/mapping'),
       request(app).put('/api/tracker/nope/mapping').send({}),
       request(app).get('/api/tracker/nope/preferences'),
       request(app).put('/api/tracker/nope/preferences').send({ sessionComments: true }),
       request(app).post('/api/tracker/nope/session-status').send({ kind: 'started', sessionId: 's' }),
+      request(app).post('/api/tracker/nope/comments').send({ identifier: 'ENG-12', body: 'Fixed' }),
     ];
     for (const response of await Promise.all(calls)) {
       expect(response.status).toBe(404);
@@ -156,16 +179,20 @@ describe('tracker routes', () => {
   it('lists items with defaults and checks filters against the descriptor', async () => {
     await request(app).get('/api/tracker/fake/items/list').expect(200);
     expect(tracker.list).toHaveBeenLastCalledWith({
-      query: undefined, cursor: undefined, state: 'open', people: 'any', priority: 'all', containerId: null,
+      query: undefined, cursor: undefined, state: 'open', people: 'any', priority: 'all', containerId: null, savedFilter: null, account: null,
     });
 
     await request(app)
       .get('/api/tracker/fake/items/list')
-      .query({ query: 'login', cursor: 'c1', state: 'inReview', people: 'me', priority: 'high', containerId: 'team-1' })
+      .query({ query: 'login', cursor: 'c1', state: 'inReview', people: 'me', priority: 'high', containerId: 'team-1', savedFilter: 'f-1' })
       .expect(200);
     expect(tracker.list).toHaveBeenLastCalledWith({
-      query: 'login', cursor: 'c1', state: 'inReview', people: 'me', priority: 'high', containerId: 'team-1',
+      query: 'login', cursor: 'c1', state: 'inReview', people: 'me', priority: 'high', containerId: 'team-1', savedFilter: 'f-1', account: null,
     });
+
+    // The provider's saved-filter id is opaque: the route keeps its surrounding whitespace.
+    await request(app).get('/api/tracker/fake/items/list?savedFilter=%20f-1%20').expect(200);
+    expect(tracker.list).toHaveBeenLastCalledWith(expect.objectContaining({ savedFilter: ' f-1 ' }));
 
     for (const query of [{ state: 'started' }, { people: 'someone' }, { priority: 'p1' }]) {
       const response = await request(app).get('/api/tracker/fake/items/list').query(query).expect(400);
@@ -175,18 +202,37 @@ describe('tracker routes', () => {
 
   it('refuses filters the tracker does not have', async () => {
     const plain = createApp([{
-      descriptor: descriptorFor('plain', { filters: { people: false, priority: false } }),
+      descriptor: descriptorFor('plain', { filters: { people: false, priority: false, saved: false } }),
       load: async () => tracker,
     }]);
     await request(plain).get('/api/tracker/plain/items/list').expect(200);
     await request(plain).get('/api/tracker/plain/items/list?people=me').expect(400);
     await request(plain).get('/api/tracker/plain/items/list?priority=high').expect(400);
+    await request(plain).get('/api/tracker/plain/items/list?savedFilter=f-1').expect(400);
+    expect((await request(plain).get('/api/tracker/plain/filters').expect(404)).body.code).toBe('UNSUPPORTED');
+  });
+
+  it('reads the saved filters the tracker declares, and refuses the route when it declares none', async () => {
+    expect((await request(app).get('/api/tracker/fake/filters').expect(200)).body).toEqual({ connected: true, filters: [{ id: 'f-1', name: 'My queue' }] });
+    expect(tracker.filters).toHaveBeenCalledTimes(1);
+    tracker.filters.mockResolvedValueOnce({ connected: false });
+    expect((await request(app).get('/api/tracker/fake/filters').expect(200)).body).toEqual({ connected: false });
+  });
+
+  it('carries the expected account to saved filters and scoped lists, and bounds it', async () => {
+    await request(app).get('/api/tracker/fake/filters?account=u-1').expect(200);
+    expect(tracker.filters).toHaveBeenLastCalledWith({ account: 'u-1' });
+    await request(app).get('/api/tracker/fake/items/list?savedFilter=f-1&account=u-1').expect(200);
+    expect(tracker.list).toHaveBeenLastCalledWith(expect.objectContaining({ savedFilter: 'f-1', account: 'u-1' }));
+    await request(app).get(`/api/tracker/fake/filters?account=${'a'.repeat(2_306)}`).expect(400);
+    await request(app).get(`/api/tracker/fake/items/list?savedFilter=f-1&account=${'a'.repeat(2_306)}`).expect(400);
   });
 
   it('answers 200 { connected: false } when disconnected', async () => {
     tracker.list.mockResolvedValueOnce({ connected: false });
     tracker.get.mockResolvedValueOnce({ connected: false });
     tracker.states.mockResolvedValueOnce({ connected: false });
+    tracker.filters.mockResolvedValueOnce({ connected: false });
     tracker.updateState.mockResolvedValueOnce({ connected: false });
     tracker.mapping.get.mockResolvedValueOnce({ connected: false });
     tracker.mapping.set.mockResolvedValueOnce({ connected: false });
@@ -197,6 +243,7 @@ describe('tracker routes', () => {
       request(app).get('/api/tracker/fake/items/list'),
       request(app).get('/api/tracker/fake/items/get?id=ENG-12'),
       request(app).get('/api/tracker/fake/states?containerId=team-1'),
+      request(app).get('/api/tracker/fake/filters'),
       request(app).post('/api/tracker/fake/items/update').send({ id: 'ENG-12', stateId: 's-1' }),
       request(app).get('/api/tracker/fake/mapping'),
       request(app).put('/api/tracker/fake/mapping').send({ defaultProjectPath: '/p' }),
@@ -222,6 +269,30 @@ describe('tracker routes', () => {
     const updated = await request(app).post('/api/tracker/fake/items/update').send({ id: 'ENG-12', stateId: 's-1' }).expect(200);
     expect(updated.body).toEqual({ connected: true, item });
     expect(tracker.updateState).toHaveBeenCalledWith({ id: 'ENG-12', stateId: 's-1' });
+  });
+
+  it('posts an item comment through the tracker that declares the capability', async () => {
+    const commented = createApp([{ descriptor: descriptorFor('commented', { comments: true }), load: async () => tracker }]);
+    const posted = await request(commented).post('/api/tracker/commented/comments').send({ identifier: ' ENG-12 ', body: ' Fixed ' }).expect(200);
+    expect(posted.body).toEqual({ connected: true, comment: { id: 'c-1' } });
+    expect(tracker.comments.create).toHaveBeenCalledWith({ identifier: 'ENG-12', body: ' Fixed ', account: null });
+    const indented = 'Open the block:\n\n    const answer = 42;\n';
+    await request(commented).post('/api/tracker/commented/comments').send({ identifier: 'ENG-12', body: indented }).expect(200);
+    expect(tracker.comments.create).toHaveBeenLastCalledWith({ identifier: 'ENG-12', body: indented, account: null });
+    await request(commented).post('/api/tracker/commented/comments').send({ body: 'Fixed' }).expect(400);
+    await request(commented).post('/api/tracker/commented/comments').send({ identifier: 'ENG-12', body: '   ' }).expect(400);
+    await request(commented).post('/api/tracker/commented/comments').send({ identifier: 'x'.repeat(129), body: 'Fixed' }).expect(400);
+    expect(tracker.comments.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('carries the writing account to the tracker and bounds it', async () => {
+    const commented = createApp([{ descriptor: descriptorFor('commented', { comments: true }), load: async () => tracker }]);
+    await request(commented).post('/api/tracker/commented/comments').send({ identifier: 'ENG-12', body: 'Fixed', account: ' u-1 ' }).expect(200);
+    expect(tracker.comments.create).toHaveBeenCalledWith({ identifier: 'ENG-12', body: 'Fixed', account: ' u-1 ' });
+    await request(commented).post('/api/tracker/commented/comments').send({ identifier: 'ENG-12', body: 'Fixed', account: 'u-1', instance: 'https://b.example.com' }).expect(200);
+    expect(tracker.comments.create).toHaveBeenLastCalledWith({ identifier: 'ENG-12', body: 'Fixed', account: 'u-1', instance: 'https://b.example.com' });
+    await request(commented).post('/api/tracker/commented/comments').send({ identifier: 'ENG-12', body: 'Fixed', account: 'x'.repeat(2_306) }).expect(400);
+    expect(tracker.comments.create).toHaveBeenCalledTimes(2);
   });
 
   it('reads and writes mapping, preferences and session status', async () => {
@@ -250,6 +321,126 @@ describe('tracker routes', () => {
     expect(tracker.sessionStatus.post).toHaveBeenLastCalledWith({ kind: 'completed', sessionId: 's' });
   });
 
+  it('falls back to the server public origin when a started post carries a local or missing origin', async () => {
+    const resolvePublicSessionOrigin = vi.fn(async () => 'https://demo.trycloudflare.com');
+    const fallbackApp = express();
+    registerTrackerRoutes(fallbackApp, {
+      registry: createTrackerRegistry([{ descriptor: descriptorFor('fake'), load: async () => tracker }], { foreignIds: [] }),
+      resolvePublicSessionOrigin,
+    });
+
+    await request(fallbackApp)
+      .post('/api/tracker/fake/session-status')
+      .send({ kind: 'started', sessionId: 's1', identifier: 'ENG-12', sessionOrigin: 'http://127.0.0.1:3001' })
+      .expect(200);
+    expect(tracker.sessionStatus.post).toHaveBeenLastCalledWith({
+      kind: 'started', sessionId: 's1', identifier: 'ENG-12', sessionOrigin: 'https://demo.trycloudflare.com',
+    });
+
+    await request(fallbackApp)
+      .post('/api/tracker/fake/session-status')
+      .send({ kind: 'started', sessionId: 's2', identifier: 'ENG-12' })
+      .expect(200);
+    expect(tracker.sessionStatus.post).toHaveBeenLastCalledWith({
+      kind: 'started', sessionId: 's2', identifier: 'ENG-12', sessionOrigin: 'https://demo.trycloudflare.com',
+    });
+
+    resolvePublicSessionOrigin.mockClear();
+    await request(fallbackApp)
+      .post('/api/tracker/fake/session-status')
+      .send({ kind: 'started', sessionId: 's3', identifier: 'ENG-12', sessionOrigin: 'https://chamber.example.com' })
+      .expect(200);
+    expect(resolvePublicSessionOrigin).not.toHaveBeenCalled();
+    expect(tracker.sessionStatus.post).toHaveBeenLastCalledWith({
+      kind: 'started', sessionId: 's3', identifier: 'ENG-12', sessionOrigin: 'https://chamber.example.com',
+    });
+
+    resolvePublicSessionOrigin.mockResolvedValueOnce('http://127.0.0.1:3902');
+    await request(fallbackApp)
+      .post('/api/tracker/fake/session-status')
+      .send({ kind: 'started', sessionId: 's4', identifier: 'ENG-12', sessionOrigin: 'http://127.0.0.1:3001' })
+      .expect(200);
+    expect(tracker.sessionStatus.post).toHaveBeenLastCalledWith({
+      kind: 'started', sessionId: 's4', identifier: 'ENG-12', sessionOrigin: 'http://127.0.0.1:3001',
+    });
+
+    resolvePublicSessionOrigin.mockClear();
+    await request(fallbackApp)
+      .post('/api/tracker/fake/session-status')
+      .send({ kind: 'completed', sessionId: 's1' })
+      .expect(200);
+    expect(resolvePublicSessionOrigin).not.toHaveBeenCalled();
+    expect(tracker.sessionStatus.post).toHaveBeenLastCalledWith({ kind: 'completed', sessionId: 's1' });
+  });
+
+  it('resolves the server public origin from env, active tunnel, and settings in order while refusing private hosts', async () => {
+    const readSettings = vi.fn(async () => ({ publicOrigin: 'https://settings.example.com' }));
+
+    const fromEnv = createServerPublicOriginResolver({
+      env: { OPENCHAMBER_PUBLIC_ORIGIN: 'https://env.example.com' },
+      getActiveTunnel: () => ({ url: 'https://tunnel.trycloudflare.com', provider: 'cloudflare', mode: 'quick' }),
+      readSettings,
+    });
+    expect(await fromEnv()).toBe('https://env.example.com');
+    expect(readSettings).not.toHaveBeenCalled();
+
+    const fromTunnel = createServerPublicOriginResolver({
+      env: { OPENCHAMBER_PUBLIC_ORIGIN: 'http://127.0.0.1:3001' },
+      getActiveTunnel: () => ({ url: 'https://tunnel.trycloudflare.com/', provider: 'cloudflare', mode: 'quick' }),
+      readSettings,
+    });
+    expect(await fromTunnel()).toBe('https://tunnel.trycloudflare.com');
+    expect(readSettings).not.toHaveBeenCalled();
+
+    const fromSettings = createServerPublicOriginResolver({
+      env: {},
+      getActiveTunnel: () => null,
+      readSettings,
+    });
+    expect(await fromSettings()).toBe('https://settings.example.com');
+    expect(readSettings).toHaveBeenCalledTimes(1);
+
+    const onlyPrivate = createServerPublicOriginResolver({
+      env: { OPENCHAMBER_PUBLIC_ORIGIN: 'http://localhost:3000' },
+      getActiveTunnel: () => ({ url: 'http://192.168.1.20:3001', provider: 'cloudflare', mode: 'quick' }),
+      readSettings: async () => ({ publicOrigin: 'http://127.0.0.1:3001' }),
+    });
+    expect(await onlyPrivate()).toBeNull();
+  });
+
+  describe('with a Tailscale tunnel', () => {
+    const TS_ORIGIN = 'https://box.tail1234.ts.net:8443';
+    const postStarted = async ({ mode, sessionOrigin, env = {}, publicOrigin }) => {
+      const getActiveTunnel = () => ({ url: TS_ORIGIN, provider: 'tailscale', mode });
+      const tunnelApp = express();
+      registerTrackerRoutes(tunnelApp, {
+        registry: createTrackerRegistry([{ descriptor: descriptorFor('fake'), load: async () => tracker }], { foreignIds: [] }),
+        resolvePublicSessionOrigin: createServerPublicOriginResolver({ env, getActiveTunnel, readSettings: async () => ({ publicOrigin }) }),
+        getActiveTunnel,
+      });
+      await request(tunnelApp)
+        .post('/api/tracker/fake/session-status')
+        .send({ kind: 'started', sessionId: 's', identifier: 'ENG-12', sessionOrigin })
+        .expect(200);
+      return tracker.sessionStatus.post.mock.lastCall[0].sessionOrigin;
+    };
+
+    it.each([
+      ['a loopback client', 'http://127.0.0.1:3001', 'http://127.0.0.1:3001'],
+      ['a client without an origin', undefined, undefined],
+      ['a client on the Serve address', TS_ORIGIN, undefined],
+    ])('never hands the tracker a Serve address for %s', async (_label, sessionOrigin, expected) => {
+      expect(await postStarted({ mode: 'serve', sessionOrigin })).toBe(expected);
+      expect(await postStarted({ mode: 'serve', sessionOrigin, publicOrigin: TS_ORIGIN })).toBe(expected);
+      expect(await postStarted({ mode: 'serve', sessionOrigin, publicOrigin: 'https://settings.example.com' })).toBe('https://settings.example.com');
+      expect(await postStarted({ mode: 'serve', sessionOrigin, env: { OPENCHAMBER_PUBLIC_ORIGIN: 'https://env.example.com' } })).toBe('https://env.example.com');
+    });
+
+    it.each([['http://127.0.0.1:3001'], [undefined], [TS_ORIGIN]])('links to the Funnel address when the client sends %s', async (sessionOrigin) => {
+      expect(await postStarted({ mode: 'funnel', sessionOrigin })).toBe(TS_ORIGIN);
+    });
+  });
+
   it('leaves non-string mapping paths for the provider to sanitize', async () => {
     const input = {
       defaultProjectPath: { path: '/repo', length: 5_000 },
@@ -274,6 +465,8 @@ describe('tracker routes', () => {
       mapping: undefined,
       preferences: undefined,
       sessionStatus: undefined,
+      comments: undefined,
+      filters: undefined,
     };
     const limited = createApp([
       {
@@ -281,20 +474,25 @@ describe('tracker routes', () => {
         load: async () => tracker,
       },
       // Capabilities claim more than the implementation carries.
-      { descriptor: descriptorFor('bare'), load: async () => bare },
+      { descriptor: descriptorFor('bare', { comments: true }), load: async () => bare },
+      { descriptor: descriptorFor('bare-saved', { filters: { people: false, priority: false, saved: true } }), load: async () => bare },
     ]);
     const calls = [
       request(limited).post('/api/tracker/limited/auth/activate').send({ accountId: 'known' }),
       request(limited).post('/api/tracker/limited/items/update').send({ id: 'ENG-12', stateId: 's' }),
       request(limited).get('/api/tracker/limited/states?containerId=t'),
+      request(limited).get('/api/tracker/limited/filters'),
       request(limited).get('/api/tracker/limited/mapping'),
       request(limited).put('/api/tracker/limited/mapping').send({}),
       request(limited).get('/api/tracker/limited/preferences'),
       request(limited).put('/api/tracker/limited/preferences').send({ sessionComments: true }),
       request(limited).post('/api/tracker/limited/session-status').send({ kind: 'started', sessionId: 's' }),
+      request(limited).post('/api/tracker/limited/comments').send({ identifier: 'ENG-12', body: 'Fixed' }),
       request(limited).get('/api/tracker/bare/mapping'),
       request(limited).get('/api/tracker/bare/preferences'),
+      request(limited).get('/api/tracker/bare-saved/filters'),
       request(limited).post('/api/tracker/bare/session-status').send({ kind: 'started', sessionId: 's' }),
+      request(limited).post('/api/tracker/bare/comments').send({ identifier: 'ENG-12', body: 'Fixed' }),
     ];
     for (const response of await Promise.all(calls)) {
       expect(response.status).toBe(404);
@@ -352,6 +550,7 @@ describe('tracker routes over an extension tracker', () => {
       connectToken: vi.fn(async () => view),
       setOAuthClient: vi.fn(async () => ({ ...view, hasClient: true })),
       completeAuthorization: vi.fn(async () => view),
+      cancel: vi.fn(() => ({ cancelled: true })),
     },
   });
   /** An extension tracker attaches to a running registry; it is never a built-in entry. */
@@ -378,6 +577,16 @@ describe('tracker routes over an extension tracker', () => {
     expect(tracker.auth.start).toHaveBeenCalledWith({ origin: 'desktop', callbackOrigin: 'http://app.example.com', instance: 'https://yt.example.com' });
   });
 
+  it('a reconnect names its account on start and token, and Cancel withdraws the named sign-in', async () => {
+    await request(app).post('/api/tracker/ext-yt/auth/start').set('Host', 'app.example.com').send({ origin: 'web', accountId: ' u-1 ' }).expect(200);
+    expect(tracker.auth.start).toHaveBeenCalledWith({ origin: 'web', callbackOrigin: 'http://app.example.com', instance: undefined, accountId: 'u-1' });
+    await request(app).post('/api/tracker/ext-yt/auth/token').send({ token: 'secret', accountId: 'u-1' }).expect(200);
+    expect(tracker.auth.connectToken).toHaveBeenCalledWith({ instance: undefined, token: 'secret', username: undefined, accountId: 'u-1' });
+    expect((await request(app).post('/api/tracker/ext-yt/auth/cancel').send({ attempt: 'a-1' }).expect(200)).body).toEqual({ cancelled: true });
+    expect(tracker.auth.cancel).toHaveBeenCalledWith({ attempt: 'a-1' });
+    expect((await request(app).post('/api/tracker/ext-yt/auth/cancel').send({}).expect(400)).body.code).toBe('INVALID');
+  });
+
   it('connects a token and saves the OAuth client through the implementation, and answers its own status and code on failure', async () => {
     const connected = await request(app).post('/api/tracker/ext-yt/auth/token').send({ token: 'secret', instance: ' https://yt.example.com ', username: '' }).expect(200);
     expect(connected.body).toEqual(view);
@@ -398,6 +607,8 @@ describe('tracker routes over an extension tracker', () => {
       ['post', '/api/tracker/ext-yt/auth/token', { token: 't', username: long(257) }, 'username'],
       ['post', '/api/tracker/ext-yt/auth/token', { token: 't', instance: `https://${long(2_048)}.example.com` }, 'instance'],
       ['post', '/api/tracker/ext-yt/auth/start', { instance: `https://${long(2_048)}.example.com` }, 'instance'],
+      ['post', '/api/tracker/ext-yt/auth/start', { accountId: long(2_306) }, 'accountId'],
+      ['post', '/api/tracker/ext-yt/auth/token', { token: 't', accountId: long(2_306) }, 'accountId'],
       ['put', '/api/tracker/ext-yt/auth/oauth-client', { clientId: long(513) }, 'clientId'],
       ['put', '/api/tracker/ext-yt/auth/oauth-client', { clientId: 'c', clientSecret: long(4_097) }, 'clientSecret'],
       ['put', '/api/tracker/ext-yt/mapping', { defaultProjectPath: `/${long(4_096)}` }, 'defaultProjectPath'],

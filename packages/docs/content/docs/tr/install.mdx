@@ -16,6 +16,32 @@ description: OpenChamber'ı masaüstüne, web'e, VS Code'a ya da telefonunuza ku
 
 En son sürümü [indirme sayfasından](https://openchamber.dev/download/) ya da [GitHub Releases](https://github.com/openchamber/openchamber/releases/latest) üzerinden indirip açın. Linux için `.deb`, `.rpm` ve AppImage paketleri var.
 
+Debian'da `.deb` paketini, Fedora'da `.rpm` paketini kurun. İki paket de FUSE olmadan çalışır.
+
+AppImage `error loading libfuse.so.2` hatası veriyorsa veya FUSE kullanılamıyorsa AppImage dosyasının içeriğini FUSE olmadan çıkarabilirsiniz. Dosyayı ev dizininizde `~/Apps/OpenChamber` gibi yeni bir klasöre koyun. Aşağıdaki komutları o klasörde çalıştırın ve `OpenChamber.AppImage` yerine dosyanızın adını yazın:
+
+```bash
+chmod +x "./OpenChamber.AppImage"
+"./OpenChamber.AppImage" --appimage-extract
+"./squashfs-root/AppRun"
+```
+
+`squashfs-root` klasörünü içindekilerle birlikte saklayın. OpenChamber'ı her açtığınızda bu klasördeki `AppRun` dosyasını çalıştırın. Her sürüm için dosyaları bir kez çıkarmanız yeterlidir.
+
+Dosyaları çıkarılmış uygulama menüye kendiliğinden eklenmez. Eklemek için aşağıdaki içeriği `~/.local/share/applications/` dizininde `openchamber.desktop` adıyla kaydedin. `XDG_DATA_HOME` değişkenini ayarladıysanız `$XDG_DATA_HOME/applications/` dizinini kullanın. Gerekirse dizini oluşturun. `/home/you/Apps/OpenChamber` yerine klasörünüzün tam yolunu yazın. AppImage dosyasını hâlâ doğrudan çalıştıran başka menü girişleri varsa kaldırın.
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=OpenChamber
+Exec="/home/you/Apps/OpenChamber/squashfs-root/AppRun"
+Icon=/home/you/Apps/OpenChamber/squashfs-root/usr/share/icons/hicolor/512x512/apps/openchamber.png
+StartupWMClass=openchamber
+Terminal=false
+```
+
+Uygulamayı dosyalarını çıkardığınız klasörden çalıştırdığınızda uygulama içi güncellemeler kullanılamaz. Güncellemeden önce **Çık ve sunucuyu durdur** seçeneği varsa onu seçin. Yoksa OpenChamber'dan çıkın. Yeni AppImage dosyasını yeni bir klasöre çıkarın ve oradaki `AppRun` dosyasını çalıştırın. Menü girişi oluşturduysanız `Exec` ve `Icon` yollarını yeni klasöre göre düzenleyin. `.deb` veya `.rpm` paketine geçerseniz oluşturduğunuz menü girişini kaldırın, böylece paketin girişi görünür.
+
 macOS'ta Homebrew ile, Windows'ta winget ile de kurabilirsiniz:
 
 ```bash
@@ -29,14 +55,14 @@ Masaüstü uygulaması kendi [OpenCode](https://opencode.ai) kopyasıyla gelir (
 
 ### Çıktığınızda
 
-macOS, Windows ve Linux'un `.deb` ile `.rpm` sürümlerinde sunucu kendi sürecinde çalışır. Uygulamadan çıktığınızda çalışmaya devam eder: ajanlar, zamanlanmış görevler, terminaller ve uzaktan erişim sürer, uygulama da bir dahaki sefere hemen açılır.
+macOS, Windows ve Linux'un `.deb` ile `.rpm` sürümlerinde sunucu kendi sürecinde çalışır. AppImage dosyalarını çıkardığınız klasörden `AppRun` dosyasını çalıştırdığınızda da bu geçerlidir. Uygulamadan çıktığınızda sunucu çalışmaya devam eder: ajanlar, zamanlanmış görevler, terminaller ve uzaktan erişim sürer, uygulama da bir dahaki sefere hemen açılır.
 
 - Sunucunun uygulamadan her çıkışta durması için **Ayarlar → Genel → Çıktıktan sonra çalışmaya devam et** seçeneğini kapatın. Hemen yanında **Sunucuyu yeniden başlat** var.
 - Yalnızca bu seferlik durdurmak için uygulama menüsünden veya tepsi menüsünden **Çık ve sunucuyu durdur**'u seçin.
 - **Oturum açtığınızda OpenChamber'ı başlat** da açıksa oturum açılırken pencere ve tepsi simgesi olmadan yalnızca sunucu başlar. macOS onu Sistem Ayarları'ndaki giriş öğelerinde arka plan öğesi olarak gösterir.
 - Etkinlik Monitörü'nde veya Görev Yöneticisi'nde **OpenChamber Server** olarak, **OpenCode** ve **OpenChamber Git** ile birlikte görünür.
 
-AppImage, uygulama kapandığında sunucuyu durdurur. Bir yönetici arka plan sunucusunu herkes için kapatabilir, bkz. [Güvenlik](/tr/security/).
+`.AppImage` dosyasını doğrudan çalıştırırsanız uygulamadan çıkınca sunucu durur. Bir yönetici arka plan sunucusunu herkes için kapatabilir, bkz. [Güvenlik](/tr/security/#masaüstü-sunucusunun-arka-planda-çalışmasını-engelleme).
 
 ## Web + PWA
 
@@ -56,3 +82,32 @@ OpenChamber'ı [VS Code Marketplace](https://marketplace.visualstudio.com/items?
 ## Mobil
 
 iPhone uygulamasını TestFlight ile ya da Android uygulamasını en son sürümden kurun, ardından bilgisayarınızla eşleştirin. [Mobil Uygulamalar ve PWA](/tr/mobile/) her iki adımı da anlatır.
+
+## Docker
+
+Her sürüm web uygulamasını Linux x86_64 ve ARM64 için `ghcr.io/openchamber/openchamber` adlı bir konteyner imajı olarak yayınlar. İmaj OpenCode'u içerir ve root olmayan bir kullanıcıyla çalışır. Konteyner kendi dışına da dinlediği için bir arayüz parolasına ihtiyaç duyar:
+
+```bash
+docker run -d --name openchamber -p 127.0.0.1:3000:3000 \
+  -e OPENCHAMBER_UI_PASSWORD=be-creative-here \
+  -v openchamber-config:/home/openchamber/.config \
+  -v openchamber-data:/home/openchamber/.local \
+  -v openchamber-ssh:/home/openchamber/.ssh \
+  -v openchamber-workspaces:/home/openchamber/workspaces \
+  ghcr.io/openchamber/openchamber:latest
+```
+
+`http://localhost:3000` adresini açın. Birimler, konteyneri değiştirdiğinizde ayarları, oturumları, SSH anahtarını ve projelerinizi korur; projeleri `/home/openchamber/workspaces` içine klonlayın. `latest` en yeni sürümdür. Belirli bir sürüme sabitlemek için sürüm numarasını etiket olarak kullanın, örneğin `:2.8.0`.
+
+## Nix
+
+NixOS'ta ya da Nix kurulu herhangi bir Linux'ta OpenChamber deposundaki flake aynı uygulamaları derler:
+
+```bash
+nix run github:openchamber/openchamber        # web server on http://localhost:3000
+nix run github:openchamber/openchamber#gui    # desktop app
+```
+
+Flake ayrıca `packages.openchamber` ve `packages.openchamber-desktop` paketlerini, ayrıca `host`, `port`, `openFirewall` ve `uiPasswordFile` seçenekleri olan bir `nixosModules.openchamber` systemd modülünü sunar. Parola dosyası systemd'nin `LoadCredential` özelliğiyle okunur, bu yüzden root'a ait 0400 izinli bir gizli dosya varsayılan dinamik kullanıcıyla çalışır.
+
+Güncellemeler flake üzerinden gelir. Bir Nix store yolu kendini güncelleyemediği için paketlenmiş OpenCode CLI'ın uygulama içi güncelleyicisi kapalıdır; güncellemek için flake'i çekip yeniden derleyin.

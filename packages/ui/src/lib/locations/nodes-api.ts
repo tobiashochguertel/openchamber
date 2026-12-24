@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { machineIcon, type MachineIconId } from './machine-icons';
 
 const nodesPath = '/api/openchamber/nodes';
 const routeKind = z.enum(['direct', 'ssh', 'relay']);
@@ -19,6 +20,7 @@ const satelliteProject = z.object({
   keptFiles: z.array(z.string()).optional(),
 });
 const machine = z.object({
+  icon: machineIcon.optional().catch(undefined),
   id: z.string(),
   linked: z.boolean().default(true),
   removal: z.literal('pending').nullable().default(null),
@@ -27,6 +29,7 @@ const machine = z.object({
   source: z.string(),
   routes: z.array(z.object({ kind: routeKind, label: z.string(), url: z.string().nullable().optional() })),
   auto: z.boolean(),
+  agents: z.boolean().default(true),
   addedAt: z.string(),
   lastSeenAt: z.string().nullable(),
   last: z.object({ version: z.string(), platform: z.string(), capabilities: z.array(z.string()) }).nullable(),
@@ -90,7 +93,7 @@ export function addMachine(input: AddMachineRequest) {
   });
 }
 
-export function updateMachine(id: string, input: { name: string } | { auto: boolean } | { slots: number }) {
+export function updateMachine(id: string, input: { name: string } | { auto: boolean } | { agents: boolean } | { slots: number } | { icon: MachineIconId }) {
   return request(machinePath(id), z.object({ ok: z.literal(true) }), {
     method: 'PATCH',
     body: JSON.stringify(input),

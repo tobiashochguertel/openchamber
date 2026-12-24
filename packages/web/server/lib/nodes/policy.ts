@@ -1,11 +1,16 @@
 import { areRemoteMachineFilesBlocked, REMOTE_MACHINE_FILES_BLOCKED_ERROR, ENTERPRISE_MODE_ERROR, isEnterpriseMode, isProviderConnectRequest, routeSegments } from '../enterprise-mode.js';
+import { isRecord } from '../shared/object-guards.js';
+import type { JsonValue } from '../event-stream/contracts.js';
+import type { ControlInput } from '../openchamber-control/contracts.js';
 import { isProviderLogoWrite, matchesProviderAction } from '../appearance/provider-logo-id.js';
 import { NODE_AGENT_ROUTE } from './agent-actions.js';
+import { admittedSessionOf } from './push-rule.js';
 
 export const HOST_ONLY_ROUTES = Object.freeze([
   '/api/auth',
   '/api/client-auth',
   '/api/config/settings',
+  '/api/environment',
   '/api/config/themes',
   '/api/themes',
   '/api/push',
@@ -34,9 +39,11 @@ const INTERNAL_NODE_ROUTES = [
   '/api/openchamber/node/workflow-agent',
   '/api/openchamber/node/outbox',
   '/api/openchamber/node/slots',
+  '/api/openchamber/node/icon',
   '/api/openchamber/node/satellite',
   '/api/openchamber/node/projects/files',
   '/api/openchamber/node/session-move',
+  '/api/openchamber/node/secret',
 ];
 
 const READ_METHODS = new Set(['GET', 'HEAD']);
@@ -67,6 +74,13 @@ export const isMachineSignInRoute = (method: string, pathname: string) =>
 export const isProviderToggle = (method: string, pathname: string) =>
   method === 'PUT' && /^api\/provider\/[^/]+\/disabled$/i.test(routeSegments(pathname)?.join('/') ?? '');
 
+export const marksHubRoute = (method: string, pathname: string) => admittedSessionOf(method, pathname) !== null || isMachineSignInRoute(method, pathname) || isProviderToggle(method, pathname)
+  || /^\/api\/(?:browser-control\/|openchamber\/secret\/)/i.test(pathname)
+  || /^\/api\/(?:routing|environment)(?:\/|$)/i.test(pathname)
+  || /^\/api\/quota\/(?:credentials(?:\/|$)|[^/]+\/(?:gift-reset|limit-resets?)(?:\/|$))/i.test(pathname)
+  || /^\/api\/config\/plugins(?:\/|$)/i.test(pathname)
+  || /^\/api\/(?:provider\/[^/]+\/source|config(?:\/mcp(?:\/[^/]+)?)?)\/?$/i.test(pathname);
+
 export const isClassifierWrite = (method: string, pathname: string) =>
   !READ_METHODS.has(method) && /^api\/(?:config\/machine-classification|routing)\/(?:token|classifier)(?:\/|$)/i.test(routeSegments(pathname)?.join('/') ?? '');
 
@@ -76,11 +90,16 @@ export const isMachineProviderSetup = (method: string, pathname: string) =>
 const QUOTA_FAMILY = /^api\/quota(?:\/|$)/i;
 const QUOTA_READ = /^\/api\/quota\/(?!credentials$)[a-z0-9][a-z0-9.-]{0,63}$/i;
 const QUOTA_GIFT_RESET = /^\/api\/quota\/(?!credentials\/)[a-z0-9][a-z0-9.-]{0,63}\/gift-reset\/use$/i;
+const QUOTA_LIMIT_RESETS = /^\/api\/quota\/(?!credentials\/)[a-z0-9][a-z0-9.-]{0,63}\/limit-resets$/i;
+const QUOTA_LIMIT_RESET_USE = /^\/api\/quota\/(?!credentials\/)[a-z0-9][a-z0-9.-]{0,63}\/limit-reset\/use$/i;
 
 export const isQuotaRoute = (pathname: string) =>
   QUOTA_FAMILY.test(routeSegments(pathname)?.join('/') ?? '') || pathname.toLowerCase().startsWith('/api/quota');
 
 export const isQuotaGiftReset = (method: string, pathname: string) => method.toUpperCase() === 'POST' && QUOTA_GIFT_RESET.test(pathname);
+
+export const isQuotaLimitReset = (method: string, pathname: string) =>
+  (method.toUpperCase() === 'GET' && QUOTA_LIMIT_RESETS.test(pathname)) || (method.toUpperCase() === 'POST' && QUOTA_LIMIT_RESET_USE.test(pathname));
 
 const isMachineQuotaRead = (method: string, pathname: string) => method.toUpperCase() === 'GET' && QUOTA_READ.test(pathname);
 
@@ -120,6 +139,11 @@ export function machineReadPath(method: string, pathname: string) {
   return pathname;
 }
 
+export function squadArtifactRefusal(action: JsonValue | undefined, input: JsonValue | ControlInput | undefined): NodeRouteRefusal | null {
+  if (action !== 'lead.poolDetails' || !isRecord(input) || !('artifactId' in input) || !areRemoteMachineFilesBlocked()) return null;
+  return { status: 403, code: 'enterprise_mode', message: 'The administrator turned off sharing squad attachments between machines.' };
+}
+
 export const classifyNodeRoute = (method: string, pathname: string): NodeRouteRefusal | null => {
   if (/^api\/browser-control\/(?:uploads\/|capture-result$)/i.test(routeSegments(pathname)?.join('/') ?? '') && areRemoteMachineFilesBlocked()) {
     return { status: 403, code: 'enterprise_mode', message: REMOTE_MACHINE_FILES_BLOCKED_ERROR };
@@ -134,7 +158,7 @@ export const classifyNodeRoute = (method: string, pathname: string): NodeRouteRe
     return { status: 403, code: 'host_only_route', message: 'Check for and start a machine\'s update with GET node/update-check and POST node/update-install.' };
   }
   if (isQuotaRoute(pathname)) {
-    if (isQuotaGiftReset(method, pathname)) return isEnterpriseMode() ? { status: 403, code: 'enterprise_mode', message: ENTERPRISE_MODE_ERROR } : null;
+    if (isQuotaGiftReset(method, pathname) || isQuotaLimitReset(method, pathname)) return isEnterpriseMode() ? { status: 403, code: 'enterprise_mode', message: ENTERPRISE_MODE_ERROR } : null;
     if (isMachineQuotaRead(method, pathname)) return null;
     return { status: 403, code: 'host_only_route', message: 'Set up usage credentials in OpenChamber on that machine itself.' };
   }

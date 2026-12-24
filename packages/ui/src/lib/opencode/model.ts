@@ -13,6 +13,8 @@ import type {
   IntegrationKeyMethod as IntegrationKeyMethodWire,
   IntegrationOAuthMethod as IntegrationOAuthMethodWire,
   JsonValue,
+  McpAppCallResult as McpAppCallResultWire,
+  McpResourceContent,
   McpServer,
   ModelInfo,
   ModelRef,
@@ -29,7 +31,7 @@ import type {
 } from "@opencode/client"
 
 
-export type Agent = Omit<AgentInfo, "name"> & { name: string; displayName: string }
+export type Agent = Omit<AgentInfo, "name"> & { name: string; displayName: string; native?: boolean }
 export type Command = CommandInfo
 export type Skill = SkillInfo
 export type Provider = ProviderInfo
@@ -44,6 +46,8 @@ export type FormWhen = FormWhenWire
 export type PermissionEffect = PermissionEffectWire
 export type Model = ModelInfo
 export type McpServerStatus = McpServer
+export type McpAppResource = McpResourceContent
+export type McpAppCallResult = McpAppCallResultWire
 export type Vcs = { branch?: string; defaultBranch?: string }
 
 export type Project = {
@@ -109,6 +113,7 @@ export type Session = {
     created: number
     updated: number
     idle?: number
+    busy?: number
     viewed?: number
     archived?: number
   }

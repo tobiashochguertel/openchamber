@@ -1,5 +1,5 @@
 import { canReuseManagedOpenCodePreflight } from './opencode-readiness.mjs';
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeTheme, net as electronNet, Notification, powerMonitor, powerSaveBlocker, protocol, screen, session, shell, systemPreferences, webContents } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, MessageChannelMain, nativeImage, nativeTheme, net as electronNet, Notification, powerMonitor, powerSaveBlocker, protocol, screen, session, shell, systemPreferences, webContents } from 'electron';
 import contextMenu from 'electron-context-menu';
 import log from 'electron-log/main.js';
 import dgram from 'node:dgram';
@@ -13,17 +13,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import updaterPkg from 'electron-updater';
 import { createDesktopIdleUpdate } from './idle-update-window.mjs';
+import { createKeepAwake, createWindowsStayAwake, watchLocalWork } from './keep-awake.mjs';
+import { attachSystemIdleMonitor, readSystemIdleState } from './system-idle.mjs';
 import { installDownloadedDesktopUpdate } from './update-install.mjs';
+import { makeAppImageInstallAtomic } from './appimage-install.mjs';
 import { z } from 'zod';
 import { ElectronSshManager } from './ssh-manager.mjs';
-import { createDesktopMachines } from './desktop-machines.mjs';
+import { createDesktopMachines, desktopHostChoices } from './desktop-machines.mjs';
 import { collectLocalFileDiagnostics, collectSshBufferDiagnostics } from '@openchamber/web/server/lib/diagnostics/local-files.js';
 import { mutateDesktopSettings } from './settings-writer.mjs';
 import { captureQuakeRestoreState, clearQuakeState, persistMainWindowState, quakeCloseSnapshot } from './window-state.mjs';
 import { createContextWindowController } from './context-window-controller.mjs';
 import { createClientTokenSharing } from './client-token-sharing.mjs';
 import { createWindowGeometryState } from './window-geometry-state.mjs';
-import { attachWindowEvents, isNativeWindowVisible } from './window-events.mjs';
+import { attachWindowEvents, isNativeWindowVisible, setWindowTheme } from './window-events.mjs';
 import { createTrayController, createTrayLocaleRouter } from './tray.mjs';
 import { buildDockMenuTemplate, buildUnreadJumpList, isJumpListSessionId } from './dock-menu.mjs';
 import { createSessionLinkGate } from './session-link-gate.mjs';
@@ -31,14 +34,18 @@ import { applyDevDockIdentity, applyDockBadge } from './dev-dock-identity.mjs';
 import { attachDevWindowTape } from './dev-window-tape.mjs';
 import { resolveManagedOpenCodeCwd } from './opencode-cwd.mjs';
 import { stopEmbeddedServer } from './server-shutdown.mjs';
+import { DETACH_SERVER_LIMIT_MS, createQuitLifecycle, raceWithTimeout, settleBestEffort } from './quit-lifecycle.mjs';
+import { SSH_SHUTDOWN_REMOTE_BUDGET_MS, tearDownSshLocally } from './ssh-command-runner.mjs';
 import { launchDetachedOpenCodeKiller } from './opencode-killer.mjs';
 import { createQuitRisk } from './quit-risk.mjs';
+import { createUnsavedPageGuard } from './unsaved-page-guard.mjs';
 import { createDesktopServerService, isServerServiceEnabled, resolveNotifierPath, serverServiceSwitch, serviceAnswers, resolveServiceEntry, serviceBuildId, stopRunningService } from './server-service/desktop.mjs';
 import { createBackgroundServer, createServerServiceCommands } from './server-service/background.mjs';
 import { createMacLoginAgent, reconcileMacLoginItems } from './server-service/login-agent.mjs';
-import { createNativeNotifier, createPermissionRequest, requestPermissionWhilePresent } from './server-service/notifier.mjs';
+import { createPermissionRequest, requestPermissionWhilePresent } from './server-service/notifier.mjs';
+import { createHelperNotifications } from './helper-notifications.mjs';
 import { createNotificationClicks, NOTIFICATION_LINK_TYPE } from './notification-clicks.mjs';
-import { createBackgroundWindowClose, FLUSH_WINDOW_STATE, isLastVisibleMacWindow, requiresDesktopTrayListener, retainWindowRuntimes, targetForWindowReopen, updateWindowRuntime } from './background-window-close.mjs';
+import { createBackgroundWindowClose, FLUSH_WINDOW_STATE, isLastVisibleMacWindow, bootAddressForWindow, bootRuntimeForWindow, requiresDesktopTrayListener, retainWindowRuntimes, targetForWindowReopen, updateWindowRuntime } from './background-window-close.mjs';
 import { createBackgroundWindowNotifications } from './background-window-notifications.mjs';
 import { ensureToastActivatorShortcut, resolveStartMenuShortcutPath } from './windows-toast-shortcut.mjs';
 import { serverServiceLabel } from './server-service/locales.mjs';
@@ -46,6 +53,8 @@ import { DEFAULT_DESKTOP_PORT, LOOPBACK_BIND_HOST, applyLocalServerEnv, isPortFr
 import { describeStartupEnvironmentOverrides, resolveStartupUrlProbePlan } from './startup-url-selection.mjs';
 import { clearAppCache } from './app-cache.mjs';
 import { hideWindow, isWindowHidePending, showWindow } from './window-hide.mjs';
+import { macTrafficLightPosition, macosMajorVersion } from './macos-titlebar.mjs';
+import { attachMacTrafficLightRefreshers, setMacTrafficLightHeaderHeight } from './window-traffic-lights.mjs';
 import { parseExternalUrl } from './external-url-policy.mjs';
 import { createBrowserPanelDriver } from './browser-panel-driver.mjs';
 import {
@@ -65,13 +74,11 @@ import {
   installStartupMarkSink,
   isDev,
   isMacMenuBarEnabled,
-  macTrafficLightPosition,
-  macosMajorVersion,
   readLoginItemSettings,
   readSettingsRoot,
   readPreferredLocale,
   readThemeSource,
-  resolveMainWindowBounds,
+  resolveMainWindowBounds, resolveRestoredWindowBounds,
   resolveBrowserPanelPreloadPath,
   resolvePreloadPath,
   resolveSplashBackgroundColor,
@@ -83,8 +90,7 @@ import {
   startupStartedAt,
   takeDeferredAppEvents,
   takeEarlyWindow,
-  usesFramelessChrome,
-  usesLinuxNativeFrame,
+  buildWindowChromeOptions, linuxWindowBlur, takeOverQuitSignal,
   wasEarlyWindowClosed,
 } from './early-startup.mjs';
 import { sanitizeRuntimeRequestHeaders } from './runtime-request-headers.mjs';
@@ -99,21 +105,22 @@ import { createBrowserPanelWindowOpen } from './browser-panel-window-open.mjs';
 import { createBrowserPanelChallenges } from './browser-panel-challenges.mjs';
 import { COMMANDS_SAFE_FOR_REMOTE, isSplashColor, parseTrayLocale, redactHostsConfigForRemote } from './remote-page-policy.mjs';
 import { connectDefaultSshInstanceAtStartup, resolveDefaultSshInstanceId } from './startup-ssh.mjs';
-import { findReusableHostWindowIndex, normalizeNotificationInput, notificationOpenSessionPayload, readDeepLinkQueryParam, readTrimmedString, sessionDeepLinkTarget, workflowRunDeepLink, workflowRunLinkTarget, trackerItemClickArguments, resolveHostEntryForRuntimeKey, resolveWindowHostId, stampForwardedNotification, windowRouteEvent, withWindowRoute, deepLinkHostForRuntimeKey } from './notification-host-routing.mjs';
+import { findReusableHostWindowIndex, hostReuseCandidate, normalizeNotificationInput, notificationOpenSessionPayload, notificationTargetDeepLink, readDeepLinkQueryParam, readTrimmedString, runtimeKeyForDeepLinkHost, sessionDeepLinkTarget, trackerItemClickArguments, resolveHostEntryForRuntimeKey, resolveWindowHostId, stampForwardedNotification, windowRouteEvent, withWindowRoute, deepLinkHostForRuntimeKey } from './notification-host-routing.mjs';
 import { createTrackerItemClicks } from './notification-tracker-item.mjs';
-import { createWorkflowRunClicks } from './notification-workflow-run.mjs';
+import { createDesktopTargetClicks } from './notification-extension.mjs';
 import { isPackagedUiRuntimeRequest } from './packaged-ui-routing.mjs';
 import { openWindowProjectInSshEditor } from './ssh-editor-url.mjs';
-import { RUNTIME_CONFIG_SCRIPT, RUNTIME_CONFIG_SCRIPT_PATHNAME, createRuntimeConfigGate, injectRuntimeConfig, isRuntimeConfigFrame } from './packaged-runtime-config.mjs';
+import { RUNTIME_CONFIG_SCRIPT, RUNTIME_CONFIG_SCRIPT_PATHNAME, createRuntimeConfigGate, injectRuntimeConfig, isRuntimeConfigFrame, readPackagedWindowRuntimeConfig, windowCredentials } from './packaged-runtime-config.mjs';
 import { settleMainProcessCompileCache } from './compile-cache.mjs';
 import { probeDirectHostWithRetry } from './host-probe-policy.mjs';
 import { probeElectronHostWithDeadline } from './electron-host-probe.mjs';
 import { requestRemoteHostUpdate } from './remote-host-update.mjs';
 import { assertUpdaterCapability, enableMacosDirectContentsUpdates, readLinuxPackageType } from './updater-capability.mjs';
-import { relaunchAfterExit } from './linux-relaunch.mjs';
+import { relaunchInstalledApp, runsFromAppImage } from './linux-relaunch.mjs';
 import { installLinuxPackage } from './linux-package-install.mjs';
-import { checkForDesktopUpdate, markDesktopUpdateDownloaded } from './updater-check.mjs';
-import { createSystemShutdownTracker, downloadDesktopUpdateWithProgress, handleDesktopUpdatePreferenceCommand, isAutoUpdateSupported, readAutoUpdateEnabled, startBackgroundDesktopUpdateDownload, tryInstallUpdateOnQuit } from './auto-update.mjs';
+import { checkForDesktopUpdate } from './updater-check.mjs';
+import { createUpdateTransfer } from './update-transfer.mjs';
+import { createSystemShutdownTracker, downloadDesktopUpdateWithProgress, handleDesktopUpdatePreferenceCommand, isAutoUpdateSupported, planQuitUpdate, readAutoUpdateEnabled, startBackgroundDesktopUpdateDownload, tryInstallUpdateOnQuit } from './auto-update.mjs';
 import { resolveUpdaterChannel } from './updater-channel.mjs';
 import { convertShortcutComboToAccelerator, MINI_CHAT_GLOBAL_SHORTCUT_SETTING_KEY, normalizeStoredShortcutCombo, selectMiniChatGlobalShortcutAction } from './mini-chat-global-shortcut.mjs';
 import {
@@ -132,6 +139,8 @@ import { menuAccelerator, normalizeMenuShortcuts } from './menu-shortcuts.mjs';
 import { contextMenuItems, createCopyLinkMenuHook } from './context-menu-clipboard.mjs';
 import { cancelInterruptedDownloads } from './download-interrupt.mjs';
 import { createCopyMenuAction } from './menu-copy-action.mjs';
+import { createFileDownloadSink } from './file-download-sink.mjs';
+import { replaceFileWithRetry } from './windows-file-replace.mjs';
 import {
   CANARY_MIRROR_UPDATER_FEED,
   CANARY_UPDATER_FEED,
@@ -160,15 +169,15 @@ import { reconcileAppImageDesktopEntry } from './linux-desktop-entry.mjs';
 import { unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
 import { keepSessionCookies } from './browser-panel-cookies.mjs';
 import {
-  applyBrowserPanelUserAgent, keepCameraFromAppWindows,
-  browserPanelPermissionAuditDetails,
+  applyBrowserPanelUserAgent, browserPanelUserAgentOptions, keepCameraFromAppWindows,
+  browserPanelPermissionAuditDetails, resolveBrowserPanelContents as requireBrowserPanelContents,
   shouldAllowBrowserPanelPermission,
 } from './browser-panel-security.mjs';
 import { browserPanelKeyAction, browserPanelMouseAction, runBrowserPanelAction } from './browser-panel-navigation.mjs';
 import { isSpaceId, spaceIdOfPreviewPartition, spacePreviewPartition, spacePreviewProxyConfig } from './space-preview.mjs';
-import { attachWindowNavigationGuards } from './window-navigation-guards.mjs';
+import { attachWindowNavigationGuards, findSavedHostForUrl, opensHostWindow } from './window-navigation-guards.mjs';
 import { createRelayDevTunnelBridge, tunnelTargetOf } from './relay-dev-tunnel.mjs';
-import { parsePairingDeepLink } from './pairing-deep-link.mjs';
+import { connectDeepLinkPrompt, parsePairingDeepLink } from './pairing-deep-link.mjs';
 import { INSTALL_LINK_TYPES, installLinkEvent, installLinkUrl, takePendingInstalls } from './install-links.mjs';
 import { attachRendererRecovery, takeSafeStart } from './renderer-recovery.mjs';
 import { initializeMainProcessLog } from './main-process-log.mjs';
@@ -177,6 +186,7 @@ import { fetchUpdateNotes } from '@openchamber/web/server/lib/changelog/update-n
 import { compareVersions } from '@openchamber/web/server/lib/version-order.js';
 import { applyConnectAttemptTimeout } from '@openchamber/web/server/lib/network-defaults.js';
 import { isNetworkAccessBlocked } from '@openchamber/web/server/lib/enterprise-mode.js';
+import { createRemoteHostsPolicy } from './remote-hosts-policy.mjs';
 import { createDesktopLocalClientToken } from '@openchamber/web/server/lib/client-auth/desktop-local-token.js';
 import { createLocalRuntimePreflight, desktopManagedProcessRegistryId } from './local-runtime-preflight.mjs';
 
@@ -292,7 +302,7 @@ const GITHUB_FEATURE_REQUEST_URL = 'https://github.com/openchamber/openchamber/i
 const DISCORD_INVITE_URL = 'https://discord.gg/ZYRSdnwwKA';
 const INSTALLED_APPS_CACHE_TTL_SECS = 60 * 60 * 24;
 const INSTALLED_APPS_CACHE_FILE = 'discovered-apps.json';
-const INSTALLED_APPS_CACHE_VERSION = 3;
+const INSTALLED_APPS_CACHE_VERSION = 4;
 const LINUX_DESKTOP_ENTRIES_CACHE_TTL_MS = 30_000;
 const { autoUpdater } = updaterPkg;
 
@@ -337,33 +347,14 @@ const state = {
   trayController: null,
   trayFocusListener: null,
   lastFocusedWindowId: null,
-  keepAwakeBlockerId: null,
 };
 
-const setDesktopKeepAwakeActive = (enabled) => {
-  const currentId = state.keepAwakeBlockerId;
-  const isActive = Number.isInteger(currentId) && powerSaveBlocker.isStarted(currentId);
-
-  if (enabled) {
-    if (!isActive) {
-      state.keepAwakeBlockerId = powerSaveBlocker.start('prevent-app-suspension');
-    }
-    return Number.isInteger(state.keepAwakeBlockerId) && powerSaveBlocker.isStarted(state.keepAwakeBlockerId);
-  }
-
-  if (isActive) {
-    powerSaveBlocker.stop(currentId);
-  }
-  state.keepAwakeBlockerId = null;
-  return false;
-};
-
-const readDesktopKeepAwakeStatus = () => {
-  const enabled = readSettingsRoot().desktopKeepAwakeEnabled === true;
-  const currentId = state.keepAwakeBlockerId;
-  const active = Number.isInteger(currentId) && powerSaveBlocker.isStarted(currentId);
-  return { supported: true, enabled, active };
-};
+const keepAwake = createKeepAwake({
+  blocker: process.platform === 'win32' ? createWindowsStayAwake({ log }) : powerSaveBlocker,
+  power: powerMonitor,
+  watch: (report) => watchLocalWork(() => state.sidecarUrl, readDesktopLocalClientToken, report),
+  save: (mutate) => mutateSettingsRoot(mutate),
+});
 
 const readDesktopMinimizeToTrayStatus = () => {
   const supported = process.platform === 'win32' || process.platform === 'linux';
@@ -397,13 +388,13 @@ const reconcileMacLoginItem = () => reconcileMacLoginItems({ app, agent: macLogi
 
 const shutdownBackgroundServices = () => {
   if (!state.backgroundShutdownPromise) {
-    setDesktopKeepAwakeActive(false);
+    keepAwake.dispose();
     shellEnvironmentAbort.abort();
-    state.backgroundShutdownPromise = Promise.all([
+    state.backgroundShutdownPromise = settleBestEffort([
       startShellEnvironmentProbe().catch(() => {}),
       killSidecar(),
       shutdownSshSessions(),
-    ]).finally(() => {
+    ], (reason) => log.warn('[electron] background service shutdown error:', reason)).finally(() => {
       state.backgroundShutdownComplete = true;
     });
   }
@@ -416,7 +407,7 @@ const shutdownSshSessions = async () => {
     return;
   }
 
-  state.sshShutdownPromise = sshManager.shutdownAll().catch((error) => {
+  state.sshShutdownPromise = sshManager.shutdownAll({ remoteBudgetMs: SSH_SHUTDOWN_REMOTE_BUDGET_MS }).catch((error) => {
     log.warn('[electron] failed to stop SSH sessions:', error);
   }).finally(() => {
     state.sshShutdownPromise = null;
@@ -441,10 +432,7 @@ const flushRendererStorage = async () => {
     .catch((error) => {
       log.warn('[electron] browser panel cookie flush before quit failed:', error);
     }));
-  await Promise.race([
-    Promise.all([...pages, ...panelCookies]),
-    new Promise((resolve) => setTimeout(resolve, RENDERER_STORAGE_FLUSH_TIMEOUT_MS)),
-  ]);
+  await raceWithTimeout(Promise.all([...pages, ...panelCookies]), RENDERER_STORAGE_FLUSH_TIMEOUT_MS);
   for (const storageSession of [session.defaultSession, ...browsingSessions]) {
     try {
       storageSession.flushStorageData();
@@ -488,9 +476,9 @@ const prepareForQuit = () => {
     }
   }
 
-  setDesktopKeepAwakeActive(false);
+  keepAwake.dispose();
 
-  return Promise.all([flushRendererStorage(), shutdownBackgroundServices(), windowGeometryState.settled()]);
+  return settleBestEffort([flushRendererStorage(), fileDownloadSink.abortAll(), shutdownBackgroundServices(), windowGeometryState.settled()], (reason) => log.warn('[electron] quit cleanup task failed:', reason));
 };
 
 const isLinuxPackageInstall = () => process.platform === 'linux'
@@ -499,93 +487,66 @@ const isLinuxPackageInstall = () => process.platform === 'linux'
 
 const devRelaunchExitCode = Number(process.env.OPENCHAMBER_ELECTRON_DEV_RELAUNCH_EXIT_CODE) || null;
 
-const relaunchApp = () => {
-  if (devRelaunchExitCode) return devRelaunchExitCode;
-  if (isLinuxPackageInstall()) relaunchAfterExit();
-  else app.relaunch();
-  return 0;
-};
+const relaunchApp = () => devRelaunchExitCode || relaunchInstalledApp({ app, isLinuxPackageInstall });
 
-const systemShutdown = createSystemShutdownTracker({ log, onCommitted: () => { state.quitRequested = true; } });
+const systemShutdown = createSystemShutdownTracker({
+  log,
+  onCommitted: (source) => {
+    state.quitRequested = true;
+    if (!quitLifecycle.escalateForSystemShutdown(source) && state.updateInstallPending) void performConfirmedQuit({ installOnQuit: false });
+  },
+});
+const unsavedPageGuard = createUnsavedPageGuard({
+  getLocale: () => appMenuLocale, getWindows: () => BrowserWindow.getAllWindows(), log,
+  revealWindow: (win) => { showWindow(win); win.focus(); },
+  showMessageBoxSync: (win, options) => (win && !win.isDestroyed() ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)),
+  showMessageBox: (win, options) => (win && !win.isDestroyed() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)),
+});
 
-const performConfirmedQuit = async ({ relaunch = false, installOnQuit = true } = {}) => {
-  if (state.updateInstallPending) {
-    log.info('[electron] quit suppressed: update install owns the exit');
-    return;
-  }
-  if (state.quitInProgress) return;
-  state.quitInProgress = true;
-  backgroundWindowNotifications.stop();
-  const osShuttingDown = systemShutdown.isActive();
-  const effectiveInstallOnQuit = installOnQuit && !osShuttingDown;
-  log.info('[electron] quit started', { pid: process.pid, relaunch, installOnQuit: effectiveInstallOnQuit, systemShutdown: osShuttingDown });
-  const installAfterQuit = !relaunch && effectiveInstallOnQuit && state.pendingUpdate?.downloaded === true && isDesktopAutoUpdateEnabled();
-  if (installAfterQuit) state.stopServerOnQuit = true;
+const quitUpdateCandidate = () => state.pendingUpdate?.downloaded && isDesktopAutoUpdateEnabled()
+  && isAutoUpdateSupported({ app, isLinuxPackageInstall }) ? state.pendingUpdate : null;
 
+const deferredFile = () => path.join(app.getPath('userData'), 'deferred-update');
+const releaseKey = (version) => `${APP_VERSION}:${state.updaterChannel}:${version}`;
+const wasDeferred = (version) => {
   try {
-    await prepareForQuit();
-  } catch (error) {
-    log.warn('[electron] background shutdown failed:', error);
-  } finally {
-    if (installAfterQuit && !systemShutdown.isActive() && tryInstallUpdateOnQuit({ app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall, onFallbackExit: () => app.exit(0) })) return;
-    app.exit(relaunch ? relaunchApp() : 0);
-  }
+    return fs.readFileSync(deferredFile(), 'utf8') === releaseKey(version);
+  } catch { return false; }
 };
+
+const quitLifecycle = createQuitLifecycle({
+  state, systemShutdown, prepareForQuit, relaunchApp, log, quitUpdateCandidate,
+  keepsServerAfterQuit: () => keepsServerAfterQuit(),
+  saveDeferral: (release) => fs.writeFileSync(deferredFile(), releaseKey(release.version)),
+  tryInstallUpdateOnQuit: () => tryInstallUpdateOnQuit({ app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall, onFallbackExit: () => app.exit(0) }),
+  onForcedExit: () => tearDownSshLocally(sshManager),
+  exitApp: (code) => app.exit(code),
+  onQuitStart: () => backgroundWindowNotifications.stop(),
+});
+const performConfirmedQuit = (options) => quitLifecycle.performConfirmedQuit(options);
 
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(signal, () => {
+  takeOverQuitSignal(signal, () => {
     log.info('[electron] quit signal received', { pid: process.pid, signal });
-    void performConfirmedQuit({ installOnQuit: false });
+    void performConfirmedQuit({ installOnQuit: false, escalateIfInProgress: true });
   });
 }
 
-const requestQuitWithConfirmation = async ({ stopServer = false } = {}) => {
-  const proceed = () => {
-    if (stopServer) state.stopServerOnQuit = true;
-    return performConfirmedQuit();
-  };
-  const installsUpdate = state.pendingUpdate?.downloaded === true && isDesktopAutoUpdateEnabled();
-  if (!stopServer && !installsUpdate && keepsServerAfterQuit()) return proceed();
-  await quitRisk.refresh();
+const confirmUserExit = ({ stopServer = false, checkQuitRisk = true, isCurrent } = {}) => unsavedPageGuard.confirmUserExit({
+  state, quitRisk, isCurrent,
+  shouldCheckRisk: checkQuitRisk && (stopServer || !keepsServerAfterQuit()),
+});
 
-  if (!quitRisk.requiresConfirmation()) {
-    proceed();
-    return;
-  }
+const confirmUnsavedPages = async (isCurrent) => !unsavedPageGuard.hasAny() || confirmUserExit({ checkQuitRisk: false, isCurrent });
 
-  if (state.quitConfirmationPending) {
-    return;
-  }
-  state.quitConfirmationPending = true;
-
-  const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
-  const visible = windows.find((window) => window.isVisible());
-  if (!visible) {
-    const hidden = windows.find((window) => !window.isVisible());
-    if (hidden) {
-      showWindow(hidden);
-      hidden.focus();
-    }
-  }
-
-  try {
-    const result = await dialog.showMessageBox({
-      type: 'warning',
-      title: 'Quit OpenChamber?',
-      message: 'Quit OpenChamber?',
-      detail: quitRisk.message(),
-      buttons: ['Quit', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1,
-    });
-    state.quitConfirmationPending = false;
-    if (result.response === 0) {
-      proceed();
-    }
-  } catch (error) {
-    state.quitConfirmationPending = false;
-    log.warn('[electron] quit confirmation dialog failed:', error);
-  }
+const requestQuitWithConfirmation = async ({ stopServer = false, relaunch = false, installOnQuit = true } = {}) => {
+  const candidate = !relaunch && installOnQuit ? quitUpdateCandidate() : null;
+  const plan = await planQuitUpdate({ release: candidate, keepRunning: !stopServer && keepsServerAfterQuit(), server: state.serverHandle });
+  if (!(await confirmUserExit({ stopServer: stopServer || plan === 'install', checkQuitRisk: !relaunch }))) return false;
+  if (stopServer) state.stopServerOnQuit = true;
+  state.quitConfirmed = true; state.quitRequested = true; closeAllDevTunnels();
+  await performConfirmedQuit({ relaunch, installOnQuit, candidate, deferred: plan === 'defer' });
+  return true;
 };
 
 const askLocalMachines = (method, pathname) => {
@@ -594,7 +555,19 @@ const askLocalMachines = (method, pathname) => {
   void fetch(new URL(pathname, localUrl), { method, headers: { authorization: `Bearer ${readDesktopLocalClientToken()}`, 'content-type': 'application/json' }, body: method === 'POST' ? '{}' : undefined }).catch(() => undefined);
 };
 const desktopMachines = createDesktopMachines({ settingsFilePath: settingsFilePath(), sanitizeSshInstance: (instance) => sshManager.sanitizeInstance(instance), onWindowsChanged: () => askLocalMachines('POST', '/api/openchamber/nodes/link'), onMachinesRemoved: (ids) => ids.forEach((id) => askLocalMachines('DELETE', `/api/openchamber/nodes/${id}?pending=1`)), log });
-const sshManager = new ElectronSshManager({ settingsFilePath: settingsFilePath(), appVersion: APP_VERSION, emit: (event, detail) => emitToAllWindows(event, detail), store: desktopMachines.sshStore, onForwardReady: () => askLocalMachines('POST', '/api/openchamber/nodes/link') });
+const remoteHosts = createRemoteHostsPolicy({
+  localHostId: LOCAL_HOST_ID, BrowserWindow, dialog, log, showWindow: (window) => showWindow(window),
+  hasLocalServer: () => Boolean(state.sidecarUrl), exitApp: () => app.quit(),
+  isLocalUrl: (url) => isLocalRuntimeUrl(url), isPackagedUiUrl: (url) => url.startsWith(`${packagedUiOrigin()}/`),
+  localUiUrl: () => (shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : state.localUiUrl || state.sidecarUrl || ''),
+  localRuntimeConfig: () => ({ apiBaseUrl: state.sidecarUrl || '', clientToken: readDesktopLocalClientToken(), requestHeaders: {}, relayHostId: '' }),
+  mainWindow: () => state.mainWindow, allWindows: () => BrowserWindow.getAllWindows(), switchMainWindowToLocal: () => switchToHostById(LOCAL_HOST_ID),
+  openLocalWindow: () => createAdditionalWindow(shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : state.localUiUrl || state.sidecarUrl, {}), stopSshTunnels: () => sshManager.shutdownAll(),
+  drainHostActions: () => pendingHostActions.splice(0, pendingHostActions.length), readStoredDefaultHostId: () => readDesktopHostsConfig().defaultHostId,
+  isConfiguredHostUrl: (url) => Boolean(findConfiguredHostForUrl(url)), openExternal: (url) => shell.openExternal(url),
+  connectPrompt: (pairing) => connectDeepLinkPrompt(appMenuLocale, pairing),
+});
+const sshManager = remoteHosts.guardSshManager(new ElectronSshManager({ settingsFilePath: settingsFilePath(), appVersion: APP_VERSION, emit: (event, detail) => emitToAllWindows(event, detail), store: desktopMachines.sshStore, onForwardReady: () => askLocalMachines('POST', '/api/openchamber/nodes/link') }));
 const openSshForwardForHub = (hostId) => sshManager.readyForwardPort(hostId);
 
 let settingsMutationChain = Promise.resolve();
@@ -652,8 +625,7 @@ const shouldUseSameOriginDevProxy = (uiUrl, apiBaseUrl) => (
 
 const buildRendererRuntimeConfig = (uiUrl, runtimeConfig = {}) => {
   const apiBaseUrl = typeof runtimeConfig.apiBaseUrl === 'string' ? runtimeConfig.apiBaseUrl : (state.apiBaseUrl || '');
-  const clientToken = typeof runtimeConfig.clientToken === 'string' ? runtimeConfig.clientToken : (state.clientToken || '');
-  const requestHeaders = sanitizeRuntimeRequestHeaders(runtimeConfig.requestHeaders || state.requestHeaders || {});
+  const { clientToken, requestHeaders } = windowCredentials(runtimeConfig, state);
   const relayHostId = typeof runtimeConfig.relayHostId === 'string' ? runtimeConfig.relayHostId : '';
   if (shouldUseSameOriginDevProxy(uiUrl, apiBaseUrl)) {
     return { apiBaseUrl: '', clientToken: '', requestHeaders: {}, relayHostId };
@@ -693,10 +665,10 @@ const isLocalRuntimeUrl = (targetUrl) => {
   }
 };
 
-const readDesktopHostsConfig = () => {
+const readDesktopHostsConfig = (includeChoices = false) => {
   const root = readSettingsRoot();
   return {
-    hosts: desktopMachines.readHosts(),
+    ...(includeChoices ? desktopMachines.readWindowChoices() : { hosts: desktopMachines.readHosts() }),
     defaultHostId: typeof root.desktopDefaultHostId === 'string' && root.desktopDefaultHostId.trim() ? root.desktopDefaultHostId.trim() : null,
     initialHostChoiceCompleted: root.desktopInitialHostChoiceCompleted === true,
   };
@@ -771,7 +743,7 @@ const resolveStoredClientTokenForUrl = (targetUrl, config = readDesktopHostsConf
     const hostUrl = normalizeHostUrl(host?.url || '');
     const apiUrl = normalizeHostUrl(host?.apiUrl || host?.url || '');
     if (normalizedTarget === hostUrl || normalizedTarget === apiUrl) {
-      return sanitizeClientTokenForStorage(host?.clientToken);
+      return sanitizeClientTokenForStorage(host?.clientToken) || '';
     }
   }
   return '';
@@ -858,18 +830,11 @@ const FAVICON_MIME_TYPES = new Set([
   'image/svg+xml',
 ]);
 
-const resolveBrowserPanelContents = (rawId) => {
-  const id = Number.isFinite(rawId) ? Math.trunc(rawId) : null;
-  if (id === null || id < 0) throw new Error('webContentsId is required');
-  const target = webContents.fromId(id);
-  if (!target || target.isDestroyed()) throw new Error('WebContents not found');
-  if (!isPanelSession(target.session)) {
-    throw new Error('That view is not a browser panel page');
-  }
-  return target;
-};
+const resolveBrowserPanelContents = (rawId) => requireBrowserPanelContents(rawId, (id) => webContents.fromId(id), isPanelSession);
 
-const browserPanelDriver = createBrowserPanelDriver();
+const browserPanelDriver = createBrowserPanelDriver({
+  measureCapture: (base64) => nativeImage.createFromBuffer(Buffer.from(base64, 'base64')).getSize(),
+});
 
 const browserPanelAgentActions = createBrowserPanelAgentActions();
 const browserPanelWindowOpen = createBrowserPanelWindowOpen({ BrowserWindow, log, isBrowsingSession, agentActions: browserPanelAgentActions });
@@ -930,7 +895,7 @@ const browserPanelChallenges = createBrowserPanelChallenges({ app, isPanelSessio
 const hardenPanelSession = (panelSession) => {
   if (panelSessions.has(panelSession)) return;
   panelSessions.add(panelSession);
-  applyBrowserPanelUserAgent(panelSession, process.versions.electron);
+  applyBrowserPanelUserAgent(panelSession, process.versions.electron, browserPanelUserAgentOptions(app));
 
   panelSession.setPermissionRequestHandler((contents, permission, callback, details) => {
     const allowed = shouldAllowBrowserPanelPermission({
@@ -964,7 +929,8 @@ const hardenBrowserPanelSession = () => {
   for (const partition of BROWSING_PARTITIONS) {
     const panelSession = session.fromPartition(partition);
     hardenPanelSession(panelSession);
-    panelSession.registerPreloadScript({ type: 'frame', filePath: resolveBrowserPanelPreloadPath() });
+    // external: https://www.electronjs.org/docs/latest/api/session#sesregisterpreloadscriptscripts Pages create about:blank and srcdoc frames with no origin of their own; matchOriginAsFallback makes the preload run there too, so an iframe has window.chrome like the top page.
+    panelSession.registerPreloadScript({ type: 'frame', filePath: resolveBrowserPanelPreloadPath(), matchOriginAsFallback: true });
   }
 };
 
@@ -1130,15 +1096,13 @@ const activeNotifications = new Set();
 const nativeNotificationClaims = new Map();
 const NATIVE_NOTIFICATION_DEDUPE_TTL_MS = 5000;
 const deliveredNotificationIdsBySession = new Map();
-const macNotifier = process.platform === 'darwin' && app.isPackaged
-  ? createNativeNotifier({ binary: resolveNotifierPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDirectory: __dirname }), appId: '', log }) : null;
+const helperNotifications = createHelperNotifications({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDirectory: __dirname, log, onClick: (url) => handleOpenUrl(url) });
 const notificationClicks = createNotificationClicks({ protocol: DEEP_LINK_PROTOCOL });
-const sessionsWithHelperNotifications = new Set();
 let resolveServerHandle = () => {};
 const serverHandleReady = new Promise((resolve) => { resolveServerHandle = resolve; });
 
 const clearSessionNotifications = (sessionId) => {
-  if (sessionsWithHelperNotifications.delete(sessionId)) macNotifier.removeSessions([sessionId]);
+  helperNotifications.clearSession(sessionId);
   const ids = deliveredNotificationIdsBySession.get(sessionId);
   if (!ids) return;
   deliveredNotificationIdsBySession.delete(sessionId);
@@ -1182,7 +1146,7 @@ const maybeShowNativeNotification = (rawInput) => {
     return;
   }
 
-  if (!Notification.isSupported()) {
+  if (!helperNotifications.replacesElectron && !Notification.isSupported()) {
     return;
   }
 
@@ -1210,21 +1174,20 @@ const maybeShowNativeNotification = (rawInput) => {
     } else if (process.platform === 'darwin') {
       app.focus({ steal: true });
     }
-    const runLink = workflowRunDeepLink(payload, DEEP_LINK_PROTOCOL, deepLinkHostForRuntimeKey(runtimeKey));
-    if (runLink) handleOpenUrl(runLink);
+    const targetLink = notificationTargetDeepLink(payload, DEEP_LINK_PROTOCOL, deepLinkHostForRuntimeKey(runtimeKey));
+    if (targetLink) handleOpenUrl(targetLink);
     const sessionTarget = notificationOpenSessionPayload(payload);
     if (sessionTarget && isMainWindowReadyForDeepLink() && mainWindowSessionLinkGate.isListening()) emitToWindow(state.mainWindow, 'openchamber:open-session', sessionTarget);
-    else if (sessionTarget && !runLink) handleOpenUrl(notificationClicks.link(notificationId, onClick, { sessionId, hostId: deepLinkHostForRuntimeKey(runtimeKey), messageId: readTrimmedString(payload.messageId) }));
-    else if (!runLink && !state.mainWindow) void revealMainWindow();
+    else if (sessionTarget && !targetLink) handleOpenUrl(notificationClicks.link(notificationId, onClick, { sessionId, hostId: deepLinkHostForRuntimeKey(runtimeKey), messageId: readTrimmedString(payload.messageId) }));
+    else if (!targetLink && !state.mainWindow) void revealMainWindow();
     release();
   };
 
-  if (macNotifier?.available) {
+  if (helperNotifications.replacesElectron) {
     const tag = readTrimmedString(payload.tag) || null;
-    const url = workflowRunDeepLink(payload, DEEP_LINK_PROTOCOL, deepLinkHostForRuntimeKey(runtimeKey))
+    const url = notificationTargetDeepLink(payload, DEEP_LINK_PROTOCOL, deepLinkHostForRuntimeKey(runtimeKey))
       ?? notificationClicks.link(notificationId, onClick, { sessionId: sessionId ?? '', hostId: deepLinkHostForRuntimeKey(runtimeKey), messageId: readTrimmedString(payload.messageId) });
-    macNotifier.show({ title, body, sessionId, tag, id: notificationId, url, sound: 'Glass' });
-    if (sessionId) sessionsWithHelperNotifications.add(sessionId);
+    helperNotifications.show({ title, body, sessionId, tag, id: notificationId, url, sound: 'Glass' });
     return;
   }
 
@@ -1344,9 +1307,7 @@ const startServerService = async (serverConfig) => {
     clientToken: localPreflight.ownToken(),
     getRuntimeConfig: localRuntimeConfig,
     onNotification: showLocalNotification,
-    onSessionsNotifiedWithoutMain: (sessionIds) => {
-      if (macNotifier?.available) for (const sessionId of sessionIds) sessionsWithHelperNotifications.add(sessionId);
-    },
+    onSessionsNotifiedWithoutMain: helperNotifications.trackSessions,
     updater: localDesktopUpdater,
     openSshForward: openSshForwardForHub,
     onPortChanged: () => void handleInvoke(null, 'desktop_restart'),
@@ -1376,7 +1337,6 @@ const spawnLocalServer = async () => {
   if (!(await state.warmServiceProbe)) await localPreflight.afterStartupContent(state.earlyNavigation?.loaded, { afterLoadMs: 400, capMs: 1500 });
   if (state.quitInProgress) throw new Error('quit before the local server started');
   const settings = readSettingsRoot();
-  setDesktopKeepAwakeActive(settings.desktopKeepAwakeEnabled === true);
   const config = resolveLocalServerConfig(settings, { isNetworkAccessBlocked });
   const warning = lanBlockedWarning(config.lanBlockedReason);
   if (warning) log.warn(warning);
@@ -1418,7 +1378,10 @@ const killSidecar = async () => {
       .catch((error) => log.warn('[service] could not stop the starting server:', error?.message || error));
   }
   if (!handle) return;
-  if (handle.detach && keepsServerAfterQuit()) return handle.detach();
+  if (handle.detach && keepsServerAfterQuit()) {
+    await raceWithTimeout(handle.detach(), DETACH_SERVER_LIMIT_MS, { onTimeout: () => log.warn('[service] detaching from the server timed out; continuing quit') });
+    return;
+  }
 
   await stopEmbeddedServer(handle, {
     launchFallback: launchDetachedOpenCodeKiller,
@@ -1713,7 +1676,7 @@ const queueHostAction = (action) => {
 
 const switchToHostById = async (rawId) => {
   const id = typeof rawId === 'string' ? rawId.trim() : '';
-  if (!id) return;
+  if (!id || remoteHosts.refusesHost(id)) return;
   const config = readDesktopHostsConfig();
   let targetUrl = null;
   let apiBaseUrl = null;
@@ -1751,44 +1714,13 @@ const switchToHostById = async (rawId) => {
   await activateMainWindow(targetUrl, state.localOrigin, bootOutcome, { apiBaseUrl, clientToken, requestHeaders });
 };
 
-const confirmConnectDeepLink = async (payload) => {
-  const visible = BrowserWindow.getAllWindows().find((window) => !window.isDestroyed() && window.isVisible());
-  if (visible) {
-    showWindow(visible);
-    visible.focus();
-  }
-  const options = {
-    type: 'warning',
-    title: 'Connect to OpenChamber server?',
-    message: `Connect to "${payload.label}"?`,
-    detail:
-      `This will add ${payload.serverUrl} as a remote instance and route this app's activity ` +
-      'through it. Only continue if you trust this server and started the connection yourself.',
-    buttons: ['Connect', 'Cancel'],
-    defaultId: 1,
-    cancelId: 1,
-  };
-  try {
-    const result = visible
-      ? await dialog.showMessageBox(visible, options)
-      : await dialog.showMessageBox(options);
-    return result.response === 0;
-  } catch (error) {
-    log.warn('[electron] connect deep-link confirmation failed:', error);
-    return false;
-  }
-};
-
 const dispatchDeepLink = (link) => {
   if (!link) return;
   log.info('[electron] dispatching deep-link', { type: link.type, valueLen: link.value?.length || 0 });
   if (link.type === 'connect') {
     const pairing = parsePairingDeepLink(link.raw, { protocol: DEEP_LINK_PROTOCOL });
     if (pairing) {
-      void confirmConnectDeepLink({
-        serverUrl: pairing.target,
-        label: pairing.fingerprint ? `${pairing.label} (${pairing.fingerprint})` : pairing.label,
-      }).then((confirmed) => {
+      void remoteHosts.confirmConnect(pairing).then((confirmed) => {
         if (!confirmed) {
           log.info('[electron] connect pairing deep-link declined by user');
           return;
@@ -1822,10 +1754,7 @@ const dispatchDeepLink = (link) => {
     void openNotificationLink(link);
     return;
   }
-  if (link.type === 'workflow-run') {
-    void workflowRunClicks.open(workflowRunLinkTarget(link));
-    return;
-  }
+  if (desktopTargetClicks.dispatchLink(link)) return;
   if (INSTALL_LINK_TYPES.has(link.type)) {
     const url = installLinkUrl(link);
     if (!url) {
@@ -1871,7 +1800,7 @@ const handleDeepLinks = (urls) => {
   for (const raw of urls) {
     const parsed = parseDeepLink(raw);
     if (!parsed) continue;
-    if (parsed.type === NOTIFICATION_LINK_TYPE || parsed.type === 'workflow-run') {
+    if (parsed.type === NOTIFICATION_LINK_TYPE || desktopTargetClicks.isImmediateLink(parsed.type)) {
       dispatchDeepLink(parsed);
       continue;
     }
@@ -2187,7 +2116,7 @@ const openDevToolsForMenuTarget = () => {
 };
 
 const relaunchFromMenu = () => {
-  void performConfirmedQuit({ relaunch: true });
+  void requestQuitWithConfirmation({ relaunch: true });
 };
 
 const nextWindowLabel = () => {
@@ -2222,7 +2151,8 @@ const isAppUiNavigationTarget = (raw) => {
   return false;
 };
 
-const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, adopt = null }) => {
+const createBrowserWindow = (options) => createAllowedBrowserWindow(remoteHosts.localWindowOptions(options));
+const createAllowedBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, adopt = null }) => {
   const { bounds, maximized } = adopt
     ? { bounds: null, maximized: adopt.maximized }
     : restoreGeometry ? resolveMainWindowBounds() : { bounds: null, maximized: false };
@@ -2249,7 +2179,8 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
     }),
   }));
   browserWindow.__ocLabel = label || nextWindowLabel();
-  browserWindow.__ocRuntimeConfig = { ...runtimeConfig, apiBaseUrl: desktopApiBaseUrl, clientToken: desktopClientToken, requestHeaders: desktopRequestHeaders, runtimeKey: runtimeConfig.runtimeKey || (label === 'main' && !isLocalRuntimeUrl(desktopApiBaseUrl) && state.bootOutcome?.hostId ? `host:${state.bootOutcome.hostId}` : '') };
+  fileDownloadSink.watchWindow(browserWindow.webContents);
+  browserWindow.__ocRuntimeConfig = { ...runtimeConfig, apiBaseUrl: desktopApiBaseUrl, clientToken: desktopClientToken, requestHeaders: desktopRequestHeaders, runtimeKey: runtimeConfig.runtimeKey || (label === 'main' && !isLocalRuntimeUrl(desktopApiBaseUrl || state.sidecarUrl) && state.bootOutcome?.hostId ? `host:${state.bootOutcome.hostId}` : '') };
   browserWindow.__ocInitScript = buildInitScript(desktopLocalOrigin, state.bootOutcome, desktopApiBaseUrl, desktopClientToken, desktopRequestHeaders);
   browserWindow.__ocTitleBarOverlayEnabled = titleBarOverlayEnabled;
   browserWindow.on('app-command', (event, command) => {
@@ -2266,26 +2197,9 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
   browserWindow.on('blur', () => {
     state.focusedWindowIds.delete(browserWindow.id);
   });
-  attachWindowEvents(browserWindow, emitToWindow);
+  attachWindowEvents(browserWindow, emitToWindow, process.platform, { app, isLocalSender, log, readSettingsRoot, mutateSettingsRoot, windowBlur: linuxWindowBlur() });
 
-  if (process.platform === 'darwin') {
-    const refreshTrafficLights = () => {
-      if (browserWindow.isDestroyed()) return;
-      try {
-        browserWindow.setWindowButtonVisibility(true);
-        browserWindow.setTrafficLightPosition(macTrafficLightPosition());
-      } catch {}
-    };
-    browserWindow.on('minimize', () => {
-      refreshTrafficLights();
-    });
-    browserWindow.on('restore', () => {
-      refreshTrafficLights();
-      setTimeout(refreshTrafficLights, 250);
-    });
-    browserWindow.on('show', refreshTrafficLights);
-    browserWindow.on('focus', refreshTrafficLights);
-  }
+  attachMacTrafficLightRefreshers(browserWindow, { restore: true });
 
   browserWindow.on('resize', () => {
     debounceWindowStatePersist(browserWindow, false);
@@ -2301,7 +2215,14 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
   browserWindow.on('move', () => {
     debounceWindowStatePersist(browserWindow, false);
   });
+  const windowWebContents = browserWindow.webContents;
+  windowWebContents.on('will-prevent-unload', (event) => {
+    unsavedPageGuard.handleWillPreventUnload(event, browserWindow, {
+      forceBypass: Boolean(state.installingUpdate || state.updateInstallPending || state.quitConfirmed || systemShutdown.isActive()),
+    });
+  });
   browserWindow.on('close', (event) => {
+    if (backgroundWindowClose.isClosing(browserWindow)) return;
     if (!state.quitRequested && (shouldHideMainWindowToTray(browserWindow) || shouldHideMainWindowToQuake(browserWindow)
       || isLastVisibleMacWindow(process.platform, browserWindow, BrowserWindow.getAllWindows(), isBrowserPanelPopup))) {
       return backgroundWindowClose.close(event, browserWindow, {
@@ -2312,6 +2233,7 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
     debounceWindowStatePersist(browserWindow, true);
   });
   browserWindow.on('closed', () => {
+    unsavedPageGuard.clear(windowWebContents);
     windowGeometryState.cancel(browserWindow);
     state.focusedWindowIds.delete(browserWindow.id);
     if (state.mainWindow && browserWindow.id === state.mainWindow.id) {
@@ -2322,13 +2244,13 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
     }
     if (!backgroundWindowClose.keepsApp() && BrowserWindow.getAllWindows().every((window) => window.__ocIdleUpdate)) {
       if (process.platform !== 'darwin') {
-        if (state.updateInstallPending) {
+        if (state.updateInstallPending && !systemShutdown.isActive()) {
           log.info('[electron] last window closed while an update install is pending; leaving the exit to the installer');
         } else if (state.installingUpdate) {
           log.info('[electron] last window closed after the installer took over; quitting');
           app.quit();
         } else {
-          performConfirmedQuit();
+          void performConfirmedQuit(systemShutdown.isActive() ? { installOnQuit: false } : undefined);
         }
       }
     }
@@ -2420,7 +2342,7 @@ const startEarlyMainNavigation = (url) => {
   state.warmServiceProbe = serviceRuns;
   void serviceRuns.then((storedPortServedByUs) => localPreflight.predictOrigin(readSettingsRoot().desktopLocalPort, LOOPBACK_BIND_HOST, buildLocalUrl, { storedPortServedByUs })).then((origin) => {
     if (state.earlyNavigation !== early || mainWindow.isDestroyed()) return;
-    const bootOutcome = computeBootOutcome({ envTargetUrl: null, probe: null, config: readDesktopHostsConfig(), localAvailable: true });
+    const bootOutcome = computeBootOutcome({ envTargetUrl: null, probe: null, config: remoteHosts.effectiveHostsConfig(readDesktopHostsConfig()), localAvailable: true });
     applyMainRuntimeConfig(url, origin, bootOutcome, { apiBaseUrl: origin, clientToken: localPreflight.ownToken(), requestHeaders: {} });
     early.initScript = state.initScript;
   }, (error) => log.warn('[electron] could not predict the local server address:', error));
@@ -2468,7 +2390,8 @@ const applyMainRuntimeConfig = (url, localOrigin, bootOutcome, runtimeConfig) =>
   return mainWindow;
 };
 
-const activateMainWindow = async (url, localOrigin, bootOutcome, runtimeConfig = {}) => {
+const activateMainWindow = async (...requested) => {
+  const [url, localOrigin, bootOutcome, runtimeConfig] = remoteHosts.localMainWindowArgs(...requested);
   state.startupResolved = true;
   const earlyNavigation = state.earlyNavigation;
   state.earlyNavigation = null;
@@ -2514,7 +2437,7 @@ const openMainWindow = async () => {
     const { url, runtime } = targetForWindowReopen(previous, hostRoutingContext());
     return activateMainWindow(url, state.localOrigin, state.bootOutcome, runtime);
   }
-  const config = readDesktopHostsConfig();
+  const config = remoteHosts.effectiveHostsConfig(readDesktopHostsConfig());
   const localUiUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.localOrigin || state.sidecarUrl);
   const host = config.defaultHostId && config.defaultHostId !== LOCAL_HOST_ID
     ? config.hosts.find((entry) => entry.id === config.defaultHostId)
@@ -2529,7 +2452,7 @@ const openMainWindow = async () => {
   const relayHost = host && host.relay && typeof host.relay === 'object' ? host : null;
   if (relayHost) {
     const localApiBaseUrl = state.sidecarUrl || state.apiBaseUrl || state.localOrigin || '';
-    const localToken = resolveStoredClientTokenForUrl(localApiBaseUrl, config) || state.clientToken || '';
+    const localToken = resolveStoredClientTokenForUrl(localApiBaseUrl, config);
     return activateMainWindow(localUiUrl, state.localOrigin, state.bootOutcome, {
       apiBaseUrl: localApiBaseUrl,
       clientToken: localToken,
@@ -2537,7 +2460,7 @@ const openMainWindow = async () => {
     });
   }
   const apiBaseUrl = host?.apiUrl || host?.url || state.sidecarUrl || state.apiBaseUrl || '';
-  const clientToken = host?.clientToken || resolveStoredClientTokenForUrl(apiBaseUrl, config) || state.clientToken || '';
+  const clientToken = host ? sanitizeClientTokenForStorage(host.clientToken) || '' : resolveStoredClientTokenForUrl(apiBaseUrl, config);
   const requestHeaders = sanitizeRuntimeRequestHeaders(host?.requestHeaders || {});
   const targetUrl = host?.url && apiBaseUrl && !state.unreachableHosts.has(apiBaseUrl)
     ? (shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : host.url)
@@ -2562,24 +2485,7 @@ const sessionRouteFromUrl = (raw) => {
   }
 };
 
-const findConfiguredHostForUrl = (raw) => {
-  let origin;
-  try {
-    origin = new URL(raw).origin;
-  } catch {
-    return null;
-  }
-  if (origin === 'null') return null;
-  const hosts = readDesktopHostsConfig()?.hosts || [];
-  return hosts.find((entry) => [entry?.url, entry?.apiUrl].some((candidate) => {
-    if (typeof candidate !== 'string' || !candidate) return false;
-    try {
-      return new URL(candidate).origin === origin;
-    } catch {
-      return false;
-    }
-  })) || null;
-};
+const findConfiguredHostForUrl = (raw) => findSavedHostForUrl(raw, readDesktopHostsConfig()?.hosts || []);
 
 const hostRoutingContext = () => ({
   hosts: readDesktopHostsConfig()?.hosts || [],
@@ -2591,10 +2497,7 @@ const openHostWindow = async (host, route = null, { reuseOpenWindow = false } = 
   const allWindows = reuseOpenWindow ? BrowserWindow.getAllWindows() : [];
   const reusableIndex = reuseOpenWindow
     ? findReusableHostWindowIndex(
-      allWindows.map((window) => (window.isDestroyed() ? null : {
-        runtimeKey: window.__ocRuntimeKey,
-        hostWindowId: window.__ocHostWindowId,
-      })),
+      allWindows.map((window) => hostReuseCandidate(window, route)),
       host.id,
       hostRoutingContext(),
     )
@@ -2634,7 +2537,7 @@ const openHostWindow = async (host, route = null, { reuseOpenWindow = false } = 
       requestHeaders: sanitizeRuntimeRequestHeaders(host.requestHeaders || {}),
     };
   }
-  const browserWindow = await createAdditionalWindow(withWindowRoute(windowUrl, route), { ...runtimeConfig, explicitRuntime: true, runtimeKey: `host:${host.id}` });
+  const browserWindow = await createAdditionalWindow(withWindowRoute(windowUrl, route), { ...runtimeConfig, explicitRuntime: true, runtimeKey: runtimeKeyForDeepLinkHost(host.id) });
   if (browserWindow) {
     browserWindow.__ocHostWindowId = host.id;
     browserWindow.__ocHostWindowBaseUrl = windowUrl;
@@ -2646,7 +2549,7 @@ const clickDependencies = {
   isMainWindowReady: isMainWindowReadyForDeepLink,
 };
 const trackerItemClicks = createTrackerItemClicks(clickDependencies);
-const workflowRunClicks = createWorkflowRunClicks(clickDependencies);
+const desktopTargetClicks = createDesktopTargetClicks(clickDependencies);
 
 const createAdditionalWindow = async (url, runtimeConfig = {}) => {
   if (!state.startupResolved || !url) return null;
@@ -2677,17 +2580,10 @@ const miniChatSessionWindowKey = (runtimeConfig, sessionId) => {
 };
 
 const getWindowRuntimeConfig = (browserWindow) => {
-  const fallback = {
-    apiBaseUrl: state.apiBaseUrl || state.localOrigin || state.sidecarUrl || '',
-    clientToken: state.clientToken || '',
-    requestHeaders: state.requestHeaders || {},
-  };
-  if (!browserWindow || browserWindow.isDestroyed()) return fallback;
-  const config = browserWindow.__ocRuntimeConfig;
+  const config = browserWindow && !browserWindow.isDestroyed() ? browserWindow.__ocRuntimeConfig : undefined;
   return {
-    apiBaseUrl: typeof config?.apiBaseUrl === 'string' ? config.apiBaseUrl : fallback.apiBaseUrl,
-    clientToken: typeof config?.clientToken === 'string' ? config.clientToken : fallback.clientToken,
-    requestHeaders: sanitizeRuntimeRequestHeaders(config?.requestHeaders || fallback.requestHeaders),
+    apiBaseUrl: config?.apiBaseUrl ?? (state.apiBaseUrl || state.localOrigin || state.sidecarUrl || ''),
+    ...windowCredentials(config, state),
   };
 };
 
@@ -2702,8 +2598,7 @@ const createMiniChatWindow = async ({ mode, sessionId = '', directory = '', proj
     }
     : {
       apiBaseUrl: normalizeHostUrl(runtimeConfig.apiBaseUrl || state.apiBaseUrl || state.localOrigin || state.sidecarUrl || ''),
-      clientToken: sanitizeClientTokenForStorage(runtimeConfig.clientToken || state.clientToken || ''),
-      requestHeaders: sanitizeRuntimeRequestHeaders(runtimeConfig.requestHeaders || state.requestHeaders || {}),
+      ...windowCredentials(runtimeConfig, state),
       relayHostId: '',
     };
   const sessionWindowKey = mode === 'session' && sessionId ? miniChatSessionWindowKey(effectiveRuntimeConfig, sessionId) : '';
@@ -2732,9 +2627,7 @@ const createMiniChatWindow = async ({ mode, sessionId = '', directory = '', proj
     icon: getWindowIconPath(),
     show: false,
     backgroundColor: resolveSplashBackgroundColor(),
-    frame: usesLinuxNativeFrame(),
-    autoHideMenuBar: process.platform !== 'darwin',
-    titleBarStyle: process.platform === 'darwin' || usesFramelessChrome() ? 'hidden' : 'default',
+    ...buildWindowChromeOptions(),
     trafficLightPosition: process.platform === 'darwin' ? macTrafficLightPosition() : undefined,
     acceptFirstMouse: true,
     webPreferences: {
@@ -2777,20 +2670,10 @@ const createMiniChatWindow = async ({ mode, sessionId = '', directory = '', proj
       }
     }
     if (process.platform !== 'darwin' && BrowserWindow.getAllWindows().some((window) => window.__ocIdleUpdate) &&
-      BrowserWindow.getAllWindows().every((window) => window.__ocIdleUpdate)) performConfirmedQuit();
+      BrowserWindow.getAllWindows().every((window) => window.__ocIdleUpdate)) void performConfirmedQuit(systemShutdown.isActive() ? { installOnQuit: false } : undefined);
   });
 
-  if (process.platform === 'darwin') {
-    const refreshTrafficLights = () => {
-      if (browserWindow.isDestroyed()) return;
-      try {
-        browserWindow.setWindowButtonVisibility(true);
-        browserWindow.setTrafficLightPosition(macTrafficLightPosition());
-      } catch {}
-    };
-    browserWindow.on('show', refreshTrafficLights);
-    browserWindow.on('focus', refreshTrafficLights);
-  }
+  attachMacTrafficLightRefreshers(browserWindow);
 
   attachWindowNavigationGuards({
     webContents: browserWindow.webContents,
@@ -2838,7 +2721,8 @@ const setMiniChatPinned = (browserWindow, pinned) => {
   return { pinned: nextPinned };
 };
 
-const resolveMiniChatRuntimeConfig = (browserWindow, args = {}) => {
+const resolveMiniChatRuntimeConfig = (browserWindow, args = {}) => remoteHosts.localWindowOptions({ runtimeConfig: resolveRequestedMiniChatRuntimeConfig(browserWindow, args) }).runtimeConfig;
+const resolveRequestedMiniChatRuntimeConfig = (browserWindow, args = {}) => {
   const windowConfig = getWindowRuntimeConfig(browserWindow);
   const argApiBaseUrl = typeof args.apiBaseUrl === 'string' ? args.apiBaseUrl : '';
   const targetUrl = normalizeHostUrl(argApiBaseUrl || windowConfig.apiBaseUrl || state.apiBaseUrl || state.localOrigin || state.sidecarUrl || '');
@@ -2859,11 +2743,11 @@ const resolveMiniChatRuntimeConfig = (browserWindow, args = {}) => {
 
   const providedToken = sanitizeClientTokenForStorage(args.clientToken);
   const storedToken = targetUrl ? resolveStoredClientTokenForUrl(targetUrl) : '';
-  const windowToken = targetUrl && sameOrigin(windowConfig.apiBaseUrl, targetUrl) ? windowConfig.clientToken : '';
-  const windowHeaders = targetUrl && sameOrigin(windowConfig.apiBaseUrl, targetUrl) ? windowConfig.requestHeaders : {};
+  const sameTarget = targetUrl && normalizeHostUrl(windowConfig.apiBaseUrl) === targetUrl;
+  const windowHeaders = sameTarget ? windowConfig.requestHeaders : {};
   return {
     apiBaseUrl: targetUrl,
-    clientToken: providedToken || windowToken || storedToken || '',
+    clientToken: args.clientToken === undefined ? (sameTarget ? windowConfig.clientToken : storedToken) : providedToken || '',
     requestHeaders: sanitizeRuntimeRequestHeaders(args.requestHeaders || windowHeaders || {}),
     relayHostId: '',
   };
@@ -2898,7 +2782,7 @@ const showSplashConnecting = (hostLabel) => {
 
 const isPlainLocalBoot = () => {
   if (normalizeHostUrl(process.env.OPENCHAMBER_SERVER_URL || '')) return false;
-  const { defaultHostId } = readDesktopHostsConfig();
+  const { defaultHostId } = remoteHosts.effectiveHostsConfig(readDesktopHostsConfig());
   return !defaultHostId || defaultHostId === LOCAL_HOST_ID;
 };
 
@@ -2940,6 +2824,7 @@ const resolveInitialUrl = async ({ onPlainLocalBoot = null } = {}) => {
   }
 
   state.sidecarUrl = localUrl;
+  keepAwake.start(readSettingsRoot());
   state.localUiUrl = localUiUrl;
   await desktopMachines.importFromSettings(readSettingsRoot()).catch((error) => log.warn('[machines] saved remote instances were not brought over:', error));
   const localAvailable = Boolean(localUrl);
@@ -2951,8 +2836,8 @@ const resolveInitialUrl = async ({ onPlainLocalBoot = null } = {}) => {
   let requestHeaders = {};
   let remoteProbe = null;
 
-  const envTarget = normalizeHostUrl(process.env.OPENCHAMBER_SERVER_URL || '');
-  let config = readDesktopHostsConfig();
+  const envTarget = await remoteHosts.serverUrlOverride(normalizeHostUrl(process.env.OPENCHAMBER_SERVER_URL || ''));
+  let config = remoteHosts.effectiveHostsConfig(readDesktopHostsConfig());
   let sshStartupFallbackHostId = null;
   const defaultSshInstanceId = envTarget
     ? null
@@ -2985,11 +2870,10 @@ const resolveInitialUrl = async ({ onPlainLocalBoot = null } = {}) => {
     }
   }
 
-  const defaultHostRelayCapable = Boolean(
-    config.defaultHostId
-    && config.defaultHostId !== LOCAL_HOST_ID
-    && sanitizeHostRelayForStorage(config.hosts.find((entry) => entry.id === config.defaultHostId)?.relay),
-  );
+  const defaultHostRelay = config.defaultHostId && config.defaultHostId !== LOCAL_HOST_ID
+    ? sanitizeHostRelayForStorage(config.hosts.find((entry) => entry.id === config.defaultHostId)?.relay)
+    : null;
+  const expectedServerId = envTarget ? '' : defaultHostRelay?.serverId;
   if (apiBaseUrl && apiBaseUrl !== localUrl) {
     const remoteLabel = envTarget
       ? null
@@ -3001,11 +2885,11 @@ const resolveInitialUrl = async ({ onPlainLocalBoot = null } = {}) => {
       // A malformed stored URL fails the probe below; the label is cosmetic.
     }
     showSplashConnecting(remoteLabel || remoteHostName || apiBaseUrl);
-    remoteProbe = await probeHostWithTimeout(apiBaseUrl, 2_000, clientToken, requestHeaders);
-    if (remoteProbe.status === 'unreachable' && !defaultHostRelayCapable) {
+    remoteProbe = await probeHostWithTimeout(apiBaseUrl, 2_000, clientToken, requestHeaders, expectedServerId);
+    if (remoteProbe.status === 'unreachable' && !defaultHostRelay) {
       remoteProbe = await probeHostWithTimeout(apiBaseUrl, 10_000, clientToken, requestHeaders);
     }
-    if (remoteProbe.status !== 'ok' && defaultHostRelayCapable) {
+    if (remoteProbe.status !== 'ok' && defaultHostRelay) {
       apiBaseUrl = localUrl || '';
       clientToken = localUrl ? readDesktopLocalClientToken() : '';
       requestHeaders = {};
@@ -3045,15 +2929,17 @@ const UPDATER_E2E_BUILD = typeof __OPENCHAMBER_UPDATER_E2E_BUILD__ !== 'undefine
 
 const readUpdateChannel = () => normalizeUpdateChannel(readSettingsRoot().desktopUpdateChannel, APP_VERSION);
 const isDesktopAutoUpdateEnabled = () => readAutoUpdateEnabled(readSettingsRoot);
+const backgroundTransfer = createUpdateTransfer({ state, emitToAllWindows });
 const maybeDownloadUpdateInBackground = () => {
   void startBackgroundDesktopUpdateDownload({
-    app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall,
+    app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall, onTransfer: backgroundTransfer.publish,
   });
 };
 
 const applyUpdaterChannel = (channel, source = pickUpdaterSource({ mirrorFailedAt: state.updaterMirrorFailedAt })) => {
   if (state.updaterChannel === channel && state.updaterSource === source) return;
   if (state.updaterChannel !== null && state.updaterChannel !== channel) {
+    backgroundTransfer.reset();
     state.pendingUpdate = null;
     void idleUpdateController.noteRelease(null);
   }
@@ -3087,37 +2973,10 @@ const setupAutoUpdater = () => {
   autoUpdater.fullChangelog = true;
   autoUpdater.disableWebInstaller = false;
   autoUpdater.logger = log;
+  if (runsFromAppImage({ app, isLinuxPackageInstall })) makeAppImageInstallAtomic({ updater: autoUpdater, log });
   applyUpdaterChannel(readUpdateChannel());
 
-  autoUpdater.on('download-progress', (progress) => {
-    const total = Number(progress.total || 0);
-    const transferred = Number(progress.transferred || 0);
-    setTaskbarProgress(total > 0 ? Math.max(0, Math.min(1, transferred / total)) : 0.01);
-    emitToAllWindows('openchamber:update-progress', mapUpdaterProgressEvent({
-      event: 'Progress',
-      data: {
-        chunkLength: Math.max(0, Math.round(progress.bytesPerSecond || 0)),
-        downloaded: Math.round(progress.transferred || 0),
-        total: Math.round(progress.total || 0),
-      },
-    }));
-  });
-
-  autoUpdater.on('update-downloaded', (info) => {
-    log.info(`[electron] update-downloaded version=${info?.version || 'unknown'}`);
-    setTaskbarProgress(-1);
-    markDesktopUpdateDownloaded(state.pendingUpdate, info);
-    if (state.pendingUpdate?.downloaded && state.pendingUpdate.version === info?.version) {
-      const release = { version: state.pendingUpdate.version, channel: state.updaterChannel };
-      void idleUpdateController.noteRelease(release);
-      emitToAllWindows('openchamber:update-downloaded', release);
-    }
-  });
-
-  autoUpdater.on('error', (err) => {
-    setTaskbarProgress(-1);
-    log.error('[electron] autoUpdater error', err);
-  });
+  backgroundTransfer.attach({ autoUpdater, log, setTaskbarProgress, mapUpdaterProgressEvent, idleUpdateController });
 };
 
 const assertDownloadedUpdateReady = () => {
@@ -3139,6 +2998,7 @@ const installDownloadedUpdate = () => {
   }
   return installDownloadedDesktopUpdate({
     state,
+    systemShutdown,
     autoUpdater,
     log,
     shutdownBackgroundServices: () => Promise.all([flushRendererStorage(), shutdownBackgroundServices()]),
@@ -3153,8 +3013,9 @@ const idleUpdateController = createDesktopIdleUpdate({
   state,
   emitToAllWindows,
   isLocalRuntimeUrl,
+  confirmInstall: confirmUnsavedPages,
   install: installDownloadedUpdate,
-  locale: () => appMenuLocale,
+  locale: () => appMenuLocale, hasUnsavedChanges: () => unsavedPageGuard.hasAny(),
 });
 
 const parseRelevantChangelogNotes = (fromVersion, toVersion) => fetchUpdateNotes(fromVersion, toVersion, compareVersions);
@@ -3477,12 +3338,20 @@ const closeAllDevTunnels = () => {
 const trayLocaleRouter = createTrayLocaleRouter((locale) => state.trayController?.setLocale(locale));
 
 const clientTokenSharing = createClientTokenSharing({ readLocalServer: () => ({ url: state.localOrigin || state.sidecarUrl || '', clientToken: readDesktopLocalClientToken() }), readHostsConfig: readDesktopHostsConfig, writeHostsConfig: writeDesktopHostsConfig, appWindows: () => BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed() && isLocalSender(window.webContents)), emitToWindow });
-const contextWindows = createContextWindowController({ BrowserWindow, createBrowserWindow, nextWindowLabel, resolveRuntimeConfig: resolveMiniChatRuntimeConfig, mutateSettingsRoot, emitToWindow, isQuitting: () => state.quitRequested, isMainWindow: (browserWindow) => browserWindow === state.mainWindow, isBrowserPanelPopup: (browserWindow) => isBrowserPanelPopup(browserWindow), log });
+const contextWindows = createContextWindowController({ BrowserWindow, createBrowserWindow, nextWindowLabel, resolveRuntimeConfig: resolveMiniChatRuntimeConfig, readHosts: () => readDesktopHostsConfig().hosts, readSettingsRoot, resolveRestoredWindowBounds, minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT, mutateSettingsRoot, emitToWindow, isQuitting: () => state.quitRequested, isMainWindow: (browserWindow) => browserWindow === state.mainWindow, isBrowserPanelPopup: (browserWindow) => isBrowserPanelPopup(browserWindow), log });
 
-const handleInvoke = async (browserWindow, command, args = {}) => {
+const fileDownloadSink = createFileDownloadSink({
+  showSaveDialog: (browserWindow, options) => dialog.showSaveDialog(browserWindow || undefined, options),
+  getDefaultDir: () => { try { return app.getPath('downloads'); } catch { return os.homedir(); } },
+  replaceFile: replaceFileWithRetry,
+});
+
+const handleInvoke = async (browserWindow, command, args = {}, senderWebContents = null) => {
   if (command.startsWith('desktop_server_')) return serverServiceCommands(command, args);
   if (contextWindows.handles(command)) return contextWindows.invoke(browserWindow, command, args);
   if (browserPanelChallenges.handles(command)) return browserPanelChallenges.invoke(browserWindow, command, args);
+  if (fileDownloadSink.handles(command)) return fileDownloadSink.invoke(browserWindow, command, args, senderWebContents);
+  if (remoteHosts.intercepts(browserWindow, command, args)) return remoteHosts.answer(command, args);
   switch (command) {
     case 'desktop_collect_local_diagnostics':
       {
@@ -3509,6 +3378,11 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       } else {
         closeTabTargets.delete(contents);
       }
+      return null;
+    }
+    case 'desktop_set_unsaved_page_guard': {
+      const contents = browserWindow && !browserWindow.isDestroyed() ? browserWindow.webContents : null;
+      if (contents) unsavedPageGuard.set(contents, args);
       return null;
     }
     case 'desktop_pick_theme_file': {
@@ -3597,16 +3471,11 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
     }
 
     case 'desktop_get_keep_awake': {
-      return readDesktopKeepAwakeStatus();
+      return keepAwake.status();
     }
 
     case 'desktop_set_keep_awake': {
-      const enabled = args.enabled === true;
-      await mutateSettingsRoot((root) => {
-        root.desktopKeepAwakeEnabled = enabled;
-      });
-      const active = setDesktopKeepAwakeActive(enabled);
-      return { supported: true, enabled, active };
+      return keepAwake.set(args.mode);
     }
 
     case 'desktop_get_mini_chat_global_shortcut': {
@@ -3819,7 +3688,7 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
 
     case 'desktop_browser_capture_page': {
       const wc = resolveBrowserPanelContents(args.webContentsId);
-      return browserPanelDriver.captureViewport(wc);
+      return browserPanelDriver.captureViewport(wc, args.fullViewport === true);
     }
 
     case 'desktop_capture_page_rect': {
@@ -3852,76 +3721,6 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
         width: image.getSize().width,
         height: image.getSize().height,
       };
-    }
-
-    case 'desktop_save_markdown_file': {
-      const defaultPath = typeof args.defaultFileName === 'string' ? args.defaultFileName.trim() : '';
-      if (!defaultPath) {
-        throw new Error('Default file name is required');
-      }
-
-      const content = typeof args.content === 'string' ? args.content : '';
-      const result = await dialog.showSaveDialog(browserWindow || undefined, {
-        defaultPath,
-        filters: [{ name: 'Markdown', extensions: ['md'] }],
-      });
-      if (result.canceled || !result.filePath) {
-        return null;
-      }
-
-      await fsp.writeFile(result.filePath, content, 'utf8');
-      return result.filePath;
-    }
-
-    case 'desktop_read_file': {
-      const rawPath = typeof args.path === 'string' ? args.path : '';
-      if (!rawPath) throw new Error('Path is required');
-      const filePath = path.resolve(rawPath);
-      const home = os.homedir() || '';
-      const tmp = os.tmpdir() || '';
-      const underHome = home && (filePath === home || filePath.startsWith(home + path.sep));
-      const underTmp = tmp && (filePath === tmp || filePath.startsWith(tmp + path.sep));
-      if (!underHome && !underTmp) {
-        throw new Error('File is outside the allowed workspace');
-      }
-      const DENIED_SEGMENTS = ['.ssh', '.aws', '.gnupg', '.gpg', '.config/gh', '.config/openchamber/credentials'];
-      const relFromHome = underHome ? filePath.slice(home.length + 1) : '';
-      const relNormalized = relFromHome.split(path.sep).join('/');
-      if (DENIED_SEGMENTS.some((segment) => relNormalized === segment || relNormalized.startsWith(`${segment}/`))) {
-        throw new Error('Access to this path is not allowed');
-      }
-      const basename = path.basename(filePath).toLowerCase();
-      if (basename === '.env' || basename.startsWith('.env.') || basename.endsWith('.pem') || basename.endsWith('.key')) {
-        throw new Error('Access to this path is not allowed');
-      }
-      const stats = await fsp.stat(filePath);
-      if (stats.size > 50 * 1024 * 1024) {
-        throw new Error('File is too large. Maximum size is 50MB.');
-      }
-      const bytes = await fsp.readFile(filePath);
-      const ext = path.extname(filePath).toLowerCase();
-      const mime = ({
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg',
-        '.gif': 'image/gif',
-        '.webp': 'image/webp',
-        '.svg': 'image/svg+xml',
-        '.bmp': 'image/bmp',
-        '.ico': 'image/x-icon',
-        '.pdf': 'application/pdf',
-        '.txt': 'text/plain',
-        '.md': 'text/markdown',
-        '.json': 'application/json',
-        '.js': 'text/javascript',
-        '.ts': 'text/typescript',
-        '.tsx': 'text/typescript-jsx',
-        '.jsx': 'text/javascript-jsx',
-        '.html': 'text/html',
-        '.css': 'text/css',
-        '.py': 'text/x-python',
-      })[ext] || 'application/octet-stream';
-      return { mime, base64: bytes.toString('base64'), size: bytes.length };
     }
 
     case 'desktop_notify': {
@@ -4029,7 +3828,7 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       const parsed = parseExternalUrl(target);
 
       const host = findConfiguredHostForUrl(parsed.toString());
-      if (host) {
+      if (host && opensHostWindow(parsed.toString(), host, { sessionRouteFromUrl })) {
         await openHostWindow(host, sessionRouteFromUrl(parsed.toString()), { reuseOpenWindow: true });
         return null;
       }
@@ -4176,10 +3975,9 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
         cache = JSON.parse(await fsp.readFile(cachePath, 'utf8'));
       } catch {
       }
-      const cachedApps = Array.isArray(cache?.apps) ? cache.apps : [];
-      const hasCache = Boolean(cache);
-      const isCacheStale = !cache
-        || cache.version !== INSTALLED_APPS_CACHE_VERSION
+      const hasCache = cache?.version === INSTALLED_APPS_CACHE_VERSION;
+      const cachedApps = hasCache && Array.isArray(cache.apps) ? cache.apps : [];
+      const isCacheStale = !hasCache
         || (now - Number(cache.updatedAt || 0)) > INSTALLED_APPS_CACHE_TTL_SECS;
       const refresh = async () => {
         const apps = await buildPlatformInstalledApps(Array.isArray(args.apps) ? args.apps : []);
@@ -4199,19 +3997,18 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
     }
 
     case 'desktop_hosts_get': {
-      const config = readDesktopHostsConfig();
-      return {
-        ...config,
-        hosts: config.hosts.map((host) => sshManager.isForwardedApiUrl(host.apiUrl || host.url, host.id)
-          ? { ...host, sshForwarded: true }
-          : host),
-        localOrigin: state.localOrigin || state.sidecarUrl || null,
-      };
+      const blocked = remoteHosts.isBlocked();
+      const config = remoteHosts.effectiveHostsConfig(readDesktopHostsConfig(!blocked && isLocalSender(senderWebContents)));
+      return desktopHostChoices(config, sshManager, state.localOrigin || state.sidecarUrl || null, blocked);
     }
+
+    case 'desktop_attach_machine_window':
+      await desktopMachines.attachWindow(args.host);
+      return null;
 
     case 'desktop_hosts_set': {
       const { input: nextConfigInput, config: updatedConfig } = await clientTokenSharing.writeHostsConfig(args, browserWindow);
-      const envTarget = normalizeHostUrl(process.env.OPENCHAMBER_SERVER_URL || '');
+      const envTarget = await remoteHosts.serverUrlOverride(normalizeHostUrl(process.env.OPENCHAMBER_SERVER_URL || ''));
       if (Object.prototype.hasOwnProperty.call(nextConfigInput, 'localClientToken') && isLocalRuntimeUrl(state.apiBaseUrl || state.sidecarUrl || state.localOrigin || '')) {
         state.clientToken = readDesktopLocalClientToken();
       }
@@ -4275,7 +4072,7 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       const mode = typeof args.themeMode === 'string' ? args.themeMode : '';
       const variant = typeof args.themeVariant === 'string' ? args.themeVariant : '';
       const splash = args.splash && typeof args.splash === 'object' ? args.splash : null;
-      if (splash) {
+      if (splash && (process.platform !== 'darwin' || browserWindow === state.mainWindow)) {
         const colors = {};
         for (const key of ['bgLight', 'fgLight', 'bgDark', 'fgDark']) {
           if (isSplashColor(splash[key])) colors[key] = splash[key];
@@ -4289,19 +4086,9 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
           }
         }
       }
-      if (mode === 'system') {
-        nativeTheme.themeSource = 'system';
-      } else if (mode === 'light') {
-        nativeTheme.themeSource = 'light';
-      } else if (mode === 'dark') {
-        nativeTheme.themeSource = 'dark';
-      } else if (variant === 'light') {
-        nativeTheme.themeSource = 'light';
-      } else if (variant === 'dark') {
-        nativeTheme.themeSource = 'dark';
-      } else {
-        nativeTheme.themeSource = 'system';
-      }
+      const source = ['system', 'light', 'dark'].includes(mode) ? mode
+        : variant === 'light' || variant === 'dark' ? variant : 'system';
+      setWindowTheme(browserWindow, source, { app, nativeTheme, log });
       if (canUseTitleBarOverlay(browserWindow)) {
         const useDark = nativeTheme.shouldUseDarkColors;
         browserWindow.setTitleBarOverlay({
@@ -4357,18 +4144,20 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
         if (state.updateCheck === check) state.updateCheck = null;
       }
       const { available, updateInfo, nextVersion, pendingUpdate } = result;
+      if (state.pendingUpdate?.version !== pendingUpdate?.version) backgroundTransfer.reset();
       state.pendingUpdate = pendingUpdate;
       void idleUpdateController.noteRelease(pendingUpdate?.downloaded ? {
         version: pendingUpdate.version,
         channel,
       } : null);
       if (available && !pendingUpdate?.downloaded) maybeDownloadUpdateInBackground();
-      const body =
-        (typeof updateInfo?.releaseNotes === 'string' && updateInfo.releaseNotes.trim() ? updateInfo.releaseNotes : null) ||
-        await parseRelevantChangelogNotes(currentVersion, nextVersion);
+      const body = (available && await parseRelevantChangelogNotes(currentVersion, nextVersion))
+        || (typeof updateInfo?.releaseNotes === 'string' && updateInfo.releaseNotes.trim() ? updateInfo.releaseNotes : null);
       return {
         available,
         downloaded: pendingUpdate?.downloaded === true,
+        deferred: available && wasDeferred(nextVersion),
+        transfer: backgroundTransfer.snapshot(nextVersion),
         currentVersion,
         version: available ? nextVersion : null,
         body: body || null,
@@ -4400,6 +4189,7 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       const applyUpdate = Boolean(state.pendingUpdate?.downloaded && app.isPackaged);
       log.info(`[electron] desktop_restart applyUpdate=${applyUpdate} packaged=${app.isPackaged}`);
       if (state.updateInstallPending || state.installingUpdate) return null;
+      if (!(await confirmUnsavedPages())) return null;
       if (applyUpdate) return await idleUpdateController.beginInstall();
       setImmediate(() => {
         void performConfirmedQuit({ relaunch: true });
@@ -4411,7 +4201,7 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       return await detectLanIPv4Address();
 
     case 'desktop_new_window': {
-      const config = readDesktopHostsConfig();
+      const config = remoteHosts.effectiveHostsConfig(readDesktopHostsConfig());
       const localUiUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.sidecarUrl || state.localOrigin);
       let targetUrl = localUiUrl;
       let runtimeConfig = {
@@ -4451,8 +4241,9 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
         throw new Error('Invalid URL');
       }
       const config = readDesktopHostsConfig();
-      const providedToken = typeof args.clientToken === 'string' ? args.clientToken : '';
-      const clientToken = sanitizeClientTokenForStorage(providedToken) || resolveStoredClientTokenForUrl(targetUrl, config);
+      const clientToken = args.clientToken === undefined
+        ? resolveStoredClientTokenForUrl(targetUrl, config)
+        : sanitizeClientTokenForStorage(args.clientToken) || '';
       const hostForUrl = config.hosts.find((host) => normalizeHostUrl(host.apiUrl || host.url) === targetUrl);
       const requestHeaders = sanitizeRuntimeRequestHeaders(args.requestHeaders || hostForUrl?.requestHeaders || {});
       let windowUrl = targetUrl;
@@ -4524,10 +4315,10 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
     case 'desktop_open_host_tracker_item':
       return trackerItemClicks.openInHostWindow(args);
 
-    case 'desktop_open_host_workflow_run':
-      return workflowRunClicks.openInHostWindow(args);
-    case 'desktop_take_pending_workflow_run':
-      return workflowRunClicks.take(browserWindow);
+    case 'desktop_open_host_workflow_run': return desktopTargetClicks.workflowRun.openInHostWindow(args);
+    case 'desktop_take_pending_workflow_run': return desktopTargetClicks.workflowRun.take(browserWindow);
+    case 'desktop_open_host_extension': return desktopTargetClicks.extension.openInHostWindow(args);
+    case 'desktop_take_pending_extension': return desktopTargetClicks.extension.take(browserWindow);
 
     case 'desktop_focus_main_window': {
       const target = await focusMainWindowWithSession(readTrimmedString(args.sessionId), readTrimmedString(args.directory), readTrimmedString(args.mode), readTrimmedString(args.projectId));
@@ -4562,6 +4353,9 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
         maximized: Boolean(browserWindow && !browserWindow.isDestroyed() && browserWindow.isMaximized()),
         visible: isNativeWindowVisible(browserWindow),
       };
+
+    case 'desktop_get_system_idle_state':
+      return readSystemIdleState(powerMonitor);
 
     case 'desktop_set_tray_locale': {
       trayLocaleRouter.setLocale(browserWindow, parseTrayLocale(args?.locale));
@@ -4880,13 +4674,13 @@ cancelInterruptedDownloads(app, session);
 app.on('web-contents-created', (_event, contents) => {
   if (contents.getType() === 'window') {
     guardAttachedWebviews(contents);
+    fileDownloadSink.watchWindow(contents);
+    if (isPanelSession(contents.session)) browserPanelDriver.run(contents, 'emulate', { pageBackground: true }).catch(() => {});
     return;
   }
   if (contents.getType() !== 'webview') return;
 
-  browserPanelDriver.run(contents, 'emulate', { pageBackground: true }).catch((error) => {
-    log.warn(`[electron] could not give a panel page its default background: ${error?.message || error}`);
-  });
+  browserPanelDriver.run(contents, 'emulate', { pageBackground: true }).catch((error) => log.warn(`[electron] could not give a panel page its default background: ${error?.message || error}`));
 
   contents.on('before-input-event', (event, input) => {
     const action = browserPanelKeyAction(input, process.platform);
@@ -4932,14 +4726,27 @@ const isLocalSender = (webContents) => {
   }
 };
 
+const appDocumentUrls = (browserWindow) => [
+  packagedUiOrigin(),
+  state.localUiUrl,
+  state.localOrigin,
+  state.sidecarUrl,
+  browserWindow?.__ocRuntimeConfig?.apiBaseUrl,
+  ...(readDesktopHostsConfig()?.hosts || []).flatMap((host) => [host.url, host.apiUrl]),
+];
+
 ipcMain.handle('openchamber:invoke', async (event, command, args) => {
+  if (command === 'desktop_set_traffic_light_header_height') {
+    const ownWindow = BrowserWindow.fromWebContents(event.sender);
+    return setMacTrafficLightHeaderHeight(ownWindow, event.senderFrame, args?.height, () => appDocumentUrls(ownWindow));
+  }
   if (!isLocalSender(event.sender) && !COMMANDS_SAFE_FOR_REMOTE.has(command)) {
     log.warn(`[ipc] rejected ${command} from non-local origin: ${event.sender?.getURL?.() || '(unknown)'}`);
     throw new Error('IPC not available for this origin');
   }
   const local = isLocalSender(event.sender);
   const browserWindow = BrowserWindow.fromWebContents(event.sender);
-  const result = await handleInvoke(browserWindow, command, args);
+  const result = await handleInvoke(browserWindow, command, args, event.sender);
   return !local && command === 'desktop_hosts_get' ? redactHostsConfigForRemote(result) : result;
 });
 
@@ -4950,20 +4757,12 @@ ipcMain.on('openchamber:take-safe-start', (event) => {
 ipcMain.on('openchamber:take-boot-session-status', (event) => {
   const senderWindow = BrowserWindow.fromWebContents(event.sender);
   const ownWindow = isRuntimeConfigFrame(event.senderFrame) && senderWindow === state.mainWindow;
-  event.returnValue = ownWindow && sameOrigin(senderWindow.__ocRuntimeConfig?.apiBaseUrl || state.apiBaseUrl, state.sidecarUrl) ? takeBootStatusSnapshot() : null;
+  event.returnValue = ownWindow && sameOrigin(bootAddressForWindow(senderWindow, hostRoutingContext(), state), state.sidecarUrl) ? takeBootStatusSnapshot() : null;
 });
 
 ipcMain.on('openchamber:read-runtime-config', (event) => {
   const senderWindow = BrowserWindow.fromWebContents(event.sender);
-  const windowConfig = senderWindow?.__ocRuntimeConfig;
-  event.returnValue = isRuntimeConfigFrame(event.senderFrame) ? {
-    localOrigin: state.localOrigin || state.sidecarUrl || '', apiBaseUrl: windowConfig?.apiBaseUrl || state.apiBaseUrl || state.sidecarUrl || '',
-    localServerStarted: Boolean(state.sidecarUrl),
-    clientToken: windowConfig ? windowConfig.clientToken || '' : state.clientToken || '',
-    requestHeaders: sanitizeRuntimeRequestHeaders(windowConfig?.requestHeaders || {}), runtimeKey: windowConfig?.runtimeKey || '', explicitRuntime: windowConfig?.explicitRuntime === true, relayHostId: windowConfig?.relayHostId || '',
-    bootOutcome: !state.startupResolved && senderWindow === state.mainWindow ? state.bootOutcome ?? null : null,
-    serverService: serverServiceEnabled(),
-  } : null;
+  event.returnValue = readPackagedWindowRuntimeConfig(event.senderFrame, senderWindow, state, serverServiceEnabled, bootRuntimeForWindow(senderWindow, hostRoutingContext()));
 });
 
 ipcMain.handle('openchamber:dialog:open', async (event, options) => {
@@ -5233,7 +5032,7 @@ app.on('window-all-closed', () => {
   }
 
   if (process.platform !== 'darwin') {
-    if (state.updateInstallPending) {
+    if (state.updateInstallPending && !systemShutdown.isActive()) {
       log.info('[electron] window-all-closed while an update install is pending; leaving the exit to the installer');
       return;
     }
@@ -5241,28 +5040,37 @@ app.on('window-all-closed', () => {
       log.info('[electron] window-all-closed after the installer took over; quitting');
       app.quit();
     } else {
-      performConfirmedQuit();
+      void performConfirmedQuit(systemShutdown.isActive() ? { installOnQuit: false } : undefined);
     }
   }
 });
 
 app.on('before-quit', (event) => {
-  state.quitRequested = true;
-  closeAllDevTunnels();
-
-  if (state.installingUpdate) {
+  const osShuttingDown = systemShutdown.isActive();
+  if (state.installingUpdate || state.updateInstallPending || osShuttingDown) {
+    state.quitRequested = true;
+    closeAllDevTunnels();
+    if (state.installingUpdate) return;
+    if (osShuttingDown) quitLifecycle.escalateForSystemShutdown('before-quit');
+    if (!state.backgroundShutdownComplete) {
+      event.preventDefault();
+      void performConfirmedQuit(osShuttingDown ? { installOnQuit: false } : undefined);
+    }
     return;
   }
 
-  if (process.platform === 'darwin' && !state.quitConfirmed) {
+  if (!state.quitConfirmed && (process.platform === 'darwin' || unsavedPageGuard.hasAny())) {
     event.preventDefault();
     void requestQuitWithConfirmation();
     return;
   }
 
+  state.quitRequested = true;
+  closeAllDevTunnels();
+
   if (!state.backgroundShutdownComplete) {
     event.preventDefault();
-    performConfirmedQuit();
+    void performConfirmedQuit();
   }
 });
 
@@ -5329,7 +5137,7 @@ const scheduleCompileCacheSettle = () => {
 };
 
 app.whenReady().then(async () => {
-  requestPermissionWhilePresent({ app, focusedWindow: () => BrowserWindow.getFocusedWindow(), request: createPermissionRequest({ notifier: macNotifier, isEnabled: () => readSettingsRoot().nativeNotificationsEnabled === true, log }) });
+  requestPermissionWhilePresent({ app, focusedWindow: () => BrowserWindow.getFocusedWindow(), request: createPermissionRequest({ notifier: helperNotifications.permissionNotifier, isEnabled: () => readSettingsRoot().nativeNotificationsEnabled === true, log }) });
   if (wasEarlyWindowClosed()) return;
   const loginItemSettings = readLoginItemSettings();
   const isBackgroundStart = shouldStartInBackground(loginItemSettings);
@@ -5385,13 +5193,7 @@ app.whenReady().then(async () => {
       .catch((error) => log.warn('[electron] failed to reconcile AppImage launcher entry', error));
   }
 
-  powerMonitor.on('suspend', () => {
-    void idleUpdateController.noteSuspend();
-  });
-  powerMonitor.on('resume', () => {
-    emitToAllWindows('openchamber:system-resume', { timestamp: Date.now() });
-    void idleUpdateController.noteResume();
-  });
+  attachSystemIdleMonitor({ powerMonitor, emitToAllWindows, onSuspend: () => void idleUpdateController.noteSuspend(), onResume: () => void idleUpdateController.noteResume() });
   systemShutdown.attachApp({ app, BrowserWindow, powerMonitor });
 
   if (isBackgroundStart) {

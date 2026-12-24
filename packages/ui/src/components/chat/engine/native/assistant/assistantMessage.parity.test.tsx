@@ -13,6 +13,7 @@ import { gitlabLikeDescriptor } from '@/lib/source-control/providers/descriptor.
 import { useSourceControlProviderRegistry } from '@/lib/source-control/providers/registry';
 import { delay } from '@/lib/timing/delay';
 import type { ChatSurfaceMode } from '../../../chatSurfaceContextValue';
+import { applyRetryOverlay } from '../../../lib/turns/applyRetryOverlay';
 import type { TurnGroupingContext } from '../../../lib/turns/types';
 import type { NativeView } from '../types';
 import type { AssistantMessageInput } from './assistantMessage';
@@ -135,6 +136,7 @@ beforeEach(() => {
         HTMLAnchorElement: browser.HTMLAnchorElement, Event: browser.Event, CustomEvent: browser.CustomEvent,
         MouseEvent: browser.MouseEvent, KeyboardEvent: browser.KeyboardEvent, WheelEvent: browser.WheelEvent, Range: browser.Range,
         DOMParser: browser.DOMParser, XMLSerializer: browser.XMLSerializer,
+        isSecureContext: false, ClipboardItem: undefined,
         MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
         IntersectionObserver: browser.IntersectionObserver, getComputedStyle: browser.getComputedStyle.bind(browser),
         requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
@@ -197,7 +199,7 @@ async function draw(value: AssistantMessageInput, surface: ChatSurfaceMode = 'de
     await act(async () => {
         root.render(
             <RuntimeAPIContext.Provider value={getRegisteredRuntimeAPIs() ?? runtime}>
-                <SyncProvider sdk={sdk} directory="">
+                <SyncProvider sdk={sdk} directory="/project">
                     <ThemeSystemContext.Provider value={themeContext}>
                         <I18nProvider>
                             <ChatColumnSessionContext.Provider value={{ sessionId, directory: directory ?? null }}>
@@ -246,10 +248,19 @@ function markup(node: Element): string {
     return canonicalChildren(copy);
 }
 
-async function compare(value: AssistantMessageInput, surface?: ChatSurfaceMode) {
-    const { react, native } = await draw(value, surface);
+async function compare(value: AssistantMessageInput, surface?: ChatSurfaceMode, directory?: string) {
+    const { react, native } = await draw(value, surface, undefined, directory);
     expect(markup(native)).toBe(markup(react));
 }
+
+test('retry before the first assistant message renders without agent or model details', async () => {
+    const [, message] = applyRetryOverlay([
+        { info: { id: 'prompt', sessionID: sessionId, role: 'user', time: { created } }, parts: [] },
+    ], { sessionId, lastIdleAt: null, notice: { message: 'Retrying in 2s', confirmedAt: completed } });
+    const { react, native } = await draw({ message, turnGroupingContext: turn, isInActiveTurn: true });
+    expect(native.textContent).toContain('Retrying in 2s');
+    expect(react.textContent).toContain('Retrying in 2s');
+});
 
 test('completed answer includes duration, action buttons and native file pills', async () => {
     const value = { ...assistant(), turnGroupingContext: {
@@ -400,11 +411,32 @@ test('step actions follow the text without inserting a turn footer', async () =>
     await compare({ ...assistant([response, tool('bash')], { finish: 'tool-calls' }),
         turnGroupingContext: { ...turn, isLastAssistantInTurn: false } });
 });
+test('the split image action follows the destination in both renderers', async () => {
+    class TestClipboardItem { constructor(readonly items: Record<string, Blob>) {} }
+    Object.defineProperty(globalThis, 'isSecureContext', { value: true });
+    Object.defineProperty(globalThis, 'ClipboardItem', { value: TestClipboardItem });
+    Object.defineProperty(browser.navigator, 'clipboard', { value: { write: async () => undefined } });
+    useUIStore.setState({ showSplitAssistantMessageActions: true, imageExportTarget: 'clipboard' });
+    const { native, react } = await draw({ ...assistant([response, tool('bash')], { finish: 'tool-calls' }),
+        turnGroupingContext: { ...turn, isLastAssistantInTurn: false } });
+    const nativeButton = native.querySelector('button[aria-label="Copy as image"]');
+    const reactButton = react.querySelector('button[aria-label="Copy as image"]');
+    expect(nativeButton?.getAttribute('data-row-tooltip')).toBe('Copy as image');
+    expect(reactButton).not.toBeNull();
+
+    await act(async () => useUIStore.setState({ imageExportTarget: 'both' }));
+    expect(nativeButton?.getAttribute('data-row-tooltip')).toBe('Save and copy image');
+    expect(reactButton?.getAttribute('aria-label')).toBe('Save and copy image');
+});
 test('each slice keeps its answer range, selection key and footer placement', async () => {
     const value = assistant([text(`${'A paragraph. '.repeat(160)}\n\nSecond paragraph.`)]);
     const boundary = { partId: 'text', offset: 12 * 80 };
     const first = await draw({ ...value, slice: { to: boundary, index: 0, count: 2 } });
     expect(markup(first.native)).toBe(markup(first.react));
+    // The transcript builds each slice row as its own view.
+    view?.element.remove();
+    view?.dispose();
+    view = undefined;
     const last = await draw({ ...value, slice: { from: boundary, index: 1, count: 2 } }, 'default', first.hub);
     expect(markup(last.native)).toBe(markup(last.react));
 });
@@ -545,7 +577,7 @@ const noticeInput = (notice: SessionNotice) => assistant([
 ]);
 const requestNotice: SessionNotice = {
     kind: 'pull-request', url: 'https://gitlab.com/acme/app/-/merge_requests/7', number: 7,
-    events: ['checks-failed', 'activity', 'queue-removed', 'behind', 'checks-passed', 'conflict', 'merged', 'closed'],
+    events: ['checks-failed', 'activity', 'queue-removed', 'behind', 'checks-passed', 'conflict', 'merged', 'closed', 'unreadable'],
     failedChecks: ['lint', 'unit'], authors: ['Bob'], queueRemovalReason: 'new commits', text: 'Wake envelope',
 };
 const details = '> A **Markdown** detail.\n\n- Second line.';
@@ -565,6 +597,12 @@ const noticeCases: { name: string; notice: SessionNotice; icon: string; disclosu
     { name: 'lead handover', notice: { kind: 'lead-handover', title: 'Review', text: 'Wake' }, icon: 'lead', disclosure: false },
     { name: 'single lead answer', notice: { kind: 'lead-answer', answers: [{ question: 'Ready?', answer: 'Yes' }], suggestions: [], text: 'Wake' }, icon: 'survey', disclosure: false },
     { name: 'lead reply with suggestions', notice: { kind: 'lead-answer', answers: [{ question: 'Ready?', answer: 'Yes' }], suggestions: [{ item: 'Ship', accepted: true }, { item: 'Wait', accepted: false }], text: 'Wake' }, icon: 'survey', disclosure: true },
+    { name: 'codemode completed', notice: { kind: 'codemode', jobID: 'cm_1', state: 'completed', exitCode: 0, output: '```text\nAll green\n```', text: 'Wake' }, icon: 'braces', disclosure: true },
+    { name: 'codemode completed non-zero exit', notice: { kind: 'codemode', jobID: 'cm_2', state: 'completed', exitCode: 1, output: '```text\nFailed test\n```', text: 'Wake' }, icon: 'error-warning', disclosure: true },
+    { name: 'codemode failed', notice: { kind: 'codemode', jobID: 'cm_3', state: 'error', output: '```text\nTypeError\n```', text: 'Wake' }, icon: 'error-warning', disclosure: true },
+    { name: 'codemode stopped', notice: { kind: 'codemode', jobID: 'cm_4', state: 'cancelled', output: '```text\nInterrupted\n```', text: 'Wake' }, icon: 'close-circle', disclosure: true },
+    { name: 'codemode shell result with signal, killed reason and full output path', notice: { kind: 'codemode', jobID: 'cm_6', state: 'completed', signal: 'SIGKILL', output: '', shell: { output: 'partial', killed: 'timeout', fullOutputPath: '/tmp/out.log' }, text: 'Wake' }, icon: 'error-warning', disclosure: true },
+    { name: 'codemode empty', notice: { kind: 'codemode', jobID: 'cm_5', state: 'completed', output: '', text: 'Wake' }, icon: 'braces', disclosure: false },
 ];
 
 for (const { name, notice, icon, disclosure } of noticeCases) {
@@ -743,7 +781,8 @@ test('an answer pinned into context shows the pressed action', async () => {
         time: { created, updated: completed },
         metadata: { openchamber: { context_obligatory_messages: [{ id: messageId, createdAt: created, role: 'assistant' }] } },
     }) });
-    await compare(assistant());
+    // Opening a session gives the column the folder of this record.
+    await compare(assistant(), undefined, '/project');
     expect(host.querySelector('[data-native] [data-message-footer] button[aria-pressed="true"]')).not.toBeNull();
 });
 test('selected answer keeps its checkbox and highlight mark as direct children', async () => {
@@ -812,6 +851,18 @@ test('copy, copy turn and copy link use the same clipboard payloads as the React
         for (const side of [react, native]) await act(async () => { errorButton(side, '[data-message-footer] button[aria-label="Copy message text"]').click(); });
         expect(write.mock.calls.slice(4)).toEqual([['A finished step.\n\nFinal answer.'], ['A finished step.\n\nFinal answer.']]);
         expect(native.querySelector('button[data-visible="true"] use')?.getAttribute('href')).toBe('#oc-check');
+    } finally { write.mockRestore(); }
+});
+test('copy prefers answer text over a stop or error notice', async () => {
+    const write = spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+    try {
+        const stopped = {
+            ...assistant([text('Partial answer.')], { finish: 'error', error: { type: 'MessageAbortedError', message: 'aborted' } }),
+            turnGroupingContext: { ...turn, earlierAssistantText: ['Earlier step.'] },
+        };
+        const { react, native } = await draw(stopped);
+        for (const side of [react, native]) await act(async () => { errorButton(side, '[data-message-footer] button[aria-label="Copy message text"]').click(); });
+        expect(write.mock.calls).toEqual([['Earlier step.\n\nPartial answer.'], ['Earlier step.\n\nPartial answer.']]);
     } finally { write.mockRestore(); }
 });
 test('the branch trigger opens at either end of the menu and does not steal outside focus', async () => {
@@ -904,15 +955,11 @@ test('VS Code omits the pin and keeps its desktop actions', async () => {
 test('streamed growth mutates only the answer text and never reveals a shorter snapshot', async () => {
     const oldText = 'First completed paragraph.\n\nIn progress';
     const expanded = 'First completed paragraph.\n\nSecond completed paragraph.\n\nIn progress';
-    const originalNow = Date.now;
-    let now = created;
-    Date.now = () => now;
     let observer: MutationObserver | undefined;
     try {
         const { native, hub } = await draw(streaming(oldText));
         const target = native.querySelector('[data-streaming-reply]');
         if (!target) throw new Error('The streaming part did not mount');
-        const original = target.textContent;
         const updates: MutationRecord[] = [];
         const emitted = new Promise<MutationRecord[]>((resolve) => {
             observer = new MutationObserver((records) => {
@@ -922,14 +969,12 @@ test('streamed growth mutates only the answer text and never reveals a shorter s
             observer.observe(native, { subtree: true, attributes: true, childList: true, characterData: true });
         });
         await draw(streaming(expanded), 'default', hub);
-        expect(target.textContent).toBe(original);
         await act(async () => {
             const mutations = await emitted;
             expect(mutations.length).toBeGreaterThan(0);
             expect(mutations.every((mutation) => target.contains(mutation.target))).toBe(true);
         });
         const revealed = target.textContent;
-        now = created + 401;
         await draw(streaming('Short.\n\nStill growing'), 'default', hub);
         expect(target.textContent).toBe(revealed);
 
@@ -941,6 +986,5 @@ test('streamed growth mutates only the answer text and never reveals a shorter s
         expect(target.textContent).toContain('and then settled.');
     } finally {
         observer?.disconnect();
-        Date.now = originalNow;
     }
 });

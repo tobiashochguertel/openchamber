@@ -1,4 +1,5 @@
 import { ensureChatsRootDirectory } from '@/lib/chatDirectories';
+import { applyNodeMarks, parseNodeMarks } from '@/lib/locations/nodes-store';
 import { opencodeClient } from '@/lib/opencode/client';
 import { describe, expect, test } from 'bun:test';
 import type { Session } from '@/lib/opencode/model';
@@ -135,6 +136,21 @@ describe('projectSidebarActiveSessions', () => {
       .childrenMap.get('parent')?.map((entry) => entry.id)).toEqual(['worker']);
   });
 
+  test('orders a parent\'s children by last activity, newest first, across nesting links', () => {
+    const at = (base: Session, updated: number): Session => ({ ...base, time: { created: 1, updated } });
+    // Ids are unique to this test: the ordering keeps each session's first seen time.
+    const parent = at(session('order-parent', '/workspace/known'), 1);
+    const oldSubagent = at({ ...session('order-old-subagent', '/workspace/known'), parentID: 'order-parent' }, 2);
+    const review = at({ ...session('order-review', '/workspace/known'), metadata: { openchamber: { kind: 'review', originalSessionID: 'order-parent' } } }, 3);
+    const newSubagent = at({ ...session('order-new-subagent', '/workspace/known'), parentID: 'order-parent' }, 4);
+    const projection = buildSidebarSessionProjection({
+      globalActiveSessions: [parent, oldSubagent, review, newSubagent],
+      liveSessions: [], knownDirectories: new Set(['/workspace/known']), isVSCode: false,
+      pinnedSessionIds: new Set(), sessionOrderRanks: new Map(),
+    });
+    expect(projection.childrenMap.get('order-parent')?.map((entry) => entry.id)).toEqual(['order-new-subagent', 'order-review', 'order-old-subagent']);
+  });
+
   test('hides archived sessions in unregistered directories too', () => {
     const archived = session('archived', '/workspace/unknown');
     archived.time.archived = 1;
@@ -212,6 +228,22 @@ describe('projectSidebarCollection', () => {
     expect(projectSidebarCollection(input).map((entry) => entry.id)).toEqual(['worker']);
     expect(buildSidebarSessionProjection({ ...input, pinnedSessionIds: new Set(), sessionOrderRanks: new Map() })
       .childrenMap.get('chat')?.map((entry) => entry.id)).toEqual(['worker']);
+  });
+
+  test('puts a machine chat in Chats and keeps that machine project session a project session', () => {
+    applyNodeMarks(parseNodeMarks([{
+      id: 'abcdef012345', name: 'studio', state: 'complete', reach: 'online', projects: [],
+      chatsRoots: ['/nodes/abcdef012345/home/studio/.config/openchamber/chats'],
+    }]));
+    try {
+      const machineChat = session('machine-chat', '/nodes/abcdef012345/home/studio/.config/openchamber/chats/2026-08-24/session-machine');
+      const machineProject = session('machine-project', '/nodes/abcdef012345/work/app');
+      const partition = partitionSidebarSessions([machineChat, machineProject], false);
+      expect(partition.chatSessions.map((entry) => entry.id)).toEqual(['machine-chat']);
+      expect(partition.projectSessions.map((entry) => entry.id)).toEqual(['machine-project']);
+    } finally {
+      applyNodeMarks([]);
+    }
   });
 
   test('keeps managed Chats out of the VS Code sidebar', () => {

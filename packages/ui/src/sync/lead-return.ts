@@ -3,22 +3,24 @@ import { readLeadReturn } from "@/lib/leadReturn"
 import { createContextPart, type ContextPart, type ContextPartMetadata } from "@/lib/messages/contextParts"
 import { getLeadDigest, isLeadSession } from "@/lib/sessionLead"
 import type { AttachedFile } from "@/stores/types/sessionTypes"
-import { getAllSyncSessionMap, getSyncMessages } from "./sync-refs"
+import { getKnownSession, getKnownSessionDirectory } from "./known-session"
+import { getSyncMessages } from "./sync-refs"
 
 function leadReturnContextPart(sessionId: string, directory: string | null | undefined, now: number): ContextPart | null {
-  const session = getAllSyncSessionMap().get(sessionId)
+  const session = getKnownSession(sessionId)
   if (!isLeadSession(session)) return null
-  const messages = getSyncMessages(sessionId, directory ?? session?.directory ?? undefined)
+  const messages = getSyncMessages(sessionId, directory ?? session?.directory ?? getKnownSessionDirectory(sessionId) ?? undefined)
   const found = readLeadReturn(messages, getLeadDigest(session)?.questions.length ?? 0, now)
   return found ? createContextPart({ kind: "lead-return", ...found }) : null
 }
 
-type PromptPart = { text: string; attachments?: AttachedFile[]; synthetic?: boolean; metadata?: ContextPartMetadata }
+type PromptPart = { id?: string; text: string; attachments?: AttachedFile[]; synthetic?: boolean; metadata?: ContextPartMetadata }
 
-export function promptParts(parts: readonly PromptPart[] | undefined, sessionId: string | null | undefined, directory: string | null | undefined, now: number) {
+export function promptParts(parts: readonly PromptPart[] | undefined, sessionId: string | null | undefined, directory: string | null | undefined, now: number, noteId?: string) {
   const leadReturn = sessionId ? leadReturnContextPart(sessionId, directory, now) : null
-  const all: readonly PromptPart[] | undefined = leadReturn ? [{ ...leadReturn, synthetic: true }, ...(parts ?? [])] : parts
+  const all: readonly PromptPart[] | undefined = leadReturn ? [{ ...leadReturn, id: noteId, synthetic: true }, ...(parts ?? [])] : parts
   return all?.map((part) => ({
+    id: part.id,
     text: part.text,
     synthetic: part.synthetic,
     metadata: part.metadata,

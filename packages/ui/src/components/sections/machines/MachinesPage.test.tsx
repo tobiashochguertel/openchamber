@@ -27,6 +27,8 @@ test('shows machine status and enrollment errors, and only requests SSH installa
   let additions = 0;
   let canLoadMachines = true;
   let autoIncludesLocal = false;
+  let nodeIcon = 'server';
+  let remoteIcon = 'server';
   let markSettingSaved = () => {};
   const settingSaved = { promise: new Promise<void>((resolve) => { markSettingSaved = resolve; }) };
   const sshRequests: unknown[] = [];
@@ -35,9 +37,14 @@ test('shows machine status and enrollment errors, and only requests SSH installa
     if (path === '/api/config/settings') {
       if (init?.method === 'PUT' && typeof init.body === 'string') {
         autoIncludesLocal = JSON.parse(init.body).autoIncludesLocal ?? autoIncludesLocal;
+        nodeIcon = JSON.parse(init.body).nodeIcon ?? nodeIcon;
         markSettingSaved();
       }
-      return Response.json({ autoIncludesLocal });
+      return Response.json({ autoIncludesLocal, nodeIcon });
+    }
+    if (path === '/api/openchamber/nodes/node-test' && init?.method === 'PATCH' && typeof init.body === 'string') {
+      remoteIcon = JSON.parse(init.body).icon;
+      return Response.json({ ok: true });
     }
     if (path === '/api/openchamber/node/status') return Response.json({ slots: { total: 4, busy: 1, free: 3 } });
     if (path === '/api/openchamber/nodes' && init?.method === 'POST') {
@@ -57,7 +64,7 @@ test('shows machine status and enrollment errors, and only requests SSH installa
     }
     if (path === '/api/openchamber/nodes') {
       return canLoadMachines
-        ? Response.json({ nodes: additions >= 3 ? [node, offlineNode] : [] })
+        ? Response.json({ nodes: additions >= 3 ? [{ ...node, icon: remoteIcon }, offlineNode] : [] })
         : Response.json({ error: 'Unexpected server failure', code: 'nodes_failed' }, { status: 500 });
     }
     return Response.json({}, { status: 404 });
@@ -88,7 +95,7 @@ test('shows machine status and enrollment errors, and only requests SSH installa
   const { I18nProvider } = await import('@/lib/i18n');
   const React = await import('react');
   const { MachinesSection, ThisComputerSection } = await import('./MachinesSection');
-  (await import('@/stores/useEnterprisePolicyStore')).useEnterprisePolicyStore.setState({ remoteMachines: true });
+  (await import('@/stores/useEnterprisePolicyStore')).useEnterprisePolicyStore.setState({ status: 'known', remoteMachines: true });
   const MachinesPage = () => {
     const [adding, setAdding] = React.useState(false);
     return <><MachinesSection onAdd={() => setAdding(true)} canAdd webAdding={adding} onWebAddingDone={() => setAdding(false)} /><ThisComputerSection /></>;
@@ -109,6 +116,11 @@ test('shows machine status and enrollment errors, and only requests SSH installa
     const localLimit = () => host.querySelector<HTMLInputElement>('input[aria-label="Agents at once"]');
     const localOptIn = host.querySelector<HTMLElement>('[role="checkbox"][aria-label="Send work here when it has room"]');
     if (!localOptIn) throw new Error('Missing auto machine selection checkbox');
+    // The opt-in shows checked and disabled until its settings read answers.
+    const deadline = performance.now() + 2_000;
+    while (localOptIn.hasAttribute('aria-disabled') && performance.now() < deadline) {
+      await act(async () => { await new Promise((resolve) => requestAnimationFrame(resolve)); });
+    }
     expect(localOptIn.getAttribute('aria-checked')).toBe('false');
     expect(localLimit()?.value).toBe('4');
     await act(async () => {
@@ -167,6 +179,23 @@ test('shows machine status and enrollment errors, and only requests SSH installa
     expect(dialogStatus()?.querySelector('.text-muted-foreground')?.textContent).toBe('ssh: Permission denied');
 
     await click('Cancel');
+    const changeIcon = async (selector: string, name: string) => {
+      const trigger = host.querySelector<HTMLButtonElement>(selector);
+      if (!trigger) throw new Error(`Missing picker for ${name}`);
+      await act(async () => trigger.click());
+      expect(document.querySelectorAll('[role="dialog"] button[aria-pressed]')).toHaveLength(15);
+      const choice = document.querySelector<HTMLButtonElement>(`[role="dialog"] button[aria-label="${name}"]`);
+      if (!choice) throw new Error(`Missing icon: ${name}`);
+      await act(async () => choice.click());
+      const until = performance.now() + 2000;
+      while (trigger.disabled && performance.now() < until) {
+        await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+      }
+      expect(trigger.getAttribute('aria-label')).toBe(`Machine icon: ${name}`);
+    };
+    await changeIcon('[data-settings-item="machines.icon"]', 'Laptop');
+    await changeIcon('button[aria-label="Machine icon: Server"]', 'Globe');
+    expect([nodeIcon, remoteIcon]).toEqual(['laptop', 'globe']);
     const actions = host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Lab"]');
     if (!actions) throw new Error('Missing machine actions');
     await act(async () => actions.click());
@@ -201,7 +230,6 @@ test('shows a saved window and its hub half as one row and removes both without 
   };
   const old = { ...linked, id: 'node-old', linked: false, name: 'Old box', routes: [], reach: 'needs_update', route: null };
   const build = { ...linked, id: 'node-build', name: 'Build', routes: [{ kind: 'ssh', label: 'SSH', url: null }], reach: 'unreachable', route: null, error: 'Connect this machine over SSH', errorCode: 'ssh_not_connected' };
-  let listed = 0;
   let hubOff = false;
   let machines = [linked, old, build];
   let storedHosts = [
@@ -228,8 +256,8 @@ test('shows a saved window and its hub half as one row and removes both without 
         machines = machines.map((machine) => machine.id === linked.id ? { ...machine, auto: false } : machine);
         return Response.json({ ok: true });
       }
+      if (pathname === '/api/openchamber/enterprise-policy' && hubOff) return Response.json({ enterpriseMode: true, source: 'environment', organization: null, policyError: null, remoteMachines: false });
       if (pathname !== '/api/openchamber/nodes') return Response.json({}, { status: 404 });
-      listed += 1;
       if (hubOff) return Response.json({ error: 'Other machines are turned off', code: 'enterprise_mode' }, { status: 403 });
       return Response.json({ nodes: machines });
     },
@@ -239,7 +267,7 @@ test('shows a saved window and its hub half as one row and removes both without 
   const { createRoot } = await import('react-dom/client');
   const { I18nProvider } = await import('@/lib/i18n');
   const { useEnterprisePolicyStore } = await import('@/stores/useEnterprisePolicyStore');
-  useEnterprisePolicyStore.setState({ remoteMachines: false });
+  useEnterprisePolicyStore.setState({ status: 'known', remoteMachines: true });
   const { MachinesSection } = await import('./MachinesSection');
   const { desktopHostsGet } = await import('@/lib/desktopHosts');
   const React = await import('react');
@@ -254,7 +282,7 @@ test('shows a saved window and its hub half as one row and removes both without 
       refresh,
       connectAccountMachine: async () => 'unreachable' as const,
       controlsFor: (host: DesktopHost) => ({
-        label: host.label, address: host.url, status: { reach: 'online' as const, text: 'Connected' }, isDefault: false,
+        label: host.label, address: host.url, status: { reach: 'online' as const, text: 'Connected' }, isDefault: false, isCurrent: false,
         switchTo: () => switched.push(host.id), openWindow: () => undefined, setDefault: () => undefined, edit: () => undefined, remove: refresh,
       }),
     };
@@ -309,14 +337,14 @@ test('shows a saved window and its hub half as one row and removes both without 
     expect(rowTitles()).toEqual(['Old box', 'Build']);
 
     await act(async () => root.render(<I18nProvider><span /></I18nProvider>));
+    // The policy turning other machines off covers this computer's own windows
+    // on them too: the section names the policy instead of listing saved windows.
     hubOff = true;
-    const before = listed;
+    useEnterprisePolicyStore.setState({ status: 'known', remoteMachines: false });
     await act(async () => root.render(<I18nProvider><Settings /></I18nProvider>));
-    expect(listed).toBe(before + 1);
-    expect(rowTitles()).toEqual(['Old box']);
-    const offItems = (await openActions('Old box')).map((item) => item.textContent);
-    expect(offItems).toContain('Switch this window to it');
-    expect(offItems.some((text) => text?.startsWith('Send work here when it has room'))).toBe(false);
+    expect(rowTitles()).toEqual([]);
+    expect(host.textContent).toContain("Your organization's policy turns off other machines on this computer.");
+    expect(host.querySelector('button[aria-label="Actions for Old box"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     browser.close();
@@ -345,6 +373,7 @@ test('opens an account machine in this window and reconnects its saved window fr
     siteUrl: 'https://openchamber.example', signedInAt: 1, checkedAt: 1, owner: true,
   };
   const grants: unknown[] = [];
+  const linkedHere: string[] = [];
   const globals = {
     window: browser, document: browser.document, navigator: browser.navigator, HTMLElement: browser.HTMLElement, Element: browser.Element,
     Node: browser.Node, Event: browser.Event, CustomEvent: browser.CustomEvent, localStorage: browser.localStorage,
@@ -357,6 +386,7 @@ test('opens an account machine in this window and reconnects its saved window fr
       if (path === '/api/openchamber/nodes/account-machines') {
         return Response.json({ machines: [{ deviceId: 'dev-b', instanceId: 'instance-dev-b', serverId: 'srv-b', name: 'Lab', surface: 'desktop', online: true, nodeId: null, state: 'offline', error: null }] });
       }
+      if (path === '/api/openchamber/nodes/account-machines/srv-b/connect') linkedHere.push('srv-b');
       if (path === '/api/openchamber-account/accounts/acc-1/machines') {
         return Response.json({ machines: [accountMachine('dev-a', 'srv-a', 'Studio'), accountMachine('dev-b', 'srv-b', 'Lab')] });
       }
@@ -372,7 +402,7 @@ test('opens an account machine in this window and reconnects its saved window fr
   const { createRoot } = await import('react-dom/client');
   const { I18nProvider } = await import('@/lib/i18n');
   const { useEnterprisePolicyStore } = await import('@/stores/useEnterprisePolicyStore');
-  useEnterprisePolicyStore.setState({ remoteMachines: true });
+  useEnterprisePolicyStore.setState({ status: 'known', remoteMachines: true });
   const { useOpenChamberAccountStore } = await import('@/stores/useOpenChamberAccountStore');
   useOpenChamberAccountStore.setState({ status: { available: true, apiHost: 'api.example', production: true, accounts: [account], signIn: null, reachable: true, machine: null } });
   const { MachinesSection } = await import('./MachinesSection');
@@ -389,7 +419,7 @@ test('opens an account machine in this window and reconnects its saved window fr
       return machine.id === 'dev-a' ? 'connected' as const : 'machine_not_enrolled' as const;
     },
     controlsFor: (host: DesktopHost) => ({
-      label: host.label, address: host.url, status: { reach: 'refused' as const, text: 'Authentication failed' }, isDefault: false,
+      label: host.label, address: host.url, status: { reach: 'refused' as const, text: 'Authentication failed' }, isDefault: false, isCurrent: false,
       switchTo: () => switched.push(host.id), openWindow: () => undefined, setDefault: () => undefined, edit: () => undefined, remove: async () => undefined,
     }),
   });
@@ -439,6 +469,13 @@ test('opens an account machine in this window and reconnects its saved window fr
     expect(connected).toEqual(['dev-a', 'dev-b', 'dev-a']);
     expect(redeemedGrants).toEqual(['oc_grant_test_1', 'oc_grant_test_2', 'oc_grant_test_3']);
     expect(switched).toEqual(['host-studio']);
+
+    // Saved in this app while its window is on another computer's server: one row, and that server can still connect to it.
+    await render([{ id: 'host-lab', label: 'Lab', url: 'https://lab.example/', nodeId: 'node-elsewhere', serverId: 'srv-b' }]);
+    expect(rowTitles()).toEqual(['Studio', 'Lab']);
+    const connect = [...host.querySelectorAll('button')].find((button) => button.textContent === 'Connect');
+    await act(async () => connect?.click());
+    expect(linkedHere).toEqual(['srv-b']);
 
     await render(null);
     const webItems = (await menuItems('Studio')).map((entry) => entry.textContent);

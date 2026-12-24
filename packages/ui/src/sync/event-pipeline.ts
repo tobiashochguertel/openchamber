@@ -13,12 +13,13 @@ import { type RelayTunnelWebSocket } from "@/lib/relay/tunnel-client"
 import { openRuntimeWebSocket } from "@/lib/relay/runtime-socket"
 import { isVSCodeRuntime } from "@/lib/desktop"
 import { isServerOffline } from "@/lib/server-offline"
-import { spaceCreationStepSchema, spaceTaskTitleSchema, type SpaceTaskTitle } from "@/lib/spaces/spaces-api"
+import { openchamberSpaceProgressSchema, openchamberSpaceSetupSchema, openchamberSpaceTaskTitleSchema, type SpaceProgress, type SpaceTaskTitle } from "@/lib/spaces/spaces-api"
 import { workflowRunSchema } from "@/lib/workflows/model"
 import { syncDebug } from "./debug"
 import { readUpstreamStream, type UpstreamStream } from "./upstream-stream"
 import { countSyncPerformance } from "./performance-diagnostics"
 import { createEventFlushClock } from "./event-flush-clock"
+import { coalesceKey, mergeCoalesced } from "./event-coalescing"
 import { globalEventWsQuery, messageStreamHeartbeatIntervalMs } from "./message-stream-heartbeat"
 import { acquireEventStreamWsAuthToken } from "./ws-auth-token"
 
@@ -127,27 +128,6 @@ const openchamberWorkflowRunSchema = z.object({
 const openchamberWorkflowRunRemovedSchema = z.object({
   type: z.literal("openchamber:workflow-run-removed"),
   properties: z.object({ runId: z.string().min(1), parentSessionId: z.string().min(1).nullable() }),
-})
-
-const openchamberSpaceProgressSchema = z.object({
-  type: z.literal("openchamber:space-progress"),
-  properties: z.object({
-    spaceId: z.string().regex(/^[0-9a-f]{12}$/),
-    step: z.union([spaceCreationStepSchema, z.literal("failed"), z.literal("removed")]),
-    failure: z.object({ code: z.string(), message: z.string() }).nullable(),
-  }),
-})
-
-const openchamberSpaceTaskTitleSchema = z.object({
-  type: z.literal("openchamber:space-task-title.updated"),
-  properties: z.object({ spaceId: z.string().regex(/^[0-9a-f]{12}$/), taskTitle: spaceTaskTitleSchema.nullable() }),
-})
-
-export type SpaceProgress = z.infer<typeof openchamberSpaceProgressSchema>["properties"]
-
-const openchamberSpaceSetupSchema = z.object({
-  type: z.literal("openchamber:space-setup"),
-  properties: z.object({ spaceId: z.string().regex(/^[0-9a-f]{12}$/) }),
 })
 
 const payloadTypeSchema = z.object({ type: z.string() })
@@ -300,48 +280,6 @@ type AttemptAbortReason =
   | `${"ws" | "sse"}_${string}`
   | null
 
-function coalesceKey(event: SyncEvent): string | undefined {
-  switch (event.type) {
-    case "session.status":
-      return `session.status:${event.properties.sessionID}`
-    case "session.patched":
-      return `session.patched:${event.properties.sessionID}`
-    case "message.patched":
-      return `message.patched:${event.properties.sessionID}:${event.properties.messageID}`
-    case "message.part.delta":
-      return `message.part.delta:${event.properties.messageID}:${event.properties.partID}:${event.properties.field}`
-    case "vcs.branch.updated":
-      return "vcs.branch.updated"
-    default:
-      return undefined
-  }
-}
-
-function mergeCoalesced(previous: SyncEvent, next: SyncEvent): SyncEvent {
-  if (previous.type === "session.status" && next.type === "session.status") {
-    const turnStart = next.properties.turnStart ?? previous.properties.turnStart
-    return turnStart && next.properties.status.type !== "idle"
-      ? { ...next, properties: { ...next.properties, turnStart } }
-      : next
-  }
-  if (previous.type === "message.part.delta" && next.type === "message.part.delta") {
-    return { ...next, properties: { ...next.properties, delta: previous.properties.delta + next.properties.delta } }
-  }
-  if (previous.type === "session.patched" && next.type === "session.patched") {
-    const time = previous.properties.patch.time || next.properties.patch.time
-      ? { time: { ...previous.properties.patch.time, ...next.properties.patch.time } }
-      : {}
-    return { ...next, properties: { ...next.properties, patch: { ...previous.properties.patch, ...next.properties.patch, ...time } } }
-  }
-  if (previous.type === "message.patched" && next.type === "message.patched") {
-    const time = previous.properties.patch.time || next.properties.patch.time
-      ? { time: { ...previous.properties.patch.time, ...next.properties.patch.time } }
-      : {}
-    return { ...next, properties: { ...next.properties, patch: { ...previous.properties.patch, ...next.properties.patch, ...time } } }
-  }
-  return next
-}
-
 export function createEventPipeline(input: EventPipelineInput): EventPipeline {
   const {
     sdk,
@@ -454,7 +392,7 @@ export function createEventPipeline(input: EventPipelineInput): EventPipeline {
         timer = undefined
       }
       if (typeof globalThis.window !== "undefined") {
-        globalThis.window.removeEventListener("online", onInterrupt)
+        for (const event of ["online", "openchamber:system-resume"]) globalThis.window.removeEventListener(event, onInterrupt)
       }
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityInterrupt)
@@ -474,7 +412,7 @@ export function createEventPipeline(input: EventPipelineInput): EventPipeline {
 
     let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(onInterrupt, ms)
     if (typeof globalThis.window !== "undefined") {
-      globalThis.window.addEventListener("online", onInterrupt, { once: true })
+      for (const event of ["online", "openchamber:system-resume"]) globalThis.window.addEventListener(event, onInterrupt, { once: true })
     }
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibilityInterrupt)
@@ -541,6 +479,10 @@ export function createEventPipeline(input: EventPipelineInput): EventPipeline {
           d.coalesced.delete(`session.patched:${sessionID}`)
         }
       }
+    }
+
+    if (event.type === "session.revert.committed") {
+      d.coalesced.delete(`session.patched:${event.properties.sessionID}`)
     }
 
     const key = coalesceKey(event)

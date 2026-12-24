@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { readAsarFiles, findPackagedAppContentProblems, notifierPath } = require('./packaged-app-contents.cjs');
+const { verifyBinding } = require('../../web/server/lib/terminal/conpty/loader.cjs');
 
 const web = 'node_modules/@openchamber/web';
 const helpers = [
@@ -17,15 +18,24 @@ const helpers = [
   'node_modules/piper-phonemize-node/espeak-ng-data/phontab',
 ];
 
-const completeApp = () => [
-  ...['dist-bundle/entry.mjs', 'dist-bundle/main.mjs', 'dist-bundle/early-startup.mjs', 'dist-bundle/service.mjs', 'dist-bundle/agent.mjs', 'dist-bundle/server-build.json', 'preload.cjs', 'browser-panel-preload.cjs', 'package.json'],
+const completeApp = (target = { platform: process.platform, arch: process.arch }) => [
+  ...['dist-bundle/entry.mjs', 'dist-bundle/main.mjs', 'dist-bundle/early-startup.mjs', 'dist-bundle/linux-window-blur-start.mjs', 'dist-bundle/service.mjs', 'dist-bundle/agent.mjs', 'dist-bundle/server-build.json', 'preload.cjs', 'browser-panel-preload.cjs', 'package.json'],
   `${web}/package.json`,
   `${web}/build/server/index.js`,
   `${web}/build/server/index.js.map`,
   `${web}/build/bin/cli.js`,
 ].map((filePath) => ({ path: filePath, unpacked: false }))
   .concat(helpers.map((filePath) => ({ path: filePath, unpacked: true })))
-  .concat(process.platform === 'win32' ? [{ path: `node_modules/7zip-bin/win/${process.arch}/7za.exe`, unpacked: true }] : []);
+  .concat(speechAddons(target).map((filePath) => ({ path: filePath, unpacked: true })))
+  .concat(target.platform === 'win32' ? [
+    { path: `node_modules/7zip-bin/win/${target.arch}/7za.exe`, unpacked: true },
+    { path: `${web}/build/server/lib/terminal/conpty/win32-${target.arch}/conpty.node`, unpacked: true },
+  ] : []);
+
+const speechAddons = ({ platform = process.platform, arch = process.arch } = {}) => {
+  const os = platform === 'win32' ? 'win' : platform;
+  return [`node_modules/sherpa-onnx-${os}-${arch}/sherpa-onnx.node`, `node_modules/piper-phonemize-${os}-${arch}/piper-phonemize.node`];
+};
 
 const writeAsar = (directory, header) => {
   const json = Buffer.from(JSON.stringify(header), 'utf8');
@@ -43,15 +53,51 @@ test('a complete app has no problems', () => {
   assert.deepEqual(findPackagedAppContentProblems(completeApp()), []);
 });
 
+test('Windows packages require the patched ConPTY binding and reject stock copies', () => {
+  const target = { platform: 'win32', arch: 'arm64' };
+  const stock = 'node_modules/node-pty/prebuilds/win32-arm64/conpty.node';
+  const files = completeApp(target).filter(file => !file.path.endsWith('/conpty.node'));
+  assert.deepEqual(findPackagedAppContentProblems([...files, { path: stock, unpacked: true }], target), [
+    `Unexpected ConPTY binding: ${stock}`,
+    `${web}/build/server/lib/terminal/conpty/win32-arm64/conpty.node is missing`,
+  ]);
+});
+
+test('ConPTY rejects stock binaries, swapped architectures and other node-pty versions', async () => {
+  const { readPeArchitecture } = await import('./windows-executable.mjs');
+  const version = require('../../web/package.json').dependencies['node-pty'];
+  for (const arch of ['x64', 'arm64']) {
+    const file = path.resolve(__dirname, `../../web/server/lib/terminal/conpty/win32-${arch}/conpty.node`);
+    assert.equal(readPeArchitecture(file), arch);
+    verifyBinding(file, arch, version);
+    assert.throws(() => verifyBinding(file, arch === 'x64' ? 'arm64' : 'x64', version), /Invalid/);
+    assert.throws(() => verifyBinding(file, arch, '1.2.0-beta.18'), /Unsupported/);
+    const stock = require.resolve(`node-pty/prebuilds/win32-${arch}/conpty.node`, { paths: [path.resolve(__dirname, '../../web')] });
+    assert.throws(() => verifyBinding(stock, arch, version), /Invalid/);
+  }
+});
+
 test('Windows packages require an unpacked decoder for the target architecture', () => {
   for (const arch of ['x64', 'arm64']) {
     const target = { platform: 'win32', arch };
     const decoder = `node_modules/7zip-bin/win/${arch}/7za.exe`;
-    const files = completeApp().filter((file) => !file.path.startsWith('node_modules/7zip-bin/'));
+    const files = completeApp(target).filter((file) => !file.path.startsWith('node_modules/7zip-bin/'));
     assert.deepEqual(findPackagedAppContentProblems(files, target), [`${decoder} is missing`]);
     assert.deepEqual(findPackagedAppContentProblems([...files, { path: decoder, unpacked: false }], target), [`${decoder} must be unpacked from the asar`]);
     assert.deepEqual(findPackagedAppContentProblems([...files, { path: decoder, unpacked: true }], target), []);
   }
+});
+
+test('Windows arm64 packages require the arm64 speech addons and reject the build host\'s', () => {
+  const target = { platform: 'win32', arch: 'arm64' };
+  const [sherpa, piper] = speechAddons(target);
+  const withoutAddons = completeApp(target).filter((file) => file.path !== sherpa && file.path !== piper);
+  assert.deepEqual(findPackagedAppContentProblems(withoutAddons, target), [`${sherpa} is missing`, `${piper} is missing`]);
+  const hostAddons = speechAddons({ platform: 'win32', arch: 'x64' }).map((filePath) => ({ path: filePath, unpacked: true }));
+  assert.deepEqual(findPackagedAppContentProblems([...completeApp(target), ...hostAddons], target), [
+    'sherpa-onnx-win-x64 must not be packaged; the speech worker loads only the target\'s addons',
+    'piper-phonemize-win-x64 must not be packaged; the speech worker loads only the target\'s addons',
+  ]);
 });
 
 test('packaging keeps only the target Windows decoder and no decoders on macOS or Linux', () => {
@@ -75,6 +121,15 @@ test('packaging keeps only the target Windows decoder and no decoders on macOS o
         }
       }
       assert.equal(filter(path.join(appDir, 'node_modules/7zip-bin/index.js'), { isDirectory: () => false }), true);
+      for (const speechOs of ['win', 'darwin', 'linux']) {
+        for (const speechArch of ['ia32', 'x64', 'arm64']) {
+          for (const addon of [`sherpa-onnx-${speechOs}-${speechArch}/sherpa-onnx.node`, `piper-phonemize-${speechOs}-${speechArch}/piper-phonemize.node`]) {
+            assert.equal(filter(path.join(appDir, 'node_modules', addon), { isDirectory: () => false }), speechArch === arch, `${targetOs}/${arch}: ${addon}`);
+          }
+        }
+      }
+      assert.equal(filter(path.join(appDir, 'node_modules/sherpa-onnx-node/addon.js'), { isDirectory: () => false }), true);
+      assert.equal(filter(path.join(appDir, 'node_modules/piper-phonemize-node/addon.js'), { isDirectory: () => false }), true);
       for (const [file, included] of [
         [`${web}/build/server/index.js`, true],
         [`${web}/build/server/index.js.map`, true],

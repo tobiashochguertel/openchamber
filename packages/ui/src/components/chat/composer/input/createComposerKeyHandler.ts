@@ -14,8 +14,9 @@ import type { useComposerDraftText } from './useComposerDraftText';
 import type { useComposerDraftHistory } from './useComposerDraftHistory';
 import type { useComposerAutocompleteState } from './useComposerAutocompleteState';
 import { useUIStore } from '@/stores/useUIStore';
-import { shouldSubmitEnter } from '../../composer/keyboardPolicy';
+import { resolveEffectiveFollowUpBehavior, shouldSubmitEnter } from '../../composer/keyboardPolicy';
 import { getDropdownNavigationKey } from '@/components/ui/dropdown-navigation';
+import type { InlinePickerHandle } from '@/components/inline-picker/useInlinePicker';
 import { isIMECompositionEvent } from '@/lib/ime';
 import { eventMatchesShortcut, getEffectiveShortcutCombo, normalizeCombo } from '@/lib/shortcuts';
 import { getMarkdownAutoPairEdit, getOrderedListContinuationEdit } from '../../composer/text';
@@ -33,7 +34,7 @@ type Dependencies = {
     editorActions: Pick<ReturnType<typeof useComposerEditorActions>, 'handleCycleAgent'>;
     queueState: Pick<ReturnType<typeof useComposerQueueState>, 'queuedMessages' | 'followUpBehavior'>;
     queueActions: Pick<ReturnType<typeof useComposerQueueActions>, 'handleQueuedMessageEdit' | 'handleQueueMessage'>;
-    draftHistory: Pick<ReturnType<typeof useComposerDraftHistory>, 'messageHistory' | 'applyHistoryValue'>;
+    draftHistory: Pick<ReturnType<typeof useComposerDraftHistory>, 'messageHistory' | 'applyHistoryValue' | 'canBrowsePrompts'>;
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'pendingFirstSend' | 'isPageWaiting' | 'getCurrentInputSnapshot'>;
     submission: Pick<ReturnType<typeof useComposerSubmission>, 'handleSubmit'>;
 };
@@ -60,7 +61,7 @@ export function createComposerKeyHandler({
     const { handleCycleAgent } = editorActions;
     const { queuedMessages, followUpBehavior } = queueState;
     const { handleQueuedMessageEdit, handleQueueMessage } = queueActions;
-    const { messageHistory, applyHistoryValue } = draftHistory;
+    const { messageHistory, applyHistoryValue, canBrowsePrompts } = draftHistory;
     const { pendingFirstSend, isPageWaiting, getCurrentInputSnapshot } = sendAvailability;
     const { handleSubmit } = submission;
 
@@ -106,18 +107,21 @@ export function createComposerKeyHandler({
             return;
         }
 
-        const autocomplete = openAutocomplete === 'command' ? commandRef.current
+        const autocomplete: InlinePickerHandle | null = openAutocomplete === 'command' ? commandRef.current
             : openAutocomplete === 'skill' ? skillRef.current
                 : openAutocomplete === 'snippet' ? snippetRef.current
                     : openAutocomplete === 'mention' ? mentionRef.current
                         : openAutocomplete === 'emoji' && emojiRef.current?.hasResults?.() ? emojiRef.current
                             : null;
         const autocompleteKey = getDropdownNavigationKey(e) ?? e.key;
+        let activeAutocomplete = openAutocomplete;
         if (autocomplete && (autocompleteKey === 'Enter' || autocompleteKey === 'ArrowUp' || autocompleteKey === 'ArrowDown' || autocompleteKey === 'Escape' || autocompleteKey === 'Tab')) {
-            e.preventDefault();
-            e.stopPropagation();
-            autocomplete.handleKeyDown(autocompleteKey);
-            return;
+            if (autocomplete.handleKeyDown(autocompleteKey) !== false) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
+            activeAutocomplete = null;
         }
 
         if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -148,18 +152,14 @@ export function createComposerKeyHandler({
                 ? 1
                 : 0;
 
-        if (!isBtwActive && cycleAgentDirection !== 0 && openAutocomplete === null) {
+        if (!isBtwActive && cycleAgentDirection !== 0 && activeAutocomplete === null) {
             e.preventDefault();
             e.stopPropagation();
             handleCycleAgent(cycleAgentDirection);
             return;
         }
 
-        const isAnyAutocompleteOpen = openAutocomplete !== null;
-        const cursorAtStart = composerRef.current?.getSelection().start === 0 && composerRef.current?.getSelection().end === 0;
-        const cursorAtEnd = composerRef.current?.getSelection().start === message.length && composerRef.current?.getSelection().end === message.length;
-        const canNavigateHistoryUp = !isAnyAutocompleteOpen && (message.length === 0 || cursorAtStart);
-        const canNavigateHistoryDown = !isAnyAutocompleteOpen && (message.length === 0 || cursorAtEnd);
+        const isAnyAutocompleteOpen = activeAutocomplete !== null;
 
         if (inputMode === 'normal' && !isAnyAutocompleteOpen && !e.metaKey && !e.ctrlKey && !e.altKey) {
             const ta = composerRef.current;
@@ -197,31 +197,32 @@ export function createComposerKeyHandler({
             }
         }
 
-        if (e.key === 'ArrowUp' && canNavigateHistoryUp) {
+        if (!isAnyAutocompleteOpen && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            const older = e.key === 'ArrowUp';
+            const selection = composerRef.current?.getSelection();
+            if (inputMode === 'normal') {
+                if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || !canBrowsePrompts()) return;
+                if (selection && (selection.start !== selection.end || (selection.start !== 0 && selection.start !== message.length))) return;
+            } else {
+                const boundary = older ? 0 : message.length;
+                if (message.length && (selection?.start !== boundary || selection.end !== boundary)) return;
+            }
             e.preventDefault();
-            const lastQueued = queuedMessages[queuedMessages.length - 1];
-            if (inputMode === 'normal' && lastQueued && message.length === 0 && attachedFiles.length === 0) {
+            const lastQueued = [...queuedMessages].reverse().find((queued) => !queued.scheduledTask && !queued.action);
+            if (older && inputMode === 'normal' && lastQueued && message.length === 0 && attachedFiles.length === 0) {
                 handleQueuedMessageEdit(lastQueued.id);
                 return;
             }
-            const recalled = messageHistory.older({ text: message, attachments: attachedFiles });
+            const step = older ? messageHistory.older : messageHistory.newer;
+            const recalled = step({ text: message, attachments: attachedFiles });
             if (recalled !== null) {
-                applyHistoryValue(recalled, 'start');
+                applyHistoryValue(recalled, older ? 'start' : 'end');
             }
             return;
         }
 
-        if (e.key === 'ArrowDown' && canNavigateHistoryDown) {
-            e.preventDefault();
-            const recalled = messageHistory.newer({ text: message, attachments: attachedFiles });
-            if (recalled !== null) {
-                applyHistoryValue(recalled, 'end');
-            }
-            return;
-        }
-
-        const isCtrlEnter = e.ctrlKey || e.metaKey;
-        if (e.key === 'Enter' && shouldSubmitEnter({
+        if (e.key !== 'Enter') return;
+        const enterPolicyInput = {
             isMobile,
             isDesktopExpanded,
             enterToSend,
@@ -231,25 +232,21 @@ export function createComposerKeyHandler({
             ctrlKey: e.ctrlKey,
             metaKey: e.metaKey,
             altKey: e.altKey,
-        })) {
+        };
+        if (shouldSubmitEnter(enterPolicyInput)) {
             e.preventDefault();
             if (pendingFirstSend) return;
 
-
             const canQueue = !isBtwActive && !isPageWaiting && inputMode === 'normal' && getCurrentInputSnapshot().hasContent && currentSessionId && (currentSessionPhase !== 'idle' || autoReviewRunning);
+            if (!canQueue) {
+                void handleSubmit();
+                return;
+            }
 
-            if (followUpBehavior === 'queue') {
-                if (isCtrlEnter || !canQueue) {
-                    handleSubmit();
-                } else {
-                    void handleQueueMessage();
-                }
+            if (resolveEffectiveFollowUpBehavior(enterPolicyInput, followUpBehavior) === 'queue') {
+                void handleQueueMessage();
             } else {
-                if (isCtrlEnter || !canQueue) {
-                    handleSubmit();
-                } else {
-                    handleSubmit({ delivery: 'steer' });
-                }
+                void handleSubmit({ delivery: 'steer' });
             }
         }
     };

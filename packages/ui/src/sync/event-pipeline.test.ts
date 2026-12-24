@@ -156,6 +156,21 @@ describe("createEventPipeline", () => {
     expect(last.type === "session.status" && last.properties.status.type).toBe("retry")
   })
 
+  test("keeps a staged revert's marker ahead of a commit delivered in the same flush", async () => {
+    const { events } = await collect(
+      [
+        { ...base, type: "session.revert.staged", durable, data: { sessionID: "ses_1", revert: { messageID: "msg_u2" } } },
+        { ...base, type: "session.revert.committed", durable, data: { sessionID: "ses_1", to: "msg_u2" } },
+      ],
+      3,
+    )
+    expect(events).toEqual([
+      { type: "session.patched", properties: { sessionID: "ses_1", patch: { revert: { messageID: "msg_u2" } } } },
+      { type: "session.revert.committed", properties: { sessionID: "ses_1", to: "msg_u2" } },
+      { type: "session.patched", properties: { sessionID: "ses_1", patch: { revert: null } } },
+    ])
+  })
+
   test("folds successive session patches into one", async () => {
     const { events } = await collect(
       [
@@ -307,14 +322,14 @@ describe("createEventPipeline", () => {
     expect(delivered.map(describeEvent)).toEqual(["updated:a"])
   })
 
-  test("hands a creation step of a space to its owner, failure included, and delivers no event for it", async () => {
+  test("hands a creation step of a space to its owner, folder and failure included, and delivers no event for it", async () => {
     let resolveStreamFinished!: () => void
     const streamFinished = new Promise<void>((resolve) => { resolveStreamFinished = resolve })
     const delivered: SyncEvent[] = []
-    const steps: Array<{ spaceId: string; step: string; failure: { code: string; message: string } | null }> = []
+    const steps: Array<{ spaceId: string; step: string; directory?: string; failure: { code: string; message: string } | null }> = []
     const pipeline = createEventPipeline({
       sdk: createSdk([
-        { type: "openchamber:space-progress", properties: { spaceId: "a1b2c3d4e5f6", step: "creating", failure: null, timestamp: 1 } as never },
+        { type: "openchamber:space-progress", properties: { spaceId: "a1b2c3d4e5f6", step: "creating", directory: "/spaces/a1b2c3d4e5f6/mono/packages/app", failure: null, timestamp: 1 } as never },
         { type: "openchamber:space-progress", properties: { spaceId: "a1b2c3d4e5f6", step: "failed", failure: { code: "docker_daemon_unreachable", message: "down", details: null }, timestamp: 2 } as never },
         { type: "openchamber:space-progress", properties: { spaceId: "a1b2c3d4e5f6", step: "dancing", failure: null } as never },
         textEnded("a"),
@@ -331,7 +346,7 @@ describe("createEventPipeline", () => {
       pipeline.cleanup()
     }
     expect(steps).toEqual([
-      { spaceId: "a1b2c3d4e5f6", step: "creating", failure: null },
+      { spaceId: "a1b2c3d4e5f6", step: "creating", directory: "/spaces/a1b2c3d4e5f6/mono/packages/app", failure: null },
       { spaceId: "a1b2c3d4e5f6", step: "failed", failure: { code: "docker_daemon_unreachable", message: "down" } },
     ])
     expect(delivered.map(describeEvent)).toEqual(["updated:a"])

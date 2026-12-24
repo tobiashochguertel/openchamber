@@ -1,11 +1,14 @@
 import React from 'react';
+import { z } from 'zod';
 import {
+  GUEST_ITEM_TOOL_MAX,
   GUEST_TOOL_CARD_TEMPLATE_ROOTS,
   GUEST_TOOL_CARD_URL_MAX,
   GUEST_TOOL_TEMPLATE_ROOTS,
   GUEST_TOOL_TEMPLATE_VALUE_MAX,
   guestToolPlaceholderPattern,
   type GuestTone,
+  type GuestToolAccent,
   type GuestToolCard,
   type GuestToolContribution,
   type JsonValue,
@@ -13,40 +16,51 @@ import {
 import type { ToolInput } from '@/lib/opencode/model';
 
 import { isGuestActive } from './capabilities.ts';
+import { useGuestsHere } from './machine-scope-context.ts';
+import { machineIconSrc, type MachineGuest } from './machine-store.ts';
 import { useGuestsStore } from './store.ts';
 import type { InstalledGuest } from './types.ts';
 
-export type GuestToolRule = GuestToolContribution & {
-  guestId: string;
+type ToolMatch = {
   prefix: string;
   wildcard: boolean;
+};
+
+function toolMatch(match: string): ToolMatch {
+  const wildcard = match.endsWith('*');
+  return { prefix: wildcard ? match.slice(0, -1) : match, wildcard };
+}
+
+export type GuestToolRule = GuestToolContribution & ToolMatch & {
+  guestId: string;
   linkSettings: Readonly<Record<string, string>>;
+  iconSrc?: string;
 };
 
 const NO_LINK_SETTINGS: Readonly<Record<string, string>> = Object.freeze({});
 
 const EMPTY_RULES: GuestToolRule[] = [];
 
-export const compileGuestToolRules = (guests: readonly InstalledGuest[]): GuestToolRule[] => {
+export const compileGuestToolRules = (guests: readonly MachineGuest[]): GuestToolRule[] => {
   const rules: GuestToolRule[] = [];
   for (const guest of guests) {
     if (!isGuestActive(guest) || !guest.tools?.length) continue;
     for (const tool of guest.tools) {
-      const wildcard = tool.match.endsWith('*');
+      const iconSrc = tool.icon && machineIconSrc(guest, tool.icon);
       rules.push({
         ...tool,
+        ...toolMatch(tool.match),
         guestId: guest.id,
-        prefix: wildcard ? tool.match.slice(0, -1) : tool.match,
-        wildcard,
         linkSettings: guest.toolLinkSettings ?? NO_LINK_SETTINGS,
+        ...(iconSrc && { iconSrc }),
       });
     }
   }
   return rules.length > 0 ? rules : EMPTY_RULES;
 };
 
-export const matchGuestToolRule = (rules: readonly GuestToolRule[], fullToolName: string): GuestToolRule | null => {
-  let wildcardHit: GuestToolRule | null = null;
+export const matchGuestToolRule = <T extends ToolMatch>(rules: readonly T[], fullToolName: string): T | null => {
+  let wildcardHit: T | null = null;
   for (const rule of rules) {
     if (rule.wildcard) {
       if (!wildcardHit && fullToolName.startsWith(rule.prefix)) wildcardHit = rule;
@@ -57,30 +71,44 @@ export const matchGuestToolRule = (rules: readonly GuestToolRule[], fullToolName
   return wildcardHit;
 };
 
-let cachedGuests: readonly InstalledGuest[] | null = null;
-let cachedRules: GuestToolRule[] = EMPTY_RULES;
+type AccentRule = GuestToolAccent & ToolMatch;
+type CatalogRules = { tools: GuestToolRule[]; accents: AccentRule[]; usesAgent: boolean };
+const compiledRules = new WeakMap<readonly InstalledGuest[], CatalogRules>();
 
-export const rulesForCatalog = (guests: readonly InstalledGuest[]): GuestToolRule[] => {
-  if (guests !== cachedGuests) {
-    cachedGuests = guests;
-    cachedRules = compileGuestToolRules(guests);
-  }
-  return cachedRules;
+export const rulesForCatalog = (guests: readonly InstalledGuest[]): CatalogRules => {
+  const known = compiledRules.get(guests);
+  if (known) return known;
+  const accents = guests.flatMap((guest) => guest.toolAccents && isGuestActive(guest)
+    ? guest.toolAccents.map((rule) => ({ ...rule, ...toolMatch(rule.match) }))
+    : []);
+  const rules = { tools: compileGuestToolRules(guests), accents, usesAgent: accents.some((rule) => 'agent' in rule) };
+  compiledRules.set(guests, rules);
+  return rules;
 };
 
 export const resolveGuestToolPresentation = (fullToolName: string | undefined | null): GuestToolRule | null => {
   if (!fullToolName) return null;
-  const rules = rulesForCatalog(useGuestsStore.getState().guests);
+  const rules = rulesForCatalog(useGuestsStore.getState().guests).tools;
   return rules.length === 0 ? null : matchGuestToolRule(rules, fullToolName);
 };
 
 export const useGuestToolPresentation = (fullToolName: string | undefined | null): GuestToolRule | null => {
-  const guests = useGuestsStore((state) => state.guests);
+  const guests = useGuestsHere();
   return React.useMemo(() => {
     if (!fullToolName) return null;
-    const rules = rulesForCatalog(guests);
+    const rules = rulesForCatalog(guests).tools;
     return rules.length === 0 ? null : matchGuestToolRule(rules, fullToolName);
   }, [guests, fullToolName]);
+};
+
+const stringValue = z.string();
+
+export const resolveGuestToolInputCode = (rule: GuestToolContribution['inputCode'], input: ToolInput | undefined) => {
+  if (!rule || !input || !Object.hasOwn(input, rule.field)) return null;
+  const code = stringValue.safeParse(input[rule.field]);
+  if (!code.success || !code.data.trim()) return null;
+  const language = rule.language.toLowerCase() === 'ansi' ? 'text' : rule.language;
+  return { code: code.data, language };
 };
 
 type TemplateValue = JsonValue | undefined;
@@ -106,12 +134,28 @@ export const readPath = (value: TemplateValue, path: string): TemplateValue => {
   return current;
 };
 
+type AccentColors = {
+  agent: (name: string) => string | undefined;
+  tone: (tone: Exclude<GuestTone, 'neutral'>) => string | undefined;
+};
+
+export function guestToolAccentColor(
+  rules: readonly AccentRule[], tool: string, input: ToolInput, colors: AccentColors,
+): string | undefined {
+  const rule = matchGuestToolRule(rules, tool);
+  if (!rule) return;
+  const path = 'agent' in rule ? rule.agent : rule.value;
+  const { data: value } = stringValue.safeParse(readPath(input, path.slice('input.'.length)));
+  if (!value || value.length > GUEST_TOOL_TEMPLATE_VALUE_MAX || !value.trim()) return;
+  if ('agent' in rule) return colors.agent(value);
+  const tone = Object.hasOwn(rule.tones, value) ? rule.tones[value] : undefined;
+  return tone && tone !== 'neutral' ? colors.tone(tone) : undefined;
+}
+
 export const stringifyTemplateValue = (value: TemplateValue, max: number = GUEST_TOOL_TEMPLATE_VALUE_MAX): string => {
   let text: string;
   if (value === undefined || value === null) {
     text = '';
-  } else if (String(value) === value) {
-    text = value;
   } else if (isJsonArray(value) || isJsonObject(value)) {
     text = JSON.stringify(value);
   } else {
@@ -136,7 +180,9 @@ export const renderTemplate = (template: string, context: TemplateContext): stri
 
 const TEMPLATE_NEEDS_OUTPUT = /\{output(?:\.|\})/;
 
-export const guestToolHeaderReadsOutput = (rule: GuestToolRule): boolean => Boolean(
+type GuestHeaderRule = Pick<GuestToolRule, 'title' | 'subtitle' | 'name'>;
+
+export const guestToolHeaderReadsOutput = (rule: GuestHeaderRule): boolean => Boolean(
   (rule.title && TEMPLATE_NEEDS_OUTPUT.test(rule.title))
   || (rule.subtitle && TEMPLATE_NEEDS_OUTPUT.test(rule.subtitle)),
 );
@@ -163,7 +209,7 @@ type GuestToolHeader = {
 };
 
 export const renderGuestToolHeader = (
-  rule: GuestToolRule,
+  rule: GuestHeaderRule,
   data: { input: ToolStateData | undefined; output: string | undefined; metadata: ToolStateData | undefined },
 ): GuestToolHeader => {
   const needsOutput = guestToolHeaderReadsOutput(rule);
@@ -194,18 +240,19 @@ export const GUEST_TOOL_CARD_ROWS_MAX = 200;
 const CARD_PLACEHOLDER = guestToolPlaceholderPattern(GUEST_TOOL_CARD_TEMPLATE_ROOTS);
 
 const cardScalar = (value: TemplateValue): string | null => {
-  if (String(value) === value) return value.trim() === '' ? null : value;
-  return Number(value) === value || Boolean(value) === value ? String(value) : null;
+  if (value === undefined || value === null || isJsonArray(value) || isJsonObject(value)) return null;
+  const text = String(value);
+  return text.trim() === '' ? null : text;
 };
 
-const renderCardText = (template: string, output: TemplateValue): string | null => {
+const renderCardText = (template: string, output: TemplateValue, max?: number): string | null => {
   let resolved = false;
   const text = template.replace(PLACEHOLDER, (written, root: string, rest: string) => {
     if (root !== 'output') return written;
     const value = cardScalar(readPath(output, rest.slice(1)));
     if (value === null) return '';
     resolved = true;
-    return stringifyTemplateValue(value);
+    return stringifyTemplateValue(value, max);
   }).trim();
   return resolved && text !== '' ? text : null;
 };
@@ -234,8 +281,9 @@ export const renderGuestToolLinkUrl = (
 ): string | null => {
   const whole = [...template.matchAll(CARD_PLACEHOLDER)];
   if (whole.length === 1 && whole[0]?.[0] === template) {
-    const value = whole[0][1] === 'output' ? readPath(data.output, (whole[0][2] ?? '').slice(1)) : undefined;
-    return String(value) === value ? safeHttpsAddress(value.trim()) : null;
+    if (whole[0][1] !== 'output') return null;
+    const value = stringValue.safeParse(readPath(data.output, (whole[0][2] ?? '').slice(1)));
+    return value.success ? safeHttpsAddress(value.data.trim()) : null;
   }
   let missing = whole.length === 0;
   const address = template.replace(CARD_PLACEHOLDER, (_written, root: string, rest: string) => {
@@ -264,6 +312,7 @@ export type GuestToolCardView = {
   status: { text: string; tone: GuestTone } | null;
   fields: { label: string; value: string }[];
   link: { label: string; url: string } | null;
+  open: { label: string; value: string } | null;
 };
 
 export type GuestToolCardResult =
@@ -287,6 +336,7 @@ const cardView = (
   }
   if (label === null && title === null && statusText === null && fields.length === 0) return null;
   const url = withLink && card.link ? renderGuestToolLinkUrl(card.link.url, { output, settings }) : null;
+  const item = card.open ? renderCardText(card.open.item, output, Number.POSITIVE_INFINITY) : null;
   return {
     label,
     title,
@@ -296,6 +346,7 @@ const cardView = (
     },
     fields,
     link: url !== null && card.link ? { label: card.link.label, url } : null,
+    open: item !== null && item.length <= GUEST_ITEM_TOOL_MAX && card.open ? { label: card.open.label, value: item } : null,
   };
 };
 

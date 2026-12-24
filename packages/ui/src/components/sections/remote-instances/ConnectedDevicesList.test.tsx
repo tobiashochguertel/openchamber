@@ -3,7 +3,7 @@ import { Window } from 'happy-dom';
 import { act } from 'react';
 import type { RemoteClientRecord } from '@/lib/api/types';
 
-test('revokes only the selected way a computer can use this computer', async () => {
+test('shows paired computers with the machine icon and revokes only the selected access', async () => {
   const browser = new Window({ url: 'http://localhost/' });
   const globals = {
     window: browser, document: browser.document, navigator: browser.navigator, HTMLElement: browser.HTMLElement, Element: browser.Element,
@@ -20,13 +20,15 @@ test('revokes only the selected way a computer can use this computer', async () 
   const root = createRoot(host);
   const hub = (overrides: Partial<RemoteClientRecord>): RemoteClientRecord => ({ id: 'hub-1', label: 'laptop', createdAt: '2026-01-01T17:01:00Z', lastUsedAt: null, revokedAt: null, clientKind: 'hub', ...overrides });
   const revoked: string[] = [];
+  const agents: [string, boolean][] = [];
   const render = (clients: RemoteClientRecord[]) => act(async () => root.render(
-    <I18nProvider><ConnectedDevicesList clients={clients} pending={[]} loading={false} onRevoke={(client) => revoked.push(client.id)} onCancelPending={() => undefined} /></I18nProvider>,
+    <I18nProvider><ConnectedDevicesList clients={clients} pending={[]} loading={false} onRevoke={(client) => revoked.push(client.id)} agents={{ clientAuth: { setAgentsOff: async (id, off) => { agents.push([id, off]); } }, onChanged: () => undefined, onError: () => undefined }} onCancelPending={() => undefined} /></I18nProvider>,
   ));
   try {
     const paired = hub({ id: 'paired', authMethod: 'pairing' });
     const account = hub({ id: 'account', authMethod: 'account-grant' });
     await render([paired, account, hub({ id: 'expired', expiresAt: '2026-01-02T00:00:00Z' })]);
+    expect([...host.querySelectorAll('li use')].map((icon) => icon.getAttribute('href'))).toEqual(['#oc-machine', '#oc-machine']);
     expect(host.textContent).toContain('by pairing link');
     expect(host.textContent).toContain('through your account');
     expect(host.textContent).not.toContain('(hub)');
@@ -41,6 +43,19 @@ test('revokes only the selected way a computer can use this computer', async () 
     expect(host.querySelectorAll('button')).toHaveLength(1);
     await act(async () => host.querySelector('button')?.click());
     expect(revoked).toEqual(['paired', 'account']);
+
+    const setting = 'Allow agent tools and workflows from laptop';
+    expect(host.textContent).not.toContain(setting);
+    const window = hub({ id: 'window', clientKind: 'desktop', authMethod: 'pairing' });
+    await render([window]);
+    expect(host.querySelector('li use')?.getAttribute('href')).toBe('#oc-machine');
+    for (const clients of [[hub({ agentsOff: false })], [window, hub({ issuedBy: 'window', agentsOff: false }), hub({ id: 'hub-2', issuedBy: 'window', agentsOff: false })]]) {
+      await render(clients);
+      const rows = [...host.querySelectorAll<HTMLElement>('[aria-pressed]')].filter((row) => row.textContent?.includes(setting));
+      expect(rows.map((row) => row.getAttribute('aria-pressed'))).toEqual(['true']);
+      await act(async () => rows[0]?.click());
+    }
+    expect(agents).toEqual([['hub-1', true], ['hub-1', true], ['hub-2', true]]);
   } finally {
     await act(async () => root.unmount());
     browser.close();

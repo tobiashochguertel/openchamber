@@ -90,6 +90,7 @@ export const createSessionOwnershipIndex = (
   nestedSessionOwners?: ReadonlyMap<string, ReadOnlySessionAssociation>,
   nodeWorks: readonly SidebarNodeWork[] = [],
   machineEvidence: readonly SessionOwnershipRecord[] = [...sessions, ...archivedSessions],
+  goneDirectories: ReadonlySet<string> = new Set(),
 ): SessionOwnershipIndex => {
   const ownerByDirectory = new Map<string, DirectoryOwner>();
   const projectByRoot = new Map<string, Project>();
@@ -106,6 +107,7 @@ export const createSessionOwnershipIndex = (
       projectRoot,
       scopeDirectory: projectRoot,
       kind: 'project',
+      nodeId: nodeIdOfLocation(projectRoot) ?? undefined,
     });
   }
 
@@ -257,8 +259,9 @@ export const createSessionOwnershipIndex = (
 
   const resolveFallbackOwner = (session: SessionOwnershipRecord, sessionDirectory: string | null): DirectoryOwner | null => {
     if (isVSCode) return null;
-    if (nodeIdOfLocation(sessionDirectory)) return resolveNodeWorktreeOwner(session, sessionDirectory);
-    return canonicalOwnerByOpenCodeProjectId.get(getOpenCodeProjectId(session) ?? '') ?? null;
+    const canonicalOwner = canonicalOwnerByOpenCodeProjectId.get(getOpenCodeProjectId(session) ?? '') ?? null;
+    if (nodeIdOfLocation(sessionDirectory)) return resolveNodeWorktreeOwner(session, sessionDirectory) ?? (sessionDirectory && goneDirectories.has(sessionDirectory) ? canonicalOwner : null);
+    return canonicalOwner;
   };
 
   const bucket = (
@@ -277,7 +280,7 @@ export const createSessionOwnershipIndex = (
         && projectByRoot.get(association.projectRoot)?.id === association.projectId
         ? ownerByDirectory.get(association.projectRoot)
         : null;
-      const nestedWorktreeOwner = exactOwner?.kind === 'node' && sessionDirectory && machineWorktrees.rootOf(sessionDirectory)
+      const nestedWorktreeOwner = exactOwner?.nodeId && sessionDirectory && machineWorktrees.rootOf(sessionDirectory)
         ? resolveNodeWorktreeOwner(session, sessionDirectory)
         : null;
       const owner = nestedWorktreeOwner ?? exactOwner ?? associationOwner ?? resolveFallbackOwner(session, sessionDirectory);

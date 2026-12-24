@@ -8,9 +8,11 @@ import type { Session } from '@/lib/opencode/model';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { isSessionDirectoryAdmitted } from '@/sync/session-admission-rule';
 import { useSelectedNestedSessionFolder } from '@/sync/session-admission';
+import { useSessionsAwaitingDeleteStore } from '@/sync/session-optimistic-edits';
 import { useSessionSelector } from '@/sync/sync-context';
 import { ensureSpaceArchives, useSpaceArchiveOf } from '@/lib/spaces/space-archives';
 import { movedToOf } from '@/lib/locations/machine-work-api';
+import { useWatchedFolderGone } from '@/lib/locations/folderPresence';
 import { resolveChatPromptReadOnly } from '../chatPromptReadOnly';
 import { useEndMessageSelectionOnLeave } from '@/hooks/useMessageSelectionLifetime';
 import { useMessageSelecting } from '@/stores/useMessageSelectionStore';
@@ -28,7 +30,10 @@ export const usePromptSession = (sessionId: string | null, directory: string | u
     return live ?? listed;
 };
 
-export const useColumnPromptReadOnly = ({
+export const useSessionAwaitsDelete = (sessionId: string | null): boolean =>
+    useSessionsAwaitingDeleteStore((state) => sessionId !== null && state.ids.has(sessionId));
+
+export const useSessionPromptReadOnly = ({
     currentSessionId,
     effectiveSessionDirectory,
     readOnly,
@@ -48,14 +53,20 @@ export const useColumnPromptReadOnly = ({
     const ownDirectory = currentSession?.directory ?? null;
     const selectedNestedFolder = useSelectedNestedSessionFolder(currentSessionId, ownDirectory);
     const movedTo = movedToOf(currentSession?.metadata, currentSessionId);
-    const promptReadOnly = spaceArchive !== null || movedTo !== null || resolveChatPromptReadOnly(
+    const folderGone = useWatchedFolderGone(currentSessionId ? ownDirectory : null);
+    const awaitsDelete = useSessionAwaitsDelete(currentSessionId);
+    const promptReadOnly = awaitsDelete || spaceArchive !== null || movedTo !== null || resolveChatPromptReadOnly(
         currentSession,
         allowPromptingSubagentSessions,
         readOnly,
-        !ownDirectory || selectedNestedFolder || isSessionDirectoryAdmitted(ownDirectory, projects, worktrees),
+        !ownDirectory || selectedNestedFolder || (isSessionDirectoryAdmitted(ownDirectory, projects, worktrees) && !folderGone),
     );
-    const messageSelectionActive = useMessageSelecting(currentSessionId);
-    useEndMessageSelectionOnLeave(currentSessionId);
+    return { spaceArchive, promptReadOnly };
+};
 
-    return { spaceArchive, promptReadOnly, messageSelectionActive };
+export const useColumnPromptReadOnly = (options: Parameters<typeof useSessionPromptReadOnly>[0]) => {
+    const access = useSessionPromptReadOnly(options);
+    const messageSelectionActive = useMessageSelecting(options.currentSessionId);
+    useEndMessageSelectionOnLeave(options.currentSessionId);
+    return { ...access, messageSelectionActive };
 };

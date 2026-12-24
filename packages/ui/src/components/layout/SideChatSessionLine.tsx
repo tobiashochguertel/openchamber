@@ -3,23 +3,24 @@ import React from 'react';
 import { shownEffortLabel } from '@/components/chat/mobileControlsUtils';
 import { HeaderPlaceMark } from '@/components/session/spaces/HeaderPlaceMark';
 import { useSessionPlace } from '@/components/session/useSessionPlace';
-import { builtinAgentLabel } from '@/lib/agentLabel';
+import { agentLabelById } from '@/lib/agentLabel';
 import { isChatDirectoryPath } from '@/lib/chatDirectories';
 import { useI18n } from '@/lib/i18n';
 import { getProviderModelDisplayName } from '@/lib/modelDisplay';
 import { modelVariantNames } from '@/lib/modelVariants';
 import { findCatalogModel } from '@/lib/opencode/model';
 import { normalizePath } from '@/lib/pathNormalization';
-import { useConfigStore } from '@/stores/useConfigStore';
+import { selectConfigAgentsForDirectory, useConfigStore } from '@/stores/useConfigStore';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useSession } from '@/sync/sync-context';
 
 export const SideChatSessionLine: React.FC<{ sessionId: string; directory: string | null }> = ({ sessionId, directory }) => {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const live = useSession(sessionId);
   const listed = useGlobalSessionsStore((state) => state.entityById.get(sessionId));
   const session = live ?? listed;
   const providers = useConfigStore((state) => state.providers);
+  const agents = useConfigStore((state) => selectConfigAgentsForDirectory(state, session?.directory ?? directory));
   const chatContext = isChatDirectoryPath(normalizePath(session?.directory ?? null));
   const { openDirectory, projectLabel, branchLabel } = useSessionPlace({
     sessionId,
@@ -29,7 +30,7 @@ export const SideChatSessionLine: React.FC<{ sessionId: string; directory: strin
     activeProjectFallback: false,
   });
 
-  const agent = session?.agent ? (locale !== 'en' && builtinAgentLabel(session.agent, t)) || session.agent : null;
+  const agent = session?.agent ? agentLabelById(agents, session.agent, t) : null;
   const provider = providers.find((entry) => entry.id === session?.model?.providerID);
   const modelId = session?.model?.id;
   const modelName = modelId ? getProviderModelDisplayName(provider, modelId) || null : null;
@@ -48,11 +49,11 @@ export const SideChatSessionLine: React.FC<{ sessionId: string; directory: strin
         <span dir="auto" className="min-w-0 grow truncate">
           {tail.map((part, index) => (
             <React.Fragment key={index}>
-              {index > 0 || projectLabel || branchLabel ? <span aria-hidden="true" className={index > 0 ? 'mx-1.5' : 'me-1.5'}>·</span> : null}
+              {index > 0 || projectLabel || branchLabel ? <span className="whitespace-pre">{index > 0 ? ' · ' : '· '}</span> : null}
               {part}
             </React.Fragment>
           ))}
-          {effort ? <span className="opacity-60"><span aria-hidden="true" className="mx-1">/</span>{effort}</span> : null}
+          {effort ? <span className="whitespace-pre opacity-60">{' / '}{effort}</span> : null}
         </span>
       ) : null}
     </div>

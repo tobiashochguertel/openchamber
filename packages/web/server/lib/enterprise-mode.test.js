@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   allowedPermissionMode,
+  areDevicesBlocked,
   areRemoteMachinesBlocked,
   areRemoteMachineFilesBlocked,
   areWebhooksBlocked,
@@ -93,7 +94,7 @@ describe('enterprise policy', () => {
         enterpriseMode: true,
         organization: 'Acme',
         relayUrl: 'wss://relay.acme.test/ws',
-        jev: { url: 'https://llm.acme.test/v1', model: 'acme-jev', apiKey: 'k' },
+        jev: { url: 'https://llm.acme.test/v1', model: 'acme-jev', apiKey: 'k', format: 'decisions' },
       }),
     }));
     expect(policy).toEqual({
@@ -102,7 +103,7 @@ describe('enterprise policy', () => {
       organization: 'Acme',
       policyError: null,
       relayUrl: 'wss://relay.acme.test/ws',
-      jev: { url: 'https://llm.acme.test/v1', model: 'acme-jev', apiKey: 'k' },
+      jev: { url: 'https://llm.acme.test/v1', model: 'acme-jev', apiKey: 'k', format: 'decisions' },
       allowNetworkAccess: false,
       allowWebhooks: false,
       remoteMachines: false,
@@ -298,6 +299,20 @@ describe('enterprise policy', () => {
     });
   });
 
+  describe('phones and other devices', () => {
+    it('have no way in only in enterprise mode with neither network access nor a usable relay pin', () => {
+      expect(areDevicesBlocked(machine({}))).toBe(false);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }))).toBe(true);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "allowNetworkAccess": true}' }))).toBe(false);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "relayUrl": "wss://relay.acme.test/ws"}' }))).toBe(false);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "relayUrl": "https://relay.acme.test"}' }))).toBe(true);
+      expect(areDevicesBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1' } }))).toBe(true);
+      expect(areDevicesBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1', OPENCHAMBER_RELAY_URL: 'wss://relay.acme.test/ws' } }))).toBe(false);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }, { env: { OPENCHAMBER_ALLOW_NETWORK_ACCESS: '1' } }))).toBe(true);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "allowNetworkAccess": true' }))).toBe(true);
+    });
+  });
+
   describe('webhooks', () => {
     it('are blocked in enterprise mode unless the policy file or, without a governing file, the environment allows them', () => {
       expect(areWebhooksBlocked(machine({}))).toBe(false);
@@ -351,14 +366,15 @@ describe('enterprise policy', () => {
       OPENCHAMBER_RELAY_URL: 'wss://env-relay.test/ws',
       OPENCHAMBER_JEV_URL: 'https://env-jev.test',
       OPENCHAMBER_JEV_MODEL: 'env-model',
+      OPENCHAMBER_JEV_FORMAT: 'decisions',
     };
     const fileRelayOnly = readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"relayUrl": "wss://file-relay.test/ws"}' }, { env }));
     expect(fileRelayOnly.relayUrl).toBe('wss://file-relay.test/ws');
-    expect(fileRelayOnly.jev).toEqual({ url: 'https://env-jev.test', model: 'env-model', apiKey: null });
+    expect(fileRelayOnly.jev).toEqual({ url: 'https://env-jev.test', model: 'env-model', apiKey: null, format: 'decisions' });
 
     const fileJev = readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"jev": {"url": "https://file-jev.test"}}' }, { env }));
     // The file's endpoint comes whole: the environment's model does not mix into it.
-    expect(fileJev.jev).toEqual({ url: 'https://file-jev.test', model: null, apiKey: null });
+    expect(fileJev.jev).toEqual({ url: 'https://file-jev.test', model: null, apiKey: null, format: null });
   });
 
   it.each([
@@ -367,6 +383,8 @@ describe('enterprise policy', () => {
     ['a non-boolean switch', '{"enterpriseMode": "yes"}'],
     ['a non-string relay', '{"relayUrl": 42}'],
     ['a Jev model without a URL', '{"jev": {"model": "m"}}'],
+    ['a Jev format without a URL', '{"jev": {"format": "decisions"}}'],
+    ['a non-string Jev format', '{"jev": {"url": "https://x.test", "format": 42}}'],
   ])('keeps enterprise mode on and pins nothing when the file is %s', (_label, content) => {
     const policy = readEnterprisePolicy(machine(
       { [LINUX_POLICY]: content },
@@ -401,7 +419,7 @@ describe('enterprise policy', () => {
       [LINUX_POLICY]: '{"enterpriseMode": true, "organization": "Acme", "jev": {"url": "https://x.test", "apiKey": "secret"}}',
     }));
     expect(policy).toEqual({
-      enterpriseMode: true, source: 'policy-file', organization: 'Acme', policyError: null, networkAccessBlocked: true, opencodeBinary: null,
+      enterpriseMode: true, source: 'policy-file', organization: 'Acme', policyError: null, networkAccessBlocked: true, devicesBlocked: true, opencodeBinary: null,
       permissionModes: null, permissionDefaultMode: null, workflows: { enabled: true, autoApprove: null, webhooksReadOnly: false }, remoteMachines: false, remoteMachineFiles: false,
     });
   });

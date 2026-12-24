@@ -7,6 +7,7 @@ import { ChildStoreManager } from "./child-store"
 import { applyDirectoryEvent } from "./event-reducer"
 import { SessionMessageLoader, type SessionMessagePageSource } from "./session-message-loader"
 import { clearSessionPrefetch, setSessionPrefetch } from "./session-prefetch-cache"
+import { markCachedTranscript } from "./transcript-cache"
 import { olderMessagesCursor } from "@/lib/opencode/messageCursor"
 import {
   createFirstVisibleSessionPerformanceTracker,
@@ -530,6 +531,49 @@ describe("SessionMessageLoader", () => {
     ])
     expect(childStores.getChild(target.directory)?.getState().message[target.sessionID]?.map((message) => message.id))
       .toEqual(["msg_older", ...Array.from({ length: 10 }, (_, index) => `msg_${index + 2}`)])
+    loader.dispose()
+    childStores.disposeAll()
+  })
+
+  test("seeks a human prompt across scheduled pages in one prepend and leaves the next cursor intact", async () => {
+    const target = { directory: "/repo", sessionID: "seek" }
+    const { childStores, loader } = createLoader(async ({ sessionID, cursor }) => {
+      const n = Number(cursor ?? 20)
+      return response(Array.from({ length: 10 }, (_, i) => createRecord(sessionID, `${n}:${i}`, n * 10 + i)), String(n - 1))
+    })
+    await loader.ensure(target)
+    const store = childStores.getChild(target.directory)!
+    let published = 0
+    const stop = store.subscribe((state, previous) => {
+      if (state.message.seek !== previous.message.seek) published++
+    })
+    await loader.loadOlder(target, (message) => message.id === "2:1")
+    stop()
+    expect(published).toBe(1)
+    expect(store.getState().message.seek?.length).toBe(190)
+    expect(store.getState().message.seek?.[0].id).toBe("2:0")
+    expect(loader.getSnapshot(target).cursor).toBe("1")
+    loader.dispose()
+    childStores.disposeAll()
+  })
+
+  test("a failed seek keeps aligned pages and retries from their cursor", async () => {
+    const target = { directory: "/repo", sessionID: "seek-retry" }
+    let offline = true
+    const { childStores, loader } = createLoader(async ({ sessionID, cursor }) => {
+      if (!cursor) return response(Array.from({ length: 10 }, (_, i) => createRecord(sessionID, `tail${i}`, i + 3)), "middle")
+      if (cursor === "middle") return response([createRecord(sessionID, "wake", 2)], "oldest")
+      if (offline) return failure(403, "access denied")
+      return response([createRecord(sessionID, "human", 1)])
+    })
+    await loader.ensure(target, { reason: "prefetch" })
+    const human = (message: Message) => message.id === "human"
+    await loader.loadOlder(target, human)
+    expect(loader.getSnapshot(target)).toMatchObject({ status: "error", cursor: "oldest", complete: false })
+    offline = false
+    await loader.loadOlder(target, human)
+    expect(childStores.getChild(target.directory)?.getState().message[target.sessionID]?.slice(0, 3).map((message) => message.id))
+      .toEqual(["human", "wake", "tail0"])
     loader.dispose()
     childStores.disposeAll()
   })
@@ -2307,6 +2351,92 @@ describe("SessionMessageLoader before OpenCode is ready", () => {
     await loader.ensure(target, { force: true, reason: "navigation" })
     expect(messageIDs(childStores, target)).toEqual(["msg_history", "msg_inflight"])
 
+    loader.dispose()
+    childStores.disposeAll()
+  })
+
+  test("a tail refresh on an unopened session extends back to a user prompt, including when ensure or loadComplete joins it", async () => {
+    const target = { directory: "/repo-unopened-tail", sessionID: "session-unopened-tail" }
+    const server = createHistoryServer(target.sessionID)
+    server.records.push(createRecord(target.sessionID, "msg_old_prompt", 1, "user"))
+    for (let index = 1; index <= 250; index += 1) {
+      server.records.push(createRecord(target.sessionID, `msg_early_${index}`, index + 1, "assistant"))
+    }
+    server.records.push(createRecord(target.sessionID, "msg_prompt", 300, "user"))
+    for (let index = 1; index <= 60; index += 1) {
+      server.records.push(createRecord(target.sessionID, `msg_step_${index}`, 300 + index, "assistant"))
+    }
+    const { childStores, loader } = createLoader(server.getPage)
+
+    // ensure() joining an in-flight tail refresh resolves with a prompt-anchored window.
+    const refresh = loader.refreshTail(target, 30)
+    const opened = loader.ensure(target, { reason: "navigation" })
+    await Promise.all([refresh, opened])
+    expect(loader.getSnapshot(target)).toMatchObject({ status: "ready", resolved: true, complete: false })
+    expect(messageIDs(childStores, target)).toContain("msg_prompt")
+
+    // loadComplete() joining an in-flight tail refresh on an unopened session walks all the way back cleanly.
+    const completeTarget = { directory: "/repo-unopened-tail", sessionID: "session-unopened-complete" }
+    const completeServer = createHistoryServer(completeTarget.sessionID)
+    completeServer.records.push(createRecord(completeTarget.sessionID, "msg_first_prompt", 1, "user"))
+    for (let index = 1; index <= 250; index += 1) {
+      completeServer.records.push(createRecord(completeTarget.sessionID, `msg_c_${index}`, index + 1, "assistant"))
+    }
+    const completeLoader = createLoader(completeServer.getPage)
+    const tail = completeLoader.loader.refreshTail(completeTarget, 30)
+    const full = completeLoader.loader.loadComplete(completeTarget)
+    await Promise.all([tail, full])
+    expect(completeLoader.loader.getSnapshot(completeTarget)).toMatchObject({ status: "ready", resolved: true, complete: true })
+    expect(messageIDs(completeLoader.childStores, completeTarget)).toHaveLength(251)
+
+    // Reconnect refreshTail on an unresolved session with cached turns preserves the cached window boundary.
+    const cachedTarget = { directory: "/repo-unopened-tail", sessionID: "session-cached-reconnect" }
+    const cachedServer = createHistoryServer(cachedTarget.sessionID)
+    cachedServer.append(80, 4) // 20 user prompts, 4 messages each
+    const cachedLoader = createLoader(cachedServer.getPage)
+    const store = cachedLoader.childStores.ensureChild(cachedTarget.directory, { bootstrap: false })
+    const cachedRecords = cachedServer.records.slice(-40).map((record) => ({ info: { ...record.info }, parts: [...record.parts] }))
+    markCachedTranscript(cachedRecords)
+    store.setState({
+      message: { [cachedTarget.sessionID]: cachedRecords.map((record) => record.info) },
+      part: Object.fromEntries(cachedRecords.map((record) => [record.info.id, record.parts])),
+    })
+    await cachedLoader.loader.refreshTail(cachedTarget, 30)
+    expect(cachedLoader.loader.getSnapshot(cachedTarget)).toMatchObject({ status: "ready", resolved: true, complete: false })
+    expect(messageIDs(cachedLoader.childStores, cachedTarget)).toEqual(cachedServer.records.slice(-40).map((record) => record.info.id))
+
+    // A live assistant message arriving during an unresolved refreshTail stays after the fetched history.
+    const liveTarget = { directory: "/repo-unopened-tail", sessionID: "session-cached-live" }
+    const liveServer = createHistoryServer(liveTarget.sessionID)
+    liveServer.append(40, 4)
+    const pendingPage = deferred<MessagePage>()
+    const liveLoader = createLoader(() => pendingPage.promise)
+    const liveStore = liveLoader.childStores.ensureChild(liveTarget.directory, { bootstrap: false })
+    const liveCached = liveServer.records.map((record) => ({ info: { ...record.info }, parts: [...record.parts] }))
+    markCachedTranscript(liveCached)
+    liveStore.setState({
+      message: { [liveTarget.sessionID]: liveCached.map((record) => record.info) },
+      part: Object.fromEntries(liveCached.map((record) => [record.info.id, record.parts])),
+    })
+    const refreshing = liveLoader.loader.refreshTail(liveTarget, 30)
+    const liveReply = createRecord(liveTarget.sessionID, "msg_live_after_cache", 999, "assistant")
+    liveStore.setState({
+      message: { [liveTarget.sessionID]: [...liveStore.getState().message[liveTarget.sessionID], liveReply.info] },
+      part: { ...liveStore.getState().part, [liveReply.info.id]: liveReply.parts },
+    })
+    pendingPage.resolve(response(liveServer.records))
+    await refreshing
+    expect(messageIDs(liveLoader.childStores, liveTarget)).toEqual([
+      ...liveServer.records.map((record) => record.info.id),
+      "msg_live_after_cache",
+    ])
+
+    liveLoader.loader.dispose()
+    liveLoader.childStores.disposeAll()
+    cachedLoader.loader.dispose()
+    cachedLoader.childStores.disposeAll()
+    completeLoader.loader.dispose()
+    completeLoader.childStores.disposeAll()
     loader.dispose()
     childStores.disposeAll()
   })

@@ -1,13 +1,21 @@
 import type { OpenChamberManifestApiVersion } from './api-version.ts';
 import type { DeclaredGuestCapability } from './capabilities.ts';
+import type { GuestInlineWidgetContribution } from './inline-widgets.ts';
 import type { SourceControlCapabilities } from './source-control-capabilities.ts';
 import type { TrackerCapabilities } from './tracker-capabilities.ts';
 export type { TrackerCapabilities } from './tracker-capabilities.ts';
+import type { ParseManifestErrorCode } from './parse-errors.ts';
+export type { ParseManifestErrorCode } from './parse-errors.ts';
+import type { TrackerAuth } from './tracker-auth.ts';
+export type { TrackerAuth, TrackerOAuth, TrackerTokenAuth } from './tracker-auth.ts';
 import type { FileEditorContribution } from './file-editor.ts';
 import { GUEST_STATUS_SOURCE_INTERVAL_DEFAULT, type StatusSectionSource } from './status-view.ts';
 import type { PublicSessionEvents, SessionEventsContribution } from './session-events.ts';
 import type { ServiceScheduleEntry } from './service-host.ts';
 import type { WaitContribution } from './waits.ts';
+import type { GuestToolAccent, GuestToolContribution } from './tool-presentation-schemas.ts';
+export type { GuestToolAccent, GuestToolContribution } from './tool-presentation-schemas.ts';
+import type { OpenCodePluginContribution } from './opencode-plugin.ts';
 
 export const PANEL_ID = /^[a-z][a-z0-9-]*$/;
 
@@ -132,20 +140,16 @@ export type GuestToolCard = {
   title?: string;
   status?: { value: string; tones?: Record<string, GuestTone> };
   fields?: { label: string; value: string }[];
-  link?: { label: string; url: string };
+  link?: { label: string; url: string }; open?: { label: string; item: string };
 };
 
-export type GuestToolContribution = {
-  match: string;
-  name?: string;
-  icon?: string;
-  title?: string;
-  subtitle?: string;
-  output?: GuestToolOutput;
-  language?: string;
-  columns?: string[];
-  card?: GuestToolCard;
-};
+export type GuestSettingField = { id: string; label: string; description?: string } & (
+  | { type: 'text'; secret?: true; default?: string }
+  | { type: 'boolean'; default?: boolean }
+  | { type: 'select'; options: { value: string; label: string }[]; default?: string }
+);
+
+export type GuestSettingsSection = { title: string; fields: GuestSettingField[] };
 
 export type IntegrationSettingField = {
   id: string;
@@ -368,25 +372,11 @@ export const TRACKER_STATE_FILTERS_MAX = 16;
 export const TRACKER_IDENTIFIER_KINDS = ['key-number', 'number', 'short-code'] as const;
 export type TrackerIdentifierKind = (typeof TRACKER_IDENTIFIER_KINDS)[number];
 
-export type TrackerTokenAuth = {
-  header: 'authorization' | 'private-token';
-  scheme: 'bearer' | 'token' | 'basic' | 'none';
-  username?: boolean;
-  scopes?: string[];
-  createPath?: string;
-};
-
-export type TrackerOAuth = {
-  authorizeUrl: string;
-  tokenUrl: string;
-  scopes?: string[];
-};
-
 export type TrackerContribution = {
   wire: 1;
   label: string;
   instances: { kind: 'fixed'; origin: string } | { kind: 'user'; label: string; placeholder?: string };
-  auth: { token?: TrackerTokenAuth; oauth?: TrackerOAuth };
+  auth: TrackerAuth;
   capabilities: TrackerCapabilities;
   stateFilters: string[];
   identifier: TrackerIdentifierKind;
@@ -399,6 +389,7 @@ export type PublicTracker = {
   authMethods: Array<'oauth' | 'token'>;
   token?: { scheme: 'bearer' | 'token' | 'basic' | 'none'; username: boolean; scopes: string[]; createPath?: string };
   oauth?: { scopes: string[] };
+  login?: { hint: string };
 };
 
 export const toPublicTracker = (contribution: TrackerContribution): PublicTracker => {
@@ -419,6 +410,7 @@ export const toPublicTracker = (contribution: TrackerContribution): PublicTracke
     if (contribution.auth.token.createPath) view.token.createPath = contribution.auth.token.createPath;
   }
   if (contribution.auth.oauth) view.oauth = { scopes: [...(contribution.auth.oauth.scopes ?? [])] };
+  if (contribution.auth.login) view.login = { hint: contribution.auth.login.hint };
   return view;
 };
 
@@ -513,6 +505,7 @@ export {
 } from './capabilities.ts';
 
 export const GUEST_ORIGINS_MAX = 8;
+export { GUEST_URL_SCHEMES_MAX, isAppUrlScheme } from './external-addresses.ts';
 
 export const GUEST_FILESYSTEM_PATTERNS_MAX = 16;
 export const GUEST_FILESYSTEM_PATTERN_MAX = 256;
@@ -562,7 +555,7 @@ export const GUEST_BLOCK_ARGS_TEXT_MAX = 16_000;
 export const GUEST_BLOCK_HEIGHT_DEFAULT = 120;
 export const GUEST_BLOCK_RESERVED_NAMES: readonly string[] = [
   'Stack', 'Row', 'Card', 'Tabs', 'Tab', 'Text', 'Badge', 'Callout', 'KeyValue', 'Table', 'Steps', 'BarChart', 'LineChart',
-  'Series', 'Stat', 'Progress', 'Choice', 'Input', 'DateInput', 'Slider', 'Details', 'Button',
+  'Series', 'Heatmap', 'Waterfall', 'Gantt', 'Stat', 'Progress', 'Choice', 'Input', 'DateInput', 'Slider', 'Details', 'Button',
 ];
 
 export const GUEST_BLOCK_HEIGHT_MAX = 960;
@@ -571,6 +564,7 @@ export type GuestBlockContribution = {
   name: string;
   description: string;
   args: string[];
+  jsonArgs?: string[];
   entry: string;
   height?: number;
   answers?: boolean;
@@ -584,13 +578,17 @@ export type OpenChamberContributes = {
   statusSection?: StatusSectionContribution;
   capabilities?: DeclaredGuestCapability[];
   integration?: IntegrationContribution;
+  settings?: GuestSettingsSection[];
   service?: ServiceContribution;
   filesystem?: string[];
   origins?: string[];
+  urlSchemes?: string[];
   actions?: GuestActionContribution[];
   commands?: GuestCommandContribution[];
   tools?: GuestToolContribution[];
+  toolAccents?: GuestToolAccent[];
   providerLogos?: Record<string, string>;
+  iconPacks?: string[];
   fileEditors?: FileEditorContribution[];
   sourceControl?: SourceControlContribution;
   sessionEvents?: SessionEventsContribution;
@@ -603,10 +601,11 @@ export type OpenChamberContributes = {
   marks?: true;
   providerAccounts?: true;
   skills?: string;
-  opencodePlugin?: string;
+  opencodePlugin?: OpenCodePluginContribution;
   mentions?: MentionsContribution;
   blocks?: GuestBlockContribution[];
   links?: LinksContribution;
+  inlineWidgets?: GuestInlineWidgetContribution[];
 };
 
 export const toPublicSessionEvents = (contribution: SessionEventsContribution): PublicSessionEvents => ({
@@ -678,44 +677,6 @@ export type OpenChamberManifest = {
   contributes: OpenChamberContributes;
 };
 
-export type ParseManifestErrorCode =
-  | 'not-object'
-  | 'missing-openchamber'
-  | 'unsupported-api-version'
-  | 'invalid-engines'
-  | 'invalid-version'
-  | 'missing-panel'
-  | 'invalid-panel'
-  | 'invalid-panel-id'
-  | 'invalid-panel-name'
-  | 'invalid-panel-icon'
-  | 'invalid-panel-entry'
-  | 'invalid-background'
-  | 'invalid-attach'
-  | 'invalid-page'
-  | 'invalid-status-section'
-  | 'invalid-session-events'
-  | 'invalid-session-control'
-  | 'invalid-instructions'
-  | 'invalid-marks'
-  | 'invalid-provider-accounts'
-  | 'invalid-skills'
-  | 'invalid-opencode-plugin'
-  | 'invalid-mentions'
-  | 'invalid-blocks'
-  | 'invalid-links'
-  | 'invalid-waits'
-  | 'invalid-capabilities'
-  | 'invalid-integration'
-  | 'invalid-service'
-  | 'invalid-filesystem'
-  | 'invalid-origins'
-  | 'invalid-actions'
-  | 'invalid-commands'
-  | 'invalid-tools'
-  | 'invalid-provider-logos'
-  | 'invalid-file-editors';
-
 export type ParseManifestFailure = {
   ok: false;
   code: ParseManifestErrorCode;
@@ -743,6 +704,10 @@ export const isSafeAssetPath = (value: string): boolean => {
 
 export const isGuestPackageSvgIcon = (value: string): boolean => (
   isSafeAssetPath(value) && value.toLowerCase().endsWith('.svg')
+);
+
+export const isGuestIcon = (value: string): boolean => (
+  PANEL_ID.test(value) || isGuestPackageSvgIcon(value)
 );
 
 export const isGuestProviderLogoPath = (value: string): boolean => (

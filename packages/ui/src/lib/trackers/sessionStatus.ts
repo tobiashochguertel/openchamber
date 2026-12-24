@@ -1,29 +1,31 @@
 import { isElectronShell } from '@/lib/desktop';
 import { getLocalDesktopOrigin } from '@/lib/desktopCurrentHost';
-import { getRuntimeKey } from '@/lib/runtime-switch';
+import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
+import { getRuntimeApiBaseUrl, getRuntimeKey } from '@/lib/runtime-switch';
 import { readTrackerDescriptor, whenTrackerListHeld } from './registry';
-import type { TrackerAPI } from './types';
+import type { TrackerAPI, TrackerSessionStatusPostInput } from './types';
 
-function isHttpOrigin(value: string): boolean {
+function httpOriginOf(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
   try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
+    const url = new URL(trimmed);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+    return url.origin;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 export function resolveTrackerSessionOrigin(): string | undefined {
   if (typeof window === 'undefined') return undefined;
+  if (isRelayModeActive()) return undefined;
+  const apiOrigin = httpOriginOf(getRuntimeApiBaseUrl());
+  if (apiOrigin) return apiOrigin;
   if (isElectronShell()) {
-    const localOrigin = getLocalDesktopOrigin().trim();
-    if (localOrigin && isHttpOrigin(localOrigin)) {
-      return new URL(localOrigin).origin;
-    }
-    return undefined;
+    return httpOriginOf(getLocalDesktopOrigin());
   }
-  const origin = window.location.origin.trim();
-  return origin || undefined;
+  return httpOriginOf(window.location.origin);
 }
 
 const SESSION_START_LIST_WAIT_MS = 2 * 60_000;
@@ -31,7 +33,7 @@ const SESSION_START_LIST_WAIT_MS = 2 * 60_000;
 export async function postTrackerSessionStarted(
   trackers: TrackerAPI | undefined,
   provider: string,
-  args: { sessionId: string; identifier: string },
+  args: { sessionId: string; identifier: string; instance?: string },
   listWaitMs = SESSION_START_LIST_WAIT_MS,
 ): Promise<void> {
   if (!trackers) return;
@@ -43,10 +45,15 @@ export async function postTrackerSessionStarted(
   if (getRuntimeKey() !== runtimeKey) return;
   const descriptor = readTrackerDescriptor(provider);
   if (!descriptor.capabilities.sessionComments) return;
-  await trackers.sessionStatusPost(descriptor.id, {
+  const status: TrackerSessionStatusPostInput = {
     kind: 'started',
     sessionId: args.sessionId,
     identifier: args.identifier,
     sessionOrigin: resolveTrackerSessionOrigin(),
-  }).catch(() => undefined);
+  };
+  if (args.instance) status.instance = args.instance;
+  const result = await trackers.sessionStatusPost(descriptor.id, status).catch(() => undefined);
+  if (result && result.connected && !result.posted && result.skipped === 'origin-not-public') {
+    console.warn(`[trackers] Session ${args.sessionId} was not reported on ${provider}: this server has no public address for the session link.`);
+  }
 }

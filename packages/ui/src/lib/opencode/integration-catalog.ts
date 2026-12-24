@@ -13,21 +13,23 @@ export interface IntegrationCatalog {
 let snapshot: { runtimeKey: string; directory: string | null; catalog: IntegrationCatalog } | null = null
 let latestRead = 0
 let prefetching = false
-const credentialChangeListeners = new Map<() => void, string | null>()
+const credentialChangeListeners = new Map<() => void, string | null | undefined>()
 
-export function notifyCredentialChanged(): void {
-  for (const listener of credentialChangeListeners.keys()) listener()
+export function notifyCredentialChanged(alreadyNotified?: ReadonlySet<() => void>): void {
+  for (const listener of credentialChangeListeners.keys()) {
+    if (!alreadyNotified?.has(listener)) listener()
+  }
 }
 
-export function subscribeCredentialChanges(listener: () => void, directory: string | null): () => void {
+export function subscribeCredentialChanges(listener: () => void, directory?: string | null): () => void {
   credentialChangeListeners.set(listener, directory)
   return () => {
     credentialChangeListeners.delete(listener)
   }
 }
 
-export function credentialReaderDirectories(): string[] {
-  return [...credentialChangeListeners.values()].filter((directory) => directory !== null)
+export function credentialReaderDirectories(): Array<string | null> {
+  return [...credentialChangeListeners.values()].filter((directory) => directory !== undefined)
 }
 
 const resolveDirectory = (directory?: string | null): string | null =>

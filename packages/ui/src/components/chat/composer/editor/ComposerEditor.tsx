@@ -1,7 +1,7 @@
 
 import React from 'react';
 import { history, historyKeymap, insertNewline, standardKeymap } from '@codemirror/commands';
-import { Annotation, Compartment, EditorState, Prec, type ChangeDesc, type Extension } from '@codemirror/state';
+import { Annotation, Compartment, EditorState, Prec, StateEffect, StateField, type ChangeDesc, type ChangeSet, type Extension } from '@codemirror/state';
 import {
     EditorView,
     drawSelection,
@@ -22,18 +22,23 @@ import { ComposerEditorView } from './ComposerEditorView';
 import { composerEditorTheme, composerSelectionExtension, isCodeMirrorIOSNavigator } from './theme';
 import { handleComposerHostMouseDown } from './hostMouseDown';
 import { scriptAwareWordGestures } from './wordBoundaries';
-import { getComposerHeightLimit, isComposerContentCapped } from './heightLimit';
+import { getComposerHeightLimit, getPinnedComposerHeightLimit, isComposerContentCapped } from './heightLimit';
 import { imeNewlineCleanup } from './imeNewline';
+import { linkEndSeparator, markLinkEnd } from './linkEnd';
 import { restoreDeferredEnterModifiers } from '../keyboardPolicy';
 import { timerCaretBlink } from '@/lib/codemirror/caretBlink';
+import { onNextFrame } from '@/lib/timing/onNextFrame';
 
 export interface ComposerSelection {
     start: number;
     end: number;
 }
 
+export type PendingInput = 'none' | 'read' | 'gone';
+
 export interface ComposerChange {
     value: string;
+    settledValue: string;
     selection: ComposerSelection;
     changes: ChangeDesc;
     fromPaste: boolean;
@@ -46,13 +51,17 @@ export interface ComposerEditorHandle {
     blur(): void;
     isFocused(): boolean;
     getValue(): string;
+    getSettledValue(): string;
+    waitForPendingInput(): Promise<PendingInput>;
     getSelection(): ComposerSelection;
     setSelection(start: number, end?: number): void;
     selectAll(): void;
-    insertText(text: string): void;
+    insertText(text: string, options?: { paste?: boolean; linkEnd?: number }): void;
     replaceRange(from: number, to: number, text: string, selectionStart?: number, selectionEnd?: number): void;
     caretCoords(position?: number): { top: number; bottom: number; left: number } | null;
     getScrollDOM(): HTMLElement | null;
+    setHeightBound(height: number | null): void;
+    revealCaret(): void;
 }
 
 export interface ComposerEditorProps {
@@ -126,6 +135,95 @@ function placeholderContentAttributes(text: string) {
 }
 
 const valuePropWrite = Annotation.define<true>();
+type HeldValueWrite = { merge: ChangeSet } | { draft: string };
+const holdValueWrite = StateEffect.define<HeldValueWrite>();
+const heldValueWrite = StateField.define<HeldValueWrite | null>({
+    create: () => null,
+    update: (held, transaction) => {
+        for (const effect of transaction.effects) {
+            if (effect.is(holdValueWrite)) return effect.value;
+        }
+        if (!held || transaction.annotation(valuePropWrite)) return null;
+        return 'merge' in held && transaction.docChanged ? { merge: held.merge.map(transaction.changes) } : held;
+    },
+});
+const settledValueOf = (state: EditorState): string => {
+    const held = state.field(heldValueWrite);
+    if (!held) return state.doc.toString();
+    return 'merge' in held ? held.merge.apply(state.doc).toString() : held.draft;
+};
+const writeHeldValue = (view: EditorView) => {
+    const held = view.state.field(heldValueWrite);
+    if (!held || view.compositionStarted) return;
+    if ('merge' in held) {
+        view.dispatch({ changes: held.merge, annotations: valuePropWrite.of(true) });
+        return;
+    }
+    view.dispatch({ ...replaceWithCaret(view.state, 0, view.state.doc.length, held.draft), annotations: valuePropWrite.of(true) });
+    emptyUndoHistory(view);
+};
+// external: https://code.haverbeke.berlin/codemirror/view/src/tag/6.44.2/src/editorview.ts A transaction that changes the document drops the DOM change a composition left unread; an empty one reads it first.
+const scheduleHeldValueWrite = (view: EditorView) => view.requestMeasure({
+    key: heldValueWrite,
+    read: () => null,
+    write: () => queueMicrotask(() => {
+        if (!view.state.field(heldValueWrite) || view.compositionStarted) return;
+        view.dispatch({});
+        queueMicrotask(() => writeHeldValue(view));
+    }),
+});
+const unreadInput = new WeakSet<EditorView>();
+type InputWait = { resolve: (input: PendingInput) => void; cancel: () => void };
+const inputWaits = new WeakMap<EditorView, Set<InputWait>>();
+// external: https://code.haverbeke.berlin/codemirror/view/src/tag/6.44.2/src/domobserver.ts CodeMirror reads a DOM change it holds back (an Android key, Android Chrome's composition end, WebKit's composition deletion) in a frame callback it adds when the change or its event arrives (Chrome for Android announces Backspace only in beforeinput), so the wait's frame callback goes after the last of them.
+const settleInputWait = (view: EditorView, wait: InputWait) => {
+    wait.cancel = onNextFrame(() => {
+        inputWaits.get(view)?.delete(wait);
+        unreadInput.delete(view);
+        wait.resolve('read');
+    });
+};
+const markUnreadInput = (view: EditorView) => {
+    unreadInput.add(view);
+    queueMicrotask(() => {
+        for (const wait of inputWaits.get(view) ?? []) {
+            wait.cancel();
+            settleInputWait(view, wait);
+        }
+    });
+};
+const releaseInputWaits = (view: EditorView) => {
+    for (const wait of inputWaits.get(view) ?? []) {
+        wait.cancel();
+        wait.resolve('gone');
+    }
+    inputWaits.delete(view);
+};
+const valueWritesAfterComposition: Extension = [
+    heldValueWrite,
+    EditorView.domEventObservers({
+        beforeinput: (_event, view) => markUnreadInput(view),
+        input: (_event, view) => markUnreadInput(view),
+        compositionend: (_event, view) => {
+            markUnreadInput(view);
+            scheduleHeldValueWrite(view);
+        },
+    }),
+    EditorView.updateListener.of((update) => {
+        unreadInput.delete(update.view);
+        if (!update.view.compositionStarted && update.state.field(heldValueWrite)) scheduleHeldValueWrite(update.view);
+    }),
+];
+
+function changesToValue(state: EditorState, value: string): ChangeSet {
+    const current = state.doc.toString();
+    let from = 0;
+    while (from < current.length && from < value.length && current[from] === value[from]) from += 1;
+    let end = 0;
+    while (end < current.length - from && end < value.length - from
+        && current[current.length - 1 - end] === value[value.length - 1 - end]) end += 1;
+    return state.changes({ from, to: current.length - end, insert: value.slice(from, value.length - end) });
+}
 const defaultAutoCorrect = defaultEditorAutoCorrect();
 
 export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, ComposerEditorProps>(
@@ -152,6 +250,9 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
         const hostRef = React.useRef<HTMLDivElement | null>(null);
         const [mountedView, setMountedView] = React.useState<EditorView | null>(null);
         const viewRef = React.useRef<EditorView | null>(null);
+        const heightBoundRef = React.useRef<number | null>(null);
+        const applyHeightLimitRef = React.useRef<(() => void) | null>(null);
+        const revealPendingRef = React.useRef(false);
 
         const lastRealEnterModsRef = React.useRef({ shiftKey: false, ctrlKey: false, metaKey: false, altKey: false });
         const deferredEnterModsTimeoutRef = React.useRef<number | null>(null);
@@ -180,6 +281,7 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
                 viewRef.current = keptView;
                 setMountedView(keptView);
                 return () => {
+                    releaseInputWaits(keptView);
                     keptView.dom.remove();
                     viewRef.current = null;
                     setMountedView(null);
@@ -219,6 +321,7 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
                         ]),
                         composerLanguage(handlersRef.current.languageContext),
                         composerBidi,
+                        linkEndSeparator,
                         editableCompartment.of(
                             EditorView.editable.of(handlersRef.current.editable ?? true),
                         ),
@@ -230,6 +333,7 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
                             placeholderContentAttributes(handlersRef.current.placeholder ?? ''),
                         ),
                         composerEditorTheme,
+                        valueWritesAfterComposition,
                         EditorView.updateListener.of((update) => {
                             const handlers = handlersRef.current;
                             const selection = readSelection(update.state);
@@ -244,6 +348,7 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
                                 }
                                 handlers.onChange({
                                     value: update.state.doc.toString(),
+                                    settledValue: settledValueOf(update.state),
                                     selection,
                                     changes: update.changes,
                                     fromPaste,
@@ -297,6 +402,7 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
 
             return () => {
                 clearDeferredEnterModifiers();
+                releaseInputWaits(view);
                 viewRef.current = null;
                 setMountedView(null);
                 if (store) {
@@ -311,11 +417,24 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
         const localHistoryEmptiedForRevision = React.useRef(historyRevision);
         if (store && !store.historyEmptiedForRevision) store.historyEmptiedForRevision = { current: historyRevision };
         const historyEmptiedForRevision = store?.historyEmptiedForRevision ?? localHistoryEmptiedForRevision;
+        const writtenValueRevision = React.useRef(valueRevision);
         React.useEffect(() => {
             const view = viewRef.current;
             if (!view) return;
+            const setByApp = writtenValueRevision.current !== valueRevision;
+            writtenValueRevision.current = valueRevision;
+            const otherDraft = historyEmptiedForRevision.current !== historyRevision;
+            historyEmptiedForRevision.current = historyRevision;
+            const held = view.state.field(heldValueWrite);
+            const heldDraft = held !== null && 'draft' in held;
+            if (view.compositionStarted) {
+                if (otherDraft || (setByApp && heldDraft)) view.dispatch({ effects: holdValueWrite.of({ draft: value }) });
+                else if (setByApp) view.dispatch({ effects: holdValueWrite.of({ merge: changesToValue(view.state, value) }) });
+                return;
+            }
+            if (held && !setByApp && !otherDraft) return;
             const current = view.state.doc.toString();
-            if (current !== value && !view.compositionStarted) {
+            if (current !== value) {
                 view.dispatch({
                     ...replaceWithCaret(view.state, 0, current.length, value),
                     annotations: valuePropWrite.of(true),
@@ -327,9 +446,7 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
                     });
                 });
             }
-            if (historyEmptiedForRevision.current === historyRevision) return;
-            historyEmptiedForRevision.current = historyRevision;
-            emptyUndoHistory(view);
+            if (otherDraft || heldDraft) emptyUndoHistory(view);
         }, [value, valueRevision, historyRevision, historyEmptiedForRevision]);
 
         React.useEffect(() => {
@@ -381,14 +498,17 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
                     getComputedStyle(view.contentDOM).lineHeight || '',
                 );
                 if (!Number.isFinite(lineHeight) || lineHeight <= 0) return;
-                const cap = getComposerHeightLimit({
-                    maxLinesHeight: lineHeight * maxLines,
-                    boundHeight: boundEl?.clientHeight,
-                    surroundingHeight: branch
-                        ? branch.offsetHeight - view.scrollDOM.offsetHeight
-                        : undefined,
-                    boundGapPx,
-                });
+                const heightBound = heightBoundRef.current;
+                const cap = heightBound !== null
+                    ? getPinnedComposerHeightLimit(lineHeight * maxLines, heightBound, lineHeight)
+                    : getComposerHeightLimit({
+                        maxLinesHeight: lineHeight * maxLines,
+                        boundHeight: boundEl?.clientHeight,
+                        surroundingHeight: branch
+                            ? branch.offsetHeight - view.scrollDOM.offsetHeight
+                            : undefined,
+                        boundGapPx,
+                    });
                 const next = `${cap}px`;
                 if (view.scrollDOM.style.maxHeight !== next) {
                     view.scrollDOM.style.maxHeight = next;
@@ -404,13 +524,18 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
             };
 
             applyLimit();
-            if (typeof ResizeObserver === 'undefined') return;
+            applyHeightLimitRef.current = applyLimit;
+            const stopApplying = () => { applyHeightLimitRef.current = null; };
+            if (typeof ResizeObserver === 'undefined') return stopApplying;
             const observer = new ResizeObserver(applyLimit);
             observer.observe(host);
             observer.observe(view.contentDOM);
             if (branch) observer.observe(branch);
             if (boundEl) observer.observe(boundEl);
-            return () => observer.disconnect();
+            return () => {
+                stopApplying();
+                observer.disconnect();
+            };
         }, [boundGapPx, boundSelector, fillContainer, maxLines]);
 
         React.useEffect(() => {
@@ -441,6 +566,19 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
             getValue() {
                 return viewRef.current?.state.doc.toString() ?? '';
             },
+            getSettledValue() {
+                return viewRef.current ? settledValueOf(viewRef.current.state) : '';
+            },
+            waitForPendingInput() {
+                const view = viewRef.current;
+                if (!view || !unreadInput.has(view)) return Promise.resolve('none');
+                return new Promise<PendingInput>((resolve) => {
+                    const wait: InputWait = { resolve, cancel: () => {} };
+                    const waits = inputWaits.get(view) ?? new Set<InputWait>();
+                    inputWaits.set(view, waits.add(wait));
+                    settleInputWait(view, wait);
+                });
+            },
             getSelection() {
                 const view = viewRef.current;
                 return view ? readSelection(view.state) : { start: 0, end: 0 };
@@ -461,13 +599,15 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
                 if (!view) return;
                 view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
             },
-            insertText(text) {
+            insertText(text, options) {
                 const view = viewRef.current;
                 if (!view || !text) return;
                 const { from, to } = view.state.selection.main;
+                const linkEnd = options?.linkEnd === undefined ? undefined : from + options.linkEnd;
                 view.dispatch({
-                    ...replaceWithCaret(view.state, from, to, text),
-                    userEvent: 'input.type',
+                    ...replaceWithCaret(view.state, from, to, text, linkEnd === undefined ? undefined : { anchor: linkEnd, head: linkEnd }),
+                    effects: linkEnd === undefined ? undefined : markLinkEnd.of(linkEnd),
+                    userEvent: options?.paste ? 'input.paste' : 'input.type',
                 });
             },
             replaceRange(from, to, text, selectionStart, selectionEnd = selectionStart) {
@@ -492,6 +632,25 @@ export const ComposerEditor = React.memo(React.forwardRef<ComposerEditorHandle, 
             },
             getScrollDOM() {
                 return viewRef.current?.scrollDOM ?? null;
+            },
+            setHeightBound(height) {
+                if (heightBoundRef.current === height) return;
+                heightBoundRef.current = height;
+                applyHeightLimitRef.current?.();
+            },
+            revealCaret() {
+                const view = viewRef.current;
+                if (!view || revealPendingRef.current) return;
+                revealPendingRef.current = true;
+                const reveal = () => {
+                    if (viewRef.current === view && view.compositionStarted) {
+                        view.contentDOM.addEventListener('compositionend', () => onNextFrame(reveal), { once: true });
+                        return;
+                    }
+                    revealPendingRef.current = false;
+                    if (viewRef.current === view && view.hasFocus) view.dispatch({ scrollIntoView: true });
+                };
+                onNextFrame(reveal);
             },
         }), []);
 

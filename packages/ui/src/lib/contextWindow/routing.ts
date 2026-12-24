@@ -14,6 +14,7 @@ export const ROUTED_CONTEXT_ACTIONS = [
   'openNewContextBrowserTab',
   'openAgentBrowserTab',
   'openProjectKnowledgePlan',
+  'openWorkflowRunInPanel',
   'pinContextPanelTab',
   'setContextPanelTabTargetPath',
   'moveContextFilePaths',
@@ -26,6 +27,7 @@ export const ROUTED_CONTEXT_ACTIONS = [
   'closeContextZone',
   'toggleContextPanel',
   'toggleContextPanelExpanded',
+  'setPanelsRememberedPerFolder',
   'setPendingDiffFile',
   'setPendingTurnDiffFile',
   'setPendingFileNavigation',
@@ -64,7 +66,12 @@ export const withContextWindowRouting = (store: UIStore): UIStore => ({
     openContextBrowser: routed('openContextBrowser', store.openContextBrowser, undefined),
     openNewContextBrowserTab: routed('openNewContextBrowserTab', store.openNewContextBrowserTab, undefined),
     openAgentBrowserTab: routed('openAgentBrowserTab', store.openAgentBrowserTab, null),
-    openProjectKnowledgePlan: routed('openProjectKnowledgePlan', store.openProjectKnowledgePlan, undefined),
+    openProjectKnowledgePlan: routed('openProjectKnowledgePlan', store.openProjectKnowledgePlan, 'forwarded'),
+    openWorkflowRunInPanel: (directory, selectionKey, runId, scope, revalidate) => (
+      forwarder?.('openWorkflowRunInPanel', [directory, selectionKey, runId, scope])
+        ? Promise.resolve(true)
+        : store.openWorkflowRunInPanel(directory, selectionKey, runId, scope, revalidate)
+    ),
     pinContextPanelTab: routed('pinContextPanelTab', store.pinContextPanelTab, undefined),
     setContextPanelTabTargetPath: routed('setContextPanelTabTargetPath', store.setContextPanelTabTargetPath, undefined),
     moveContextFilePaths: routed('moveContextFilePaths', store.moveContextFilePaths, undefined),
@@ -77,6 +84,7 @@ export const withContextWindowRouting = (store: UIStore): UIStore => ({
     closeContextZone: routed('closeContextZone', store.closeContextZone, undefined),
     toggleContextPanel: routed('toggleContextPanel', store.toggleContextPanel, undefined),
     toggleContextPanelExpanded: routed('toggleContextPanelExpanded', store.toggleContextPanelExpanded, undefined),
+    setPanelsRememberedPerFolder: routed('setPanelsRememberedPerFolder', store.setPanelsRememberedPerFolder, undefined),
     setPendingDiffFile: routed('setPendingDiffFile', store.setPendingDiffFile, undefined),
     setPendingTurnDiffFile: routed('setPendingTurnDiffFile', store.setPendingTurnDiffFile, undefined),
     setPendingFileNavigation: routed('setPendingFileNavigation', store.setPendingFileNavigation, undefined),

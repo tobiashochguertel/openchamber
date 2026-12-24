@@ -23,7 +23,10 @@ const CAPABILITY_ROWS = {
   files: { icon: 'file-text', titleKey: 'settings.extensions.capability.files', detailKey: 'settings.extensions.capability.files.detail' },
   model: { icon: 'sparkling', titleKey: 'settings.extensions.capability.model', detailKey: 'settings.extensions.capability.model.detail' },
   shells: { icon: 'terminal-box', titleKey: 'settings.extensions.capability.shells', detailKey: 'settings.extensions.capability.shells.detail' },
+  knowledge: { icon: 'file-list-2', titleKey: 'settings.extensions.capability.knowledge', detailKey: 'settings.extensions.capability.knowledge.detail' },
+  workflows: { icon: 'flow-chart', titleKey: 'settings.extensions.capability.workflows', detailKey: 'settings.extensions.capability.workflows.detail' },
   microphone: { icon: 'mic', titleKey: 'settings.extensions.capability.microphone', detailKey: 'settings.extensions.capability.microphone.detail' },
+  notify: { icon: 'notification-3', titleKey: 'settings.extensions.capability.notify', detailKey: 'settings.extensions.capability.notify.detail' },
   conversation: { icon: 'chat-history', titleKey: 'settings.extensions.capability.conversation', detailKey: 'settings.extensions.capability.conversation.detail' },
   filesystem: { icon: 'hard-drive-2', titleKey: 'settings.extensions.capability.filesystem', detailKey: 'settings.extensions.capability.filesystem.detail' },
   opencode: { icon: 'plug', titleKey: 'settings.extensions.capability.opencode', detailKey: 'settings.extensions.capability.opencode.detail' },
@@ -31,6 +34,7 @@ const CAPABILITY_ROWS = {
   service: { icon: 'terminal', titleKey: 'settings.extensions.capability.service', detailKey: 'settings.extensions.capability.service.detail' },
   network: { icon: 'plug', titleKey: 'settings.extensions.capability.network', detailKey: 'settings.extensions.capability.network.detail' },
   origins: { icon: 'global', titleKey: 'settings.extensions.capability.origins', detailKey: 'settings.extensions.capability.origins.detail' },
+  urlSchemes: { icon: 'external-link', titleKey: 'settings.extensions.capability.urlSchemes', detailKey: 'settings.extensions.capability.urlSchemes.detail' },
   transcript: { icon: 'history', titleKey: 'settings.extensions.capability.transcript', detailKey: 'settings.extensions.capability.transcript.detail' },
   sessionControl: { icon: 'robot-2', titleKey: 'settings.extensions.capability.sessionControl', detailKey: 'settings.extensions.capability.sessionControl.detail' },
   sessionAnswers: { icon: 'shield-check', titleKey: 'settings.extensions.capability.sessionAnswers', detailKey: 'settings.extensions.capability.sessionAnswers.detail' },
@@ -38,6 +42,7 @@ const CAPABILITY_ROWS = {
   skills: { icon: 'sparkling', titleKey: 'settings.extensions.capability.skills', detailKey: 'settings.extensions.capability.skills.detail' },
   opencodePlugin: { icon: 'puzzle', titleKey: 'settings.extensions.capability.opencodePlugin', detailKey: 'settings.extensions.capability.opencodePlugin.detail' },
   links: { icon: 'link', titleKey: 'settings.extensions.capability.links', detailKey: 'settings.extensions.capability.links.detail' },
+  inlineWidgets: { icon: 'apps', titleKey: 'settings.extensions.capability.inlineWidgets', detailKey: 'settings.extensions.capability.inlineWidgets.detail' },
   wake: { icon: 'timer', titleKey: 'settings.extensions.capability.wake', detailKey: 'settings.extensions.capability.wake.detail' },
   marks: { icon: 'flag', titleKey: 'settings.extensions.capability.marks', detailKey: 'settings.extensions.capability.marks.detail' },
 } satisfies Record<GuestCapability, { icon: IconName; titleKey: I18nKey; detailKey: I18nKey }>;
@@ -54,8 +59,12 @@ type GuestApprovalDialogProps = {
 export const GuestApprovalDialog: React.FC<GuestApprovalDialogProps> = ({ guest, busy, onApprove, onDecline, onLater, onDismiss }) => {
   const { t } = useI18n();
   const requested = guest?.capabilities.requested ?? [];
-  const filesystemPatterns = guest?.filesystem ?? [];
-  const origins = guest?.origins ?? [];
+  const listedFor = (capability: GuestCapability): string[] => {
+    if (capability === 'filesystem') return guest?.filesystem ?? [];
+    if (capability === 'origins') return guest?.origins ?? [];
+    if (capability === 'urlSchemes') return (guest?.urlSchemes ?? []).map((scheme) => `${scheme}:`);
+    return [];
+  };
   const serviceExec = guest?.service?.permissions?.exec ?? [];
   const serviceSockets = guest?.service?.permissions?.sockets ?? [];
   const providesBrowser = serviceProvides(guest?.service, 'browser');
@@ -88,6 +97,7 @@ export const GuestApprovalDialog: React.FC<GuestApprovalDialogProps> = ({ guest,
         <ul className="space-y-3">
           {requested.map((capability) => {
             const row = CAPABILITY_ROWS[capability];
+            const listed = listedFor(capability);
             return (
               <li key={capability} className="flex items-start gap-3">
                 <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--surface-muted)]">
@@ -96,17 +106,10 @@ export const GuestApprovalDialog: React.FC<GuestApprovalDialogProps> = ({ guest,
                 <div className="min-w-0">
                   <div className="text-sm font-medium text-foreground">{t(row.titleKey)}</div>
                   <p className="typography-meta text-muted-foreground">{t(row.detailKey)}</p>
-                  {capability === 'filesystem' && filesystemPatterns.length > 0 ? (
+                  {listed.length > 0 ? (
                     <ul className="mt-1 space-y-0.5">
-                      {filesystemPatterns.map((pattern) => (
-                        <li key={pattern} className="typography-meta break-all font-mono text-foreground">{pattern}</li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {capability === 'origins' && origins.length > 0 ? (
-                    <ul className="mt-1 space-y-0.5">
-                      {origins.map((origin) => (
-                        <li key={origin} className="typography-meta break-all font-mono text-foreground">{origin}</li>
+                      {listed.map((entry) => (
+                        <li key={entry} className="typography-meta break-all font-mono text-foreground">{entry}</li>
                       ))}
                     </ul>
                   ) : null}
@@ -206,6 +209,18 @@ export const GuestApprovalDialog: React.FC<GuestApprovalDialogProps> = ({ guest,
                         {t(guest.links.action === 'attach' ? 'settings.extensions.capability.links.attach'
                           : guestPanelOpensHere(guest) ? 'settings.extensions.capability.links.open' : 'settings.extensions.capability.links.open.phone')}
                       </p>
+                    </div>
+                  ) : null}
+                  {capability === 'inlineWidgets' && guest?.inlineWidgets ? (
+                    <div className="typography-meta mt-0.5 text-foreground">
+                      <ul className="list-disc space-y-0.5 ps-4">
+                        {guest.inlineWidgets.map((widget) => (
+                          <li key={widget.name} className="break-all font-mono">{widget.urls ? `${widget.name}: ${widget.urls.origin}/…` : widget.name}</li>
+                        ))}
+                      </ul>
+                      {guest.inlineWidgets.some((widget) => widget.content) ? (
+                        <p className="mt-0.5 text-muted-foreground">{t('settings.extensions.capability.inlineWidgets.content')}</p>
+                      ) : null}
                     </div>
                   ) : null}
                   {capability === 'marks' ? (

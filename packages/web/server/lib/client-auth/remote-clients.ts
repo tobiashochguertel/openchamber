@@ -3,6 +3,7 @@ import { hasRelayProvenance } from '../relay/provenance.js';
 import { DESKTOP_LOCAL_CLIENT_ID, desktopLocalClient, isDesktopLocalClientRequest, revokeDesktopLocalClient, trustedDesktopLocalClient } from './desktop-local-token.js';
 import { markAccountAccessPending } from './client-connections.js';
 import { hasChmod, isInputArray, isMissingFile, isStoreInput, isStoredInput, isString } from './inputs.js';
+import { CLIENT_POLICY_REFUSAL } from './client-policy.js';
 import { HUB_CLIENT_KIND, hubServerIdOf, isClientKindAllowed, isPersonAccountDeviceKind } from './hub-clients.js';
 
 const STORE_VERSION = 1;
@@ -104,6 +105,7 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
   const generateToken = () => `${TOKEN_PREFIX}${crypto.randomBytes(TOKEN_BYTES).toString('base64url')}`;
   let storeMutationQueue = Promise.resolve();
   const revokedListeners = new Set<(clientId: string) => void>();
+  const agentsOffListeners = new Set<() => void>();
 
   const withStoreMutation = async <T>(fn: () => Promise<T>): Promise<T> => {
     const previous = storeMutationQueue;
@@ -138,6 +140,7 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
           denyAccountAccess: client.denyAccountAccess === true,
           denyAccountAccessScope: client.denyAccountAccessScope === 'hub' || client.denyAccountAccessScope === 'window' ? client.denyAccountAccessScope : undefined,
           denyHubAccess: client.denyHubAccess === true,
+          agentsOff: client.agentsOff === true,
           usesRelay: client.usesRelay === true,
           localOnly: client.localOnly === true,
           lastTransport: client.lastTransport === 'relay' || client.lastTransport === 'direct' ? client.lastTransport : null,
@@ -187,6 +190,7 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
     accountDeviceKind: client.accountDeviceKind ?? null,
     proofDeviceId: client.proofDeviceId,
     issuedBy: client.issuedBy,
+    ...(hubServerIdOf(client) && { agentsOff: client.agentsOff === true }),
   });
 
   const accountAccessDenied = (client: AccountAccessIdentity, clients: readonly StoredClient[]) =>
@@ -237,6 +241,9 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
   }: ClientInput = {}): Promise<CreatedClient> => {
     const normalizedKind = normalizeOptionalString(isString(clientKind) ? clientKind : null);
     const requestedDedupeKey = normalizeOptionalString(isString(dedupeKey) ? dedupeKey : null);
+    if (normalizedKind && refusesClientKind(normalizedKind)) {
+      throw Object.assign(new Error(CLIENT_POLICY_REFUSAL.error), { statusCode: 403, code: CLIENT_POLICY_REFUSAL.code });
+    }
     if (!isClientKindAllowed(normalizedKind, requestedDedupeKey, refusesClientKind)) {
       throw Object.assign(new Error('This client kind or dedupe key is not allowed here'), { statusCode: 400 });
     }
@@ -275,6 +282,7 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
         ...metadata,
         usesRelay: usesRelay === true,
         localOnly: localOnly === true,
+        agentsOff: requestedDedupeKey !== null && store.clients.some((entry) => entry.agentsOff && entry.dedupeKey === requestedDedupeKey),
       };
       const previousClients = store.clients;
       for (const denial of hubDenials) denial.denyHubAccess = false;
@@ -388,6 +396,31 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
     };
   };
 
+  const setAgentsOff = async (id: string, agentsOff: boolean) => {
+    const client = await withStoreMutation(async () => {
+      const store = await readStore();
+      const hub = store.clients.find((entry) => entry.id === id);
+      if (!hub || !hubServerIdOf(hub)) return null;
+      for (const entry of store.clients) if (entry.dedupeKey === hub.dedupeKey) entry.agentsOff = agentsOff;
+      await writeStore(store);
+      return publicClient(hub);
+    });
+    if (client) for (const listener of agentsOffListeners) listener();
+    return client;
+  };
+
+  const hubsWithAgentsOff = async () => {
+    const { clients } = await withStoreMutation(readStore);
+    return [...new Set(clients.flatMap((client) => (client.agentsOff && isActiveClient(client) ? hubServerIdOf(client) ?? [] : [])))];
+  };
+
+  const subscribeAgentsOff = (listener: () => void) => {
+    agentsOffListeners.add(listener);
+    return () => {
+      agentsOffListeners.delete(listener);
+    };
+  };
+
   const isClientUsable = async (id: string) => {
     if (id === DESKTOP_LOCAL_CLIENT_ID) return trustedDesktopLocalClient() !== null;
     return withStoreMutation(async () => {
@@ -407,5 +440,8 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
     hasActiveRelayClients,
     purgeRevokedClients,
     revokeClient,
+    setAgentsOff,
+    hubsWithAgentsOff,
+    subscribeAgentsOff,
   };
 };

@@ -9,7 +9,7 @@ import { touchStreamingSession } from "./streaming"
 import { countSyncPerformance } from "./performance-diagnostics"
 import { runBackgroundNetworkTask } from "@/lib/background-network"
 import { recordDirectoryRecoveryEvent } from "./directory-recovery-snapshots"
-import { applyRecoverableQuestionEvents } from "./recoverable-questions"
+import { applyRecoverableQuestionEvents, isRepostedQuestion } from "./recoverable-questions"
 import { adoptSessionMove } from "./session-actions"
 import { applySessionEventToGlobalSessions } from "./session-event-router"
 import { shouldConsumeBulkArchiveEcho } from "./bulk-archive-echo"
@@ -18,6 +18,7 @@ import { useBtwStore } from "@/stores/useBtwStore"
 import { syncDebug } from "./debug"
 import { normalizePath } from "@/lib/pathNormalization"
 import { opencodeClient } from "@/lib/opencode/client"
+import { serverCapabilities } from "@/lib/opencode/server-capabilities"
 import { processVSCodePermissionAutoAccept } from "./vscode-permission-auto-accept"
 import { resolveGlobalSessionDirectory, useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
 import { detachedChildReadDirectory } from "./session-admission"
@@ -38,7 +39,7 @@ import { sessionEvents } from "@/lib/sessionEvents"
 import { fileTreeChanges } from "@/lib/fileTreeChanges"
 import { notifyWatchedFileChanged } from "@/lib/watchedFiles"
 import { getImperativeSessionMessageLoader } from "./session-message-loader"
-import { notifyServerConnect } from "./server-connect"
+import { notifyServerConnect, notifyServerRestart } from "./server-connect"
 import { claimFirstServerConnect, notifyFirstServerConnect } from "./first-server-connect"
 import { type EventRoutingIndex, normalizeEventDirectory, resolveDirectoryFromRoutingIndex, resolveCachedSessionDirectory, findSessionInChildStores, updateRoutingIndexFromEvent, resolveMaterializationSessionID } from "./event-routing-index"
 import { type DirectoryEventBatch, getDirectoryEventState, type SessionMove } from "./directory-event-batch"
@@ -107,6 +108,17 @@ export function handleEvent(
   }
 
   if (isControlStreamOnlyEvent(payload)) return
+
+  if (payload.type === "server.connected" && expectedRuntimeKey === getRuntimeKey()) {
+    const connectedDirectory = normalizeEventDirectory(rawDirectory)
+    if (connectedDirectory === "global") serverCapabilities.invalidate()
+    else serverCapabilities.invalidateLocation(connectedDirectory)
+  }
+
+  if (payload.type === "session.images.changed") {
+    if (expectedRuntimeKey === getRuntimeKey()) sessionEvents.imagesChanged(payload.properties.sessionID)
+    return
+  }
 
   if (payload.type === "filesystem.changed") {
     if (expectedRuntimeKey !== getRuntimeKey()) return
@@ -177,6 +189,8 @@ export function handleEvent(
     ? resolveCachedSessionDirectory(payload.properties.sessionID)
     : null
 
+  const reposted = payload.type === "form.created" && isRepostedQuestion(payload.properties.form)
+
   if (!globalEffectsAlreadyApplied && expectedRuntimeKey === getRuntimeKey()) noteSessionChildEvent(payload)
 
   if (!globalEffectsAlreadyApplied) {
@@ -214,7 +228,7 @@ export function handleEvent(
     }
     if (payload.type === "server.connected") {
       if (expectedRuntimeKey === getRuntimeKey()) notifyServerConnect()
-      void runBackgroundNetworkTask(() => refreshBackgroundImages(() => opencodeClient.listRunningImageJobs()))
+      void runBackgroundNetworkTask(() => refreshBackgroundImages(() => opencodeClient.listRunningMediaJobs()))
         .catch(() => undefined)
       if (expectedRuntimeKey === getRuntimeKey() && claimFirstServerConnect(childStores, expectedRuntimeKey)) {
         childStores.retryFailedBootstraps()
@@ -229,6 +243,7 @@ export function handleEvent(
             .catch(() => undefined)
         }
         void reconcileActivityAfterGap(childStores)
+        notifyServerRestart(expectedRuntimeKey)
       }
     }
     return
@@ -314,7 +329,7 @@ export function handleEvent(
   if (payload.type === "form.created") {
     const { form } = payload.properties
     const pending = getDirectoryEventState(store, batch).form[form.sessionID]?.some((item) => item.id === form.id)
-    if (!pending) dropFormDraftsForRequest(expectedRuntimeKey, form.sessionID, form.id)
+    if (!pending && !reposted) dropFormDraftsForRequest(expectedRuntimeKey, form.sessionID, form.id)
     notifyFormCreated(form, resolvedDirectory)
   }
 
@@ -332,6 +347,7 @@ export function handleEvent(
     if (idleSessionId && resolvedDirectory && resolvedDirectory !== "global") {
       const sessionState = getDirectoryEventState(store, batch)
       const parentID = sessionState.session.find((s) => s.id === idleSessionId)?.parentID
+        ?? useGlobalSessionsStore.getState().entityById.get(idleSessionId)?.parentID
       if (parentID) {
         enqueueSessionMaterialization(resolvedDirectory, parentID, childStores, { reason: "child-session-idle" })
       }
@@ -348,7 +364,8 @@ export function handleEvent(
     ? current.part[toolPartRef.messageID]?.find((part) => part.id === toolPartRef.partID)
     : undefined
   const directoryBeforePatch = payload.type === "session.patched" && payload.properties.patch.directory !== undefined
-    ? current.session.find((session) => session.id === payload.properties.sessionID)?.directory
+    ? (current.session.find((session) => session.id === payload.properties.sessionID)?.directory
+      ?? useGlobalSessionsStore.getState().entityById.get(payload.properties.sessionID)?.directory)
     : undefined
   let sessionMove: SessionMove | null = null
   const draft: State = { ...current }

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Session } from '@/lib/opencode/model';
 import { movedToOf } from '@/lib/locations/machine-work-api';
 import { getCurrentSessionAssist } from '@/lib/sessionAssistMetadata';
-import { isDoneSuggested, isSessionInWork } from '@/lib/sessionWorkMetadata';
+import { isDoneSuggested, isSessionInWork, isWaitingOnYou } from '@/lib/sessionWorkMetadata';
 import type { PrVisualSummary } from '@/stores/useGitHubPrStatusStore';
 import { isSessionUnread } from '@/sync/session-unread';
 import type { WorktreeMetadata } from '@/types/worktree';
@@ -11,7 +11,7 @@ export const OVERVIEW_STALLED_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
 export const OVERVIEW_STALE_WORKTREE_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
 export const OVERVIEW_UNTRACKED_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
-export type OverviewActivity = 'running' | 'subagent' | 'shell' | 'image' | 'pullRequest' | 'extensionWait';
+export type OverviewActivity = 'running' | 'subagent' | 'shell' | 'image' | 'video' | 'pullRequest' | 'extensionWait';
 
 export type OverviewBlocking = 'permission' | 'question';
 
@@ -25,7 +25,7 @@ export type OverviewSessionFacts = {
   worktreeDirty: boolean | null;
 };
 
-export type OverviewWaitingReason = 'permission' | 'question' | 'error' | 'checks' | 'conflict' | 'finished';
+export type OverviewWaitingReason = 'permission' | 'question' | 'error' | 'checks' | 'conflict' | 'waitingOnYou' | 'finished';
 export type OverviewDoneSignal = 'merged' | 'issueClosed' | 'issueDropped' | 'hint';
 export type OverviewVeto = 'failed' | 'suggestion' | 'uncommitted';
 
@@ -49,13 +49,13 @@ export const isOverviewFollowed = (session: Session, context: { workEnabled: boo
   context.workEnabled ? isSessionInWork(session) : context.now - session.time.updated < OVERVIEW_UNTRACKED_WINDOW_MS
 );
 
-const doneSignalOf = (facts: OverviewSessionFacts): OverviewDoneSignal | null => {
+const doneSignalOf = (facts: OverviewSessionFacts, doneHintEnabled: boolean): OverviewDoneSignal | null => {
   const merged = facts.prs.some((pr) => pr.prState === 'merged');
   if (merged && !facts.prsPending && !facts.prs.some((pr) => pr.prState === 'open')) return 'merged';
   if (facts.issues.length > 0 && facts.issues.every((state) => state === 'completed' || state === 'dropped')) {
     return facts.issues.includes('completed') ? 'issueClosed' : 'issueDropped';
   }
-  return isDoneSuggested(facts.session) ? 'hint' : null;
+  return doneHintEnabled && isDoneSuggested(facts.session) ? 'hint' : null;
 };
 
 const vetoOf = (facts: OverviewSessionFacts): OverviewVeto | null => {
@@ -66,7 +66,7 @@ const vetoOf = (facts: OverviewSessionFacts): OverviewVeto | null => {
 
 export function classifyOverviewSession(
   facts: OverviewSessionFacts,
-  context: { workEnabled: boolean; now: number },
+  context: { workEnabled: boolean; doneHintEnabled: boolean; now: number },
 ): OverviewSessionRow | null {
   const { session } = facts;
   const kind = sessionKind(session);
@@ -84,10 +84,11 @@ export function classifyOverviewSession(
   if (!followed) return null;
   const blocked = blockedReason(facts.prs);
   if (blocked) return { section: 'waiting', session, reason: blocked.reason, pr: blocked.pr };
+  if (isWaitingOnYou(session)) return { section: 'waiting', session, reason: 'waitingOnYou', pr: null };
   if (unread) return { section: 'waiting', session, reason: 'finished', pr: null };
   if (!inWork) return null;
 
-  const signal = doneSignalOf(facts);
+  const signal = doneSignalOf(facts, context.doneHintEnabled);
   const veto = vetoOf(facts);
   if (signal && !veto) return { section: 'done', session, signal };
   return { section: 'working', session, signal, veto, stalled: context.now - session.time.updated >= OVERVIEW_STALLED_AFTER_MS };
@@ -99,7 +100,8 @@ const WAITING_ORDER = {
   error: 2,
   conflict: 3,
   checks: 4,
-  finished: 5,
+  waitingOnYou: 5,
+  finished: 6,
 } satisfies Record<OverviewWaitingReason, number>;
 
 const updatedAt = (session: Session): number => session.time.updated;
@@ -115,7 +117,7 @@ export type OverviewSessionSections = {
 
 export function buildOverviewSessionSections(
   facts: readonly OverviewSessionFacts[],
-  context: { workEnabled: boolean; now: number },
+  context: { workEnabled: boolean; doneHintEnabled: boolean; now: number },
 ): OverviewSessionSections {
   const sections: OverviewSessionSections = { waiting: [], running: [], done: [], working: [], stalled: [] };
   for (const entry of facts) {

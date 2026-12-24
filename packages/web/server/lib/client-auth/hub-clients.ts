@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { CLIENT_POLICY_REFUSAL } from './client-policy.js';
+
 export const HUB_CLIENT_KIND = 'hub';
 
 export const isPersonAccountDeviceKind = (kind: string | null) =>
@@ -16,6 +18,13 @@ export const isClientKindAllowed = (clientKind: string | null, dedupeKey: string
 export const hubServerIdOf = ({ clientKind, dedupeKey }: { clientKind: string | null; dedupeKey: string | null }) => (
   clientKind === HUB_CLIENT_KIND && dedupeKey?.startsWith(HUB_DEDUPE_PREFIX) ? dedupeKey.slice(HUB_DEDUPE_PREFIX.length) : null
 );
+
+export type HubStanding = 'allowed' | 'agents_off' | 'revoked';
+
+export const hubStandingOf = (authenticated: { client?: { clientKind: string | null; agentsOff?: boolean }; hubServerId?: string | null } | null): HubStanding => {
+  if (authenticated?.client?.clientKind !== HUB_CLIENT_KIND || !authenticated.hubServerId) return 'revoked';
+  return authenticated.client.agentsOff ? 'agents_off' : 'allowed';
+};
 
 export type DedupeKeyResolution = { ok: true; dedupeKey: string | null } | { ok: false; error: string };
 
@@ -45,7 +54,7 @@ const textOf = <Value,>(value: Value) => {
 export const resolveClientCreation = <Body extends { clientKind?: unknown; dedupeKey?: unknown; hubServerId?: unknown }>(body: Body | undefined, refusesClientKind: (kind: string) => boolean): ClientCreation => {
   const clientKind = textOf(body?.clientKind);
   if (clientKind && refusesClientKind(clientKind)) {
-    return { ok: false, status: 403, answer: { error: 'Other OpenChamber servers may not connect to this one', code: 'enterprise_mode' } };
+    return { ok: false, status: 403, answer: { ...CLIENT_POLICY_REFUSAL } };
   }
   const dedupe = resolveClientDedupeKey({ clientKind, dedupeKey: textOf(body?.dedupeKey), hubServerId: textOf(body?.hubServerId) });
   return dedupe.ok ? { ok: true, clientKind, dedupeKey: dedupe.dedupeKey } : { ok: false, status: 400, answer: { error: dedupe.error } };

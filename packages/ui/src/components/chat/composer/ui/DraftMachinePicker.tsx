@@ -1,3 +1,6 @@
+import { MachineIcon } from '@/components/icon/MachineIcon';
+import { machineGlyphs, useThisMachineIcon } from '@/lib/locations/machine-icons';
+import { useNodesStore } from '@/lib/locations/nodes-store';
 import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
@@ -8,7 +11,6 @@ import {
     SelectGroup,
     SelectItem,
     SelectLabel,
-    SelectSeparator,
     SelectTrigger,
 } from '@/components/ui/select';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -17,7 +19,7 @@ import { useWidthMorph } from '@/lib/motion/useSizeMorph';
 import { usePopupSideOnOpen } from '@/components/ui/popup-side';
 import { matchesRankQuery, rankByQuery } from '@/lib/search/fuzzySearch';
 import type { DraftMachineOption, MachineTargetOption, MachineWorktreeOption } from '../state/machineTargetOptions';
-import { WorktreeCreateActions, type CreateMachineWorktree } from './MachineTargetItems';
+import type { CreateMachineWorktree } from './MachineTargetItems';
 
 interface DraftMachinePickerProps {
     options: readonly DraftMachineOption[];
@@ -69,7 +71,7 @@ export function DraftMachinePicker({
                         aria-label={selectedLabel}
                         className="h-7 w-fit shrink-0 overflow-hidden bg-transparent dark:bg-transparent shadow-none px-1.5 hover:[background-image:none] data-[popup-open]:[background-image:none]"
                     >
-                        <Icon name="server" className="size-3.5 shrink-0 text-muted-foreground" />
+                        <MachineIcon nodeId={selectedValue} className="size-3.5 shrink-0 text-muted-foreground" />
                         <span dir="auto" data-fit-label="machine" className={labelClassName}>{selectedLabel}</span>
                         {selectedUnavailable ? (
                             <Icon name="alert" className="size-3.5 shrink-0 text-[var(--status-warning)]" aria-hidden={false} aria-label={t('chat.chatInput.machines.unavailable', { machine: selectedLabel })} role="img" />
@@ -97,7 +99,7 @@ export function DraftMachinePicker({
                     {options.map((option) => (
                         <SelectItem key={option.id} value={option.id} className="max-w-[20rem] truncate">
                             <span className="inline-flex min-w-0 items-center gap-1.5">
-                                <Icon name="server" className="size-3.5 shrink-0 text-muted-foreground" />
+                                <MachineIcon nodeId={option.id} className="size-3.5 shrink-0 text-muted-foreground" />
                                 <span dir="auto" className="truncate">{option.label}</span>
                                 {option.unavailable ? (
                                     <Icon name="alert" className="size-3.5 shrink-0 text-[var(--status-warning)]" aria-hidden={false} aria-label={t('chat.chatInput.machines.unavailable', { machine: option.label })} role="img" />
@@ -129,6 +131,8 @@ export function MobileDraftMachineSheet({
     onAuto,
 }: MobileDraftMachineSheetProps) {
     const { t } = useI18n();
+    const local = useThisMachineIcon();
+    const nodes = useNodesStore(state => open ? state.nodes : null);
     if (options.length === 0) return null;
 
     return (
@@ -151,7 +155,7 @@ export function MobileDraftMachineSheet({
             {options.map((option) => (
                 <MobileSheetRow
                     key={option.id}
-                    icon="server"
+                    icon={machineGlyphs[option.isLocal ? local : nodes?.get(option.id)?.icon ?? 'server']}
                     selected={option.id === selectedValue}
                     onClick={() => {
                         onSelect(option.id);
@@ -175,62 +179,6 @@ interface DraftRemoteBranchContentProps {
     worktrees: readonly MachineWorktreeOption[];
     onCreateWorktree?: CreateMachineWorktree;
     onClose: () => void;
-}
-
-export function DraftRemoteBranchContent({
-    remoteRoot,
-    remoteTarget,
-    machineLabel,
-    unavailable,
-    worktrees,
-    onCreateWorktree,
-    onClose,
-}: DraftRemoteBranchContentProps) {
-    const { t } = useI18n();
-    return (
-        <>
-            {remoteRoot ? (
-                <SelectGroup>
-                    <SelectLabel>{t('chat.chatInput.projectRoot')}</SelectLabel>
-                    <SelectItem value={remoteRoot} className="max-w-[24rem] truncate">
-                        <span className="flex min-w-0 flex-col">
-                            <span className="truncate">{remoteTarget?.label ?? machineLabel}</span>
-                            {remoteTarget?.startsInWorktree ? (
-                                <span className="truncate typography-micro text-muted-foreground">{t('chat.chatInput.machines.startsInWorktree', { machine: machineLabel })}</span>
-                            ) : null}
-                        </span>
-                    </SelectItem>
-                </SelectGroup>
-            ) : null}
-            {remoteRoot && onCreateWorktree && !unavailable ? (
-                <>
-                    <SelectSeparator />
-                    <WorktreeCreateActions
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-start typography-ui-label hover:bg-[var(--interactive-hover)]"
-                        machine={machineLabel}
-                        onQuick={() => { onClose(); onCreateWorktree(remoteRoot, 'quick'); }}
-                        onCustom={() => { onClose(); onCreateWorktree(remoteRoot, 'custom'); }}
-                    />
-                </>
-            ) : null}
-            {worktrees.length > 0 ? (
-                <>
-                    <SelectSeparator />
-                    <SelectGroup>
-                        <SelectLabel>{t('chat.chatInput.worktrees')}</SelectLabel>
-                        {worktrees.map((worktree) => (
-                            <SelectItem key={worktree.value} value={worktree.value} className="max-w-[24rem] truncate">
-                                <span className="inline-flex min-w-0 items-center gap-1.5">
-                                    <Icon name="worktree" className="size-3.5 shrink-0 text-muted-foreground" />
-                                    <span dir="auto" className="truncate">{worktree.label}</span>
-                                </span>
-                            </SelectItem>
-                        ))}
-                    </SelectGroup>
-                </>
-            ) : null}
-        </>
-    );
 }
 
 interface MobileDraftRemoteBranchSectionsProps extends DraftRemoteBranchContentProps {

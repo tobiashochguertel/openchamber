@@ -15,7 +15,7 @@ import type { SourceControlProviderDescriptor } from '@/lib/source-control/provi
 import { acmeDescriptor, githubLikeDescriptor, gitlabLikeDescriptor } from '@/lib/source-control/providers/descriptor.fixture';
 import { useSourceControlProviderRegistry } from '@/lib/source-control/providers/registry';
 import { useSourceControlAuthStore } from '@/stores/useSourceControlAuthStore';
-import { normalizeInstanceInput } from '@/components/sections/openchamber/sourceControlProviderSettings';
+import { needsInsecureHttpConfirmation, normalizeInstanceInput } from '@/components/sections/openchamber/sourceControlProviderSettings';
 
 const unexpected = (): never => { throw new Error('Unexpected runtime API access'); };
 
@@ -55,6 +55,18 @@ describe('normalizeInstanceInput', () => {
     expect(normalizeInstanceInput(host, 'https://github.com')).toBeNull();
     expect(normalizeInstanceInput(host, 'https://github.example.com:8443')).toBeNull();
   });
+
+  test('takes plain HTTP on a private network only for a built-in provider, and marks it for confirmation', () => {
+    expect(normalizeInstanceInput(origin, 'http://192.168.1.20:3000/')).toBe('http://192.168.1.20:3000');
+    expect(normalizeInstanceInput(origin, 'http://gitea.lan')).toBe('http://gitea.lan');
+    expect(normalizeInstanceInput(origin, 'http://93.184.216.34')).toBeNull();
+    const extension = acmeDescriptor({ extension: { guestId: 'acme', name: 'Acme', version: '1.0.0' } });
+    expect(normalizeInstanceInput(extension, 'http://192.168.1.20')).toBeNull();
+    expect(normalizeInstanceInput(extension, 'http://localhost:3000')).toBe('http://localhost:3000');
+    expect(needsInsecureHttpConfirmation('http://192.168.1.20:3000')).toBe(true);
+    expect(needsInsecureHttpConfirmation('http://localhost:3000')).toBe(false);
+    expect(needsInsecureHttpConfirmation('https://192.168.1.20')).toBe(false);
+  });
 });
 
 const capabilitiesFor = (
@@ -78,6 +90,8 @@ describe('SourceControlProviderCard', () => {
   const globals = new Map<string, PropertyDescriptor | undefined>();
   const savedInstances = new Set<string>();
   const savedTokens: Array<[string, string]> = [];
+  // Instances whose token request carried the plain-HTTP confirmation.
+  const confirmedInsecureInstances: string[] = [];
   const savedSshUrls: Array<[string, string | null]> = [];
   // What the server holds for each instance's SSH address; null is no address.
   const storedSshUrls = new Map<string, string | null>();
@@ -98,12 +112,17 @@ describe('SourceControlProviderCard', () => {
   let cliDisabled = false;
   // A CLI switch the server keeps while the CLI cannot say whether its login exists.
   let cliUnanswered = false;
+  // The instance's host does not answer the status read, so the route names no accounts.
+  let hostUnanswered = false;
   // The instance the server lists before anything is added (GitLab's default).
   let listedDefault: SourceControlIdentity[] = [];
   // The provider the mounted card is for: the server lists instances per provider.
   let mountedProvider = 'gitlab';
 
   const statusFor = (identity: SourceControlIdentity): SourceControlAuthStatus => {
+    if (hostUnanswered) {
+      return { ...identity, status: 'temporarily-unavailable', connected: false, accounts: [], message: 'Host did not answer' };
+    }
     const current = savedInstances.has(identity.instance);
     const user = { ...identity, id: 'user-one', username: 'cli-user' };
     if (cliDisabled) {
@@ -156,6 +175,7 @@ describe('SourceControlProviderCard', () => {
       if (!tokenAccepted) throw Object.assign(new Error('Token rejected'), { code: 'INVALID_TOKEN' });
       if (tokenOwner) throw new SourceControlInstanceOtherProviderError(`${identity.instance} belongs on another card`, tokenOwner);
       savedTokens.push([identity.instance, token]);
+      if (identity.insecureHttpConfirmed) confirmedInsecureInstances.push(identity.instance);
       return statusFor(identity);
     },
     authSetSshUrl: async (identity, sshUrl) => {
@@ -228,6 +248,7 @@ describe('SourceControlProviderCard', () => {
     Object.defineProperty(window, '__OPENCHAMBER_API_BASE_URL__', { configurable: true, value: 'https://runtime-a.example' });
     savedInstances.clear();
     savedTokens.length = 0;
+    confirmedInsecureInstances.length = 0;
     savedSshUrls.length = 0;
     storedSshUrls.clear();
     storedAliases.clear();
@@ -243,6 +264,7 @@ describe('SourceControlProviderCard', () => {
     accountSource = 'cli';
     cliDisabled = false;
     cliUnanswered = false;
+    hostUnanswered = false;
     listedDefault = [{ provider: 'gitlab', instance: 'https://gitlab.com' }];
     useSourceControlAuthStore.getState().resetForRuntimeSwitch();
     registerRuntimeAPIs(apis);
@@ -451,6 +473,28 @@ describe('SourceControlProviderCard', () => {
     expect(passwordInput()).not.toBeNull();
   });
 
+  test('adds a plain-HTTP private-network instance only after the user allows it', async () => {
+    withCliLogin = false;
+    await mount(acme);
+    await addInstance('https://forge.example.com', 'http://192.168.1.20:3000');
+    expect(document.body.textContent).toContain('Connect over plain HTTP?');
+    // The form has a Cancel of its own; this one is the dialog's.
+    const dialogCancel = [...document.body.querySelectorAll('[role="dialog"] button')]
+      .find((entry) => entry.textContent?.trim() === 'Cancel');
+    if (!(dialogCancel instanceof HTMLElement)) throw new Error('Missing dialog Cancel');
+    await act(async () => { dialogCancel.click(); });
+    expect(passwordInput()).toBeNull();
+
+    await click('Use instance');
+    await clickInDialog('Allow plain HTTP');
+    const input = passwordInput();
+    if (!input) throw new Error('Missing token input');
+    await type(input, 'secret-token');
+    await click('Save changes');
+    expect(savedTokens).toEqual([['http://192.168.1.20:3000', 'secret-token']]);
+    expect(confirmedInsecureInstances).toEqual(['http://192.168.1.20:3000']);
+  });
+
   test('refuses an instance the descriptor does not accept and keeps the field open', async () => {
     await mount(acme);
     await addInstance('https://forge.example.com', 'http://forge.example.com');
@@ -582,6 +626,35 @@ describe('SourceControlProviderCard', () => {
 
       expect(cliDisabled).toBe(true);
       expect(buttonLabels()).toContain('Enable glab');
+    });
+
+    test('recovers through Retry on the open card after the host stops answering for a while', async () => {
+      savedInstances.add(firstInstance);
+      listedDefault = [];
+      await mount(gitlab);
+      const header = () => container.querySelector('button[aria-expanded]')?.textContent ?? '';
+      expect(header()).toContain('cli-user');
+      expect(buttonLabels()).not.toContain('Retry');
+
+      hostUnanswered = true;
+      await act(async () => {
+        await useSourceControlAuthStore.getState().refreshStatus(sourceControl, identityFor(firstInstance), { force: true });
+      });
+      expect(header()).toContain('Operation failed');
+      expect(container.textContent).not.toContain('Not connected');
+      // The account stays listed, and the header no longer presents it as connected.
+      expect(header()).not.toContain('cli-user');
+      expect(container.textContent).toContain('cli-user');
+
+      await click('Retry');
+      expect(container.textContent).toContain('cli-user');
+      expect(buttonLabels()).toContain('Retry');
+
+      hostUnanswered = false;
+      await click('Retry');
+      expect(header()).toContain('cli-user');
+      expect(container.textContent).not.toContain('Operation failed');
+      expect(buttonLabels()).not.toContain('Retry');
     });
 
     test('offers the CLI switch only for a provider whose descriptor names a CLI', async () => {

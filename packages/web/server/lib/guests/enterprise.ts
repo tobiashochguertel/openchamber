@@ -1,9 +1,8 @@
 import { requestedGuestCapabilities } from '@openchamber/sdk';
-import type { OpenChamberManifest } from '@openchamber/sdk';
 
 import { readEnterprisePolicy } from '../enterprise-mode.js';
 
-const ENTERPRISE_GATED_CAPABILITIES = ['network', 'origins', 'service', 'transcript', 'sessionControl', 'sessionAnswers', 'instructions', 'skills', 'opencodePlugin', 'opencode', 'providerAccounts'];
+const ENTERPRISE_GATED_CAPABILITIES = ['network', 'origins', 'urlSchemes', 'service', 'transcript', 'sessionControl', 'sessionAnswers', 'instructions', 'skills', 'opencodePlugin', 'opencode', 'providerAccounts'];
 
 const repositoryKey = (value: string) => {
   const trimmed = String(value).trim().replace(/#.*$/, '');
@@ -36,7 +35,7 @@ const isAllowedRepository = (gitUrl: string | undefined, allowed: string[]) => {
   });
 };
 
-export const enterpriseBlockedCapabilities = (guest: Partial<OpenChamberManifest['contributes']>, { source, gitUrl }: { source?: string; gitUrl?: string | undefined } = {}, policy = readEnterprisePolicy()) => {
+export const enterpriseBlockedCapabilities = (guest: Parameters<typeof requestedGuestCapabilities>[0], { source, gitUrl }: { source?: string; gitUrl?: string | undefined } = {}, policy = readEnterprisePolicy()) => {
   if (!policy.enterpriseMode) return [];
   const gated = requestedGuestCapabilities(guest).filter((capability) => ENTERPRISE_GATED_CAPABILITIES.includes(capability));
   if (gated.length === 0) return [];

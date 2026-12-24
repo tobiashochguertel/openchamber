@@ -1,4 +1,4 @@
-import { getLocalRuntimeUrlAuthTokenSync, getRuntimeExtraHeadersSync, getRuntimeUrlAuthTokenSync } from '@/lib/runtime-auth';
+import { getLocalRuntimeUrlAuthTokenSync, getRuntimeExtraHeadersSync, getRuntimeUrlAuthTokenSync, readInjectedRuntimeApiBaseUrl } from '@/lib/runtime-auth';
 
 type QueryValue = string | number | boolean | null | undefined;
 
@@ -35,11 +35,7 @@ const normalizeBaseUrl = (value: string | null | undefined): string => {
   return value.trim().replace(/\/+$/, '');
 };
 
-const readInjectedApiBaseUrl = (): string => {
-  if (typeof window === 'undefined') return '';
-  const injected = (window as typeof window & { __OPENCHAMBER_API_BASE_URL__?: string }).__OPENCHAMBER_API_BASE_URL__;
-  return normalizeBaseUrl(injected);
-};
+const readInjectedApiBaseUrl = (): string => normalizeBaseUrl(readInjectedRuntimeApiBaseUrl());
 
 const readInjectedLocalOrigin = (): string => {
   if (typeof window === 'undefined') return '';
@@ -53,7 +49,8 @@ const currentHref = (config: RuntimeUrlConfig): string => {
   const configured = config.currentHref?.();
   if (configured) return configured;
   if (typeof window !== 'undefined') {
-    return window.location.href || window.location.origin;
+    const location: Location | undefined = window.location;
+    return location?.href || location?.origin || '';
   }
   return '';
 };
@@ -99,14 +96,31 @@ const buildHttpUrl = (baseUrl: string, path: string, query?: RuntimeUrlQuery): s
   return url.toString();
 };
 
-const withUrlAuth = (urlValue: string, token: string = getRuntimeUrlAuthTokenSync()): string => {
+const socketNeutralOrigin = (url: URL): string => {
+  if (url.protocol === 'ws:') return `http://${url.host}`;
+  if (url.protocol === 'wss:') return `https://${url.host}`;
+  return url.origin;
+};
+
+const withUrlAuth = (
+  urlValue: string,
+  token: string = getRuntimeUrlAuthTokenSync(),
+  runtimeOrigins?: () => ReadonlySet<string>,
+): string => {
   if (!token) return urlValue;
 
-  const url = ABSOLUTE_URL_PATTERN.test(urlValue)
-    ? new URL(urlValue)
-    : new URL(urlValue, 'http://openchamber.local');
+  const absolute = ABSOLUTE_URL_PATTERN.test(urlValue);
+  const url = absolute ? new URL(urlValue) : new URL(urlValue, 'http://openchamber.local');
+  if (absolute) {
+    if (runtimeOrigins) {
+      const origin = socketNeutralOrigin(url);
+      if (origin === 'null' || !runtimeOrigins().has(origin)) return urlValue;
+    }
+  } else if (url.origin !== 'http://openchamber.local' || url.pathname.startsWith('//')) {
+    return urlValue;
+  }
   url.searchParams.set('oc_url_token', token);
-  if (ABSOLUTE_URL_PATTERN.test(urlValue)) return url.toString();
+  if (absolute) return url.toString();
   return `${url.pathname}${url.search}${url.hash}`;
 };
 
@@ -157,17 +171,37 @@ const toRealtimeProxyUrl = (kind: 'sse' | 'ws', targetUrl: string, config: Runti
 export const createRuntimeUrlResolver = (config: RuntimeUrlConfig = {}): RuntimeUrlResolver & Required<Pick<RuntimeUrlResolver, 'sameOriginCookieWebSocket'>> => {
   const configuredApiBaseUrl = normalizeBaseUrl(config.apiBaseUrl);
   const configuredRealtimeBaseUrl = normalizeBaseUrl(config.realtimeBaseUrl);
+  const hasExplicitApiBaseUrl = config.apiBaseUrl !== undefined;
+  const hasExplicitRealtimeBaseUrl = config.realtimeBaseUrl !== undefined;
 
-  const apiBaseUrl = (): string => configuredApiBaseUrl || readInjectedApiBaseUrl();
-  const realtimeBaseUrl = (): string => configuredRealtimeBaseUrl || apiBaseUrl();
+  const apiBaseUrl = (): string => (hasExplicitApiBaseUrl ? configuredApiBaseUrl : readInjectedApiBaseUrl());
+  const realtimeBaseUrl = (): string => (hasExplicitRealtimeBaseUrl ? configuredRealtimeBaseUrl : apiBaseUrl());
 
   const http = (path: string, query?: RuntimeUrlQuery): string => buildHttpUrl(apiBaseUrl(), path, query);
   const realtime = (path: string, query?: RuntimeUrlQuery): string => buildHttpUrl(realtimeBaseUrl(), path, query);
 
+  const runtimeOrigins = (): ReadonlySet<string> => {
+    const origins = new Set<string>();
+    const add = (value: string) => {
+      if (!ABSOLUTE_URL_PATTERN.test(value)) return;
+      try {
+        const origin = socketNeutralOrigin(new URL(value));
+        if (origin !== 'null') origins.add(origin);
+      } catch {
+        void 0;
+      }
+    };
+    add(apiBaseUrl());
+    add(realtimeBaseUrl());
+    add(readInjectedLocalOrigin());
+    add(currentHref(config));
+    return origins;
+  };
+
   return {
     api: http,
-    authenticatedAsset: (path, query) => withUrlAuth(http(path, query)),
-    assetWithUrlToken: (path, token, query) => withUrlAuth(http(path, query), token),
+    authenticatedAsset: (path, query) => withUrlAuth(http(path, query), undefined, runtimeOrigins),
+    assetWithUrlToken: (path, token, query) => withUrlAuth(http(path, query), token, runtimeOrigins),
     auth: http,
     health: (query) => http('/health', query),
     rawFile: (path, options) => http('/api/fs/raw', {
@@ -177,11 +211,11 @@ export const createRuntimeUrlResolver = (config: RuntimeUrlConfig = {}): Runtime
       outsideFileGrant: options?.outsideFileGrant,
     }),
     sse: (path, query) => {
-      const target = withUrlAuth(realtime(path, query));
+      const target = withUrlAuth(realtime(path, query), undefined, runtimeOrigins);
       return toRealtimeProxyUrl('sse', target, config) || target;
     },
     websocket: (path, query) => {
-      const target = toWebSocketUrl(withUrlAuth(realtime(path, query)), config);
+      const target = toWebSocketUrl(withUrlAuth(realtime(path, query), undefined, runtimeOrigins), config);
       return toRealtimeProxyUrl('ws', target, config) || target;
     },
     sameOriginCookieWebSocket: (path, query) => sameOriginWebSocket(realtime(path, query), config),

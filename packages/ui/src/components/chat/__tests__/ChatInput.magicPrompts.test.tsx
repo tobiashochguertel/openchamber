@@ -125,6 +125,7 @@ const { useConfigStore } = await import('@/stores/useConfigStore');
 const { useSessionUIStore } = await import('@/sync/session-ui-store');
 const { useSelectionStore } = await import('@/sync/selection-store');
 const { useInputStore } = await import('@/sync/input-store');
+const { useConnectionRecoveryStore } = await import('@/components/connection/connectionRecovery');
 const { useUIStore } = await import('@/stores/useUIStore');
 const { shortcutRegistry } = await import('@/lib/shortcuts');
 const { getSyncChildStores } = await import('@/sync/sync-refs');
@@ -173,7 +174,7 @@ afterAll(() => {
 });
 
 /** Mounts the composer, types `text`, submits it and returns the editor text afterwards. */
-const submitInComposer = async (text: string, options?: { attachment: AttachedFile; queue: boolean }, setup?: () => void, beforeSubmit?: () => void): Promise<string> => {
+const submitInComposer = async (text: string, options?: { attachment: AttachedFile; queue: boolean }, setup?: () => void, beforeSubmit?: (container: HTMLElement) => void): Promise<string> => {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -221,7 +222,7 @@ const submitInComposer = async (text: string, options?: { attachment: AttachedFi
       useConfigStore.setState({ currentProviderId: 'provider', currentModelId: 'model' });
     });
     await act(async () => {
-      beforeSubmit?.();
+      beforeSubmit?.(container);
       if (options?.queue) {
         const button = container.querySelector<HTMLButtonElement>('button[aria-label="Queue message"]');
         if (!button) throw new Error('Queue button did not mount');
@@ -245,6 +246,26 @@ test("sends the command with the prompts that apply in the session's directory",
   expect(sent).toHaveLength(1);
   expect(sent[0].content).toBe('Project review');
   expect(sent[0].synthetic).toContain('Project review rules');
+});
+
+test('a notice blocks the attachment save before submitting', async () => {
+  const attachment: AttachedFile = {
+    id: 'local-image', file: new File(['image'], 'fixture.png', { type: 'image/png' }),
+    filename: 'fixture.png', mimeType: 'image/png', size: 5, dataUrl: 'data:image/png;base64,aW1hZ2U=', source: 'local', saveOnSend: true,
+  };
+  const upload = spyOn(useInputStore.getState(), 'saveAttachmentsHeldForSend').mockResolvedValue(['fixture.png']);
+  const draft = 'Do not lose this draft [fixture.png]';
+  try {
+    const remaining = await submitInComposer(draft, { attachment, queue: false }, undefined, () => {
+      useConfigStore.setState({ isConnected: false });
+      useConnectionRecoveryStore.setState({ actionsUnavailable: true });
+    });
+    expect({ sent, uploads: upload.mock.calls.length, remaining }).toEqual({ sent: [], uploads: 0, remaining: draft });
+  } finally {
+    upload.mockRestore();
+    useConnectionRecoveryStore.setState({ actionsUnavailable: false });
+    useConfigStore.setState({ isConnected: true });
+  }
 });
 
 test('a failed prompt read sends nothing and gives the text back', async () => {
@@ -366,6 +387,55 @@ for (const outcome of ['runtime switch', 'newer pick', 'failure']) {
     }
   });
 }
+
+test('busy Queue shows Queue for /compact, stores no displayed-only model, and leaves attached context in the composer', async () => {
+  const add = spyOn(useMessageQueueStore.getState(), 'addToQueue').mockImplementation(async () => {});
+  const attachment: AttachedFile = {
+    id: 'compact-context', file: new File(['context'], 'context.txt', { type: 'text/plain' }),
+    filename: 'context.txt', mimeType: 'text/plain', size: 7, dataUrl: 'data:text/plain;base64,Y29udGV4dA==', source: 'local',
+  };
+  try {
+    const remaining = await submitInComposer('/compact', { attachment, queue: true }, () => {
+      useSelectionStore.getState().clearSessionSelections('ses_feature');
+    }, (container) => {
+      const button = container.querySelector<HTMLButtonElement>('button[aria-label="Queue message"]');
+      expect(button?.innerHTML).toContain('#oc-time');
+    });
+    expect(add.mock.calls[0]?.[1]).toEqual({
+      action: 'compact', content: '/compact', text: '',
+    });
+    expect(remaining).toBe('');
+    expect(useInputStore.getState().attachedFiles).toEqual([attachment]);
+    expect(sent).toEqual([]);
+  } finally {
+    add.mockRestore();
+  }
+});
+
+test('busy Queue captures and settles an explicit /compact model pick', async () => {
+  const add = spyOn(useMessageQueueStore.getState(), 'addToQueue').mockImplementation(async () => {});
+  const selection = useSelectionStore.getState();
+  try {
+    await submitInComposer('/compact', { attachment: {
+      id: 'empty-context', file: new File([], 'empty.txt', { type: 'text/plain' }),
+      filename: 'empty.txt', mimeType: 'text/plain', size: 0, dataUrl: 'data:text/plain,', source: 'local',
+    }, queue: true }, () => {
+      selection.markSessionModelFollowed('ses_feature', 'provider/other#');
+      selection.pickSessionModel('ses_feature', 'provider', 'model');
+    });
+    expect(add.mock.calls[0]?.[1]).toEqual({
+      action: 'compact', actionSelection: 'captured', content: '/compact', text: '',
+      sendConfig: { providerID: 'provider', modelID: 'model', variant: undefined },
+    });
+    expect(selection.getSessionModelPick('ses_feature')).toBeNull();
+    // The switch this compaction makes later is the composer's own; any other is still news.
+    expect(selection.isSessionModelSwitched('ses_feature', 'provider/model#')).toBe(false);
+    expect(selection.isSessionModelSwitched('ses_feature', 'provider/elsewhere#')).toBe(true);
+  } finally {
+    selection.clearSessionSelections('ses_feature');
+    add.mockRestore();
+  }
+});
 
 // The draft fields the composer routes a first send by.
 type DraftTarget = { target: 'chat' | 'project'; directoryOverride: string | null; preparedChatDirectory?: string };
