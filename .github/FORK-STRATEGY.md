@@ -19,6 +19,7 @@ using the **revert-then-repatch** strategy (same model as the WaveTerm fork; see
 | #   | Patch                              | Content                                                              | Status                                                        |
 | --- | ---------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------- |
 | 001 | `001-dev-server-labels.patch`      | Dev-server list: process/docker/forward context, port names, filter rules, list settings dialog | Upstream discussion [openchamber#4748](https://github.com/openchamber/openchamber/discussions/4748); PR pending maintainer go-ahead |
+| 002 | `002-github-cli-unreachable.patch` | `readCurrentAccountId`: treat transport failures (no HTTP status) like 401 — fall back to stored auth instead of throwing 500 when GitHub is unreachable | Candidate for an upstream bug-report/PR |
 
 Files only added by a feature (no upstream counterpart) are committed to
 `dev.patch` directly — only files that exist upstream go into `.patch` files.
