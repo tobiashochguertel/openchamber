@@ -8,40 +8,17 @@ const pageSchema = z.object({
   icon: z.string().startsWith('data:image/').nullable().catch(null),
 });
 
-export type DevServerDockerInfo = {
-  readonly id: string;
-  readonly name: string;
-  readonly image: string;
-  readonly labels: Readonly<Record<string, string>>;
-};
-
-export type DevServerForwardInfo = {
-  readonly host: string;
-  readonly port: number;
-};
-
 const discoveredServerSchema = z.object({
   port: z.number().int().positive(),
   url: z.string().min(1),
   command: z.string(),
   directory: z.string().min(1).optional(),
   page: pageSchema.nullable().optional(),
-  docker: z.object({
-    id: z.string(),
-    name: z.string(),
-    image: z.string(),
-    labels: z.record(z.string(), z.string()),
-  }).optional(),
-  forward: z.object({ host: z.string(), port: z.number() }).optional(),
-  source: z.enum(['docker', 'forward', 'system', 'process']).optional(),
-  project: z.string().optional(),
-  commandLine: z.string().optional(),
-  cwd: z.string().optional(),
 });
 
 type DevServerPage = z.infer<typeof pageSchema>;
 
-export type DiscoveredDevServer = z.infer<typeof discoveredServerSchema>;
+type DiscoveredDevServer = z.infer<typeof discoveredServerSchema>;
 
 export type DevServerDiscovery =
   | { readonly kind: 'loading' }
@@ -86,41 +63,13 @@ export const probeLoopbackStatus = async (url: string): Promise<number | null> =
   }
 };
 
-export type DevServerCandidate = {
+type DevServerCandidate = {
   readonly url: string;
   readonly port: number;
   readonly announced: boolean;
-  /** The owning process's command name, or '' when discovery did not supply one. */
   readonly command?: string;
   readonly directory?: string;
   readonly page?: DevServerPage | null;
-  readonly docker?: DevServerDockerInfo;
-  readonly forward?: DevServerForwardInfo;
-  readonly source?: 'docker' | 'forward' | 'system' | 'process';
-  readonly project?: string;
-  readonly commandLine?: string;
-  readonly cwd?: string;
-};
-
-const pathLabel = (url: string): string => {
-  try {
-    const path = new URL(url).pathname;
-    return path === '/' ? '' : path;
-  } catch {
-    return '';
-  }
-};
-
-/**
- * What a row says under the address: the container that published the port,
- * the host a forward points at, the project a process belongs to, the owning
- * process, or the base path. A bare `ssh` or `node` says less than any of these.
- */
-export const devServerContextLabel = (candidate: DevServerCandidate): string => {
-  if (candidate.docker) return candidate.docker.name;
-  if (candidate.forward) return `${candidate.forward.host}:${candidate.forward.port}`;
-  if (candidate.project) return candidate.project;
-  return candidate.command || pathLabel(candidate.url);
 };
 
 const portOf = (url: string): number | null => {
@@ -166,16 +115,10 @@ export const mergeDevServerCandidates = ({
       return {
         url: announcedUrl ?? actionUrlByPort.get(server.port) ?? server.url,
         port: server.port,
-        command: server.command,
         announced: announcedUrl !== undefined,
+        command: server.command,
         directory: server.directory,
         page: server.page,
-        docker: server.docker,
-        forward: server.forward,
-        source: server.source,
-        project: server.project,
-        commandLine: server.commandLine,
-        cwd: server.cwd,
       };
     })
     .sort((left, right) => {

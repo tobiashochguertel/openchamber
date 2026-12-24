@@ -1,3 +1,5 @@
+import { tourI18n } from './tour.i18n';
+import type { LocaleDictionary } from './en';
 import { settingsDict } from './nl.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
 import { machineWorkI18n } from './machine-work.i18n';
@@ -10,20 +12,25 @@ import { routingI18n } from './routing.i18n';
 import { pluginPanelI18n } from './plugin-panel.i18n';
 import { surfacePanelI18n } from './surface-panel.i18n';
 import { fileArtifactsI18n } from './file-artifacts.i18n';
+import { imageViewerI18n } from './image-viewer.i18n';
 import { fileContentSearchI18n } from './file-content-search.i18n';
+import { fileDownloadsI18n } from './file-downloads.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
+import { mcpAppsI18n } from './mcp-apps.i18n';
 import { browserAuthI18n } from './browser-auth.i18n';
 import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { connectLinkHeadersI18n } from './connect-link-headers.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
 import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
+import { folderGoneI18n } from './folder-gone.i18n';
+import { windowTransparencyFailureI18n } from './window-transparency-failure.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
 import { sessionNoticesI18n } from './session-notices.i18n';
 import { settingsHintsI18n } from './settings-hints.i18n';
@@ -32,12 +39,17 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { scheduledTaskProjectsI18n } from './scheduled-task-projects.i18n';
 import { machineUsageI18n } from './machine-usage.i18n';
 import { openCodeProxyI18n } from './opencode-proxy.i18n';
+import { workStatusAccountsI18n } from './work-status-accounts.i18n';
+import { workStatusLayoutI18n } from './work-status-layout.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
+import { usageAccountSourceI18n } from './usage-account-source.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
 import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
+import { openCodeVoiceI18n } from './opencode-voice.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
 import { accountPagesI18n } from './account-pages.i18n';
@@ -51,6 +63,7 @@ import { opencodeToolOutputI18n } from './opencode-tool-output.i18n';
 import { agentStatusI18n } from './agent-status.i18n';
 import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
+import { pendingSteerI18n } from './pending-steer.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
 import { machinesInWindowI18n } from './machines-in-window.i18n';
@@ -61,6 +74,7 @@ import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { squadI18n } from './squad.i18n';
 import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
@@ -86,6 +100,7 @@ import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
 import { chatExchangeI18n } from './chat-exchange.i18n';
+import { pinnedRowI18n } from './pinned-row.i18n';
 import { integrateConflictI18n } from './integrate-conflict.i18n';
 import { workflowsI18n } from './workflows.i18n';
 import { workflowsPanelI18n } from './workflows-panel.i18n';
@@ -103,7 +118,7 @@ import { tooltipsWorkspaceI18n } from './tooltips-workspace.i18n';
 import { tooltipsPanelI18n } from './tooltips-panel.i18n';
 import { tooltipsChatI18n } from './tooltips-chat.i18n';
 
-export const dict = {
+export const dict: LocaleDictionary = {
   'agents.builtin.build': 'Ontwikkeling',
   'agents.builtin.plan': 'Planning',
   'agents.builtin.general': 'Algemeen',
@@ -230,7 +245,9 @@ export const dict = {
   'gitView.publish.succeeded': 'Gepusht',
   ...settingsDict,
   ...selectionApprovalI18n.nl,
+  ...pendingSteerI18n.nl,
   ...linearIssuePickerI18n.nl,
+  ...tourI18n.nl,
   ...machineWorkI18n.nl,
   ...referencePickerI18n.nl,
   ...repositoryDiscussionsI18n.nl,
@@ -241,20 +258,25 @@ export const dict = {
   ...pluginPanelI18n.nl,
   ...surfacePanelI18n.nl,
   ...fileArtifactsI18n.nl,
+  ...imageViewerI18n.nl,
   ...fileContentSearchI18n.nl,
+  ...fileDownloadsI18n.nl,
   ...fileEditorAidsI18n.nl,
   ...htmlRenderI18n.nl,
+  ...mcpAppsI18n.nl,
   ...browserAuthI18n.nl,
   ...accountLoginI18n.nl,
   ...documentToolbarI18n.nl,
   ...uiBlocksI18n.nl,
-  ...updateDialogCanaryI18n.nl, ...updateIdleI18n.nl, ...machineUpdateI18n.nl,
+  ...updateDialogCanaryI18n.nl, ...updateIdleI18n.nl, ...connectLinkHeadersI18n.nl, ...machineUpdateI18n.nl,
   ...aboutReleaseNotesI18n.nl,
   ...themePackageI18n.nl,
   ...connectionUnavailableI18n.nl,
   ...partLoadFailedI18n.nl,
   ...updateCheckErrorsI18n.nl,
   ...secretRequestI18n.nl,
+  ...folderGoneI18n.nl,
+  ...windowTransparencyFailureI18n.nl,
   ...questionsInChatI18n.nl,
   ...sessionNoticesI18n.nl,
   ...settingsHintsI18n.nl,
@@ -263,12 +285,17 @@ export const dict = {
   ...sessionWarmingI18n.nl,
   ...sessionCostI18n.nl,
   ...connectionHeartbeatI18n.nl,
+  ...scheduledTaskProjectsI18n.nl,
   ...machineUsageI18n.nl,
   ...openCodeProxyI18n.nl,
+  ...workStatusAccountsI18n.nl,
+  ...workStatusLayoutI18n.nl,
   ...compactionSettingsI18n.nl,
+  ...usageAccountSourceI18n.nl,
   ...heapSnapshotI18n.nl,
   ...consoleBudgetsI18n.nl,
   ...imageToolI18n.nl,
+  ...openCodeVoiceI18n.nl,
   ...sharePagesI18n.nl,
   ...receivedPagesI18n.nl,
   ...accountPagesI18n.nl,
@@ -291,6 +318,7 @@ export const dict = {
   ...worktreeArchiveI18n.nl,
   ...operatorChildrenI18n.nl,
   ...leadI18n.nl,
+  ...squadI18n.nl,
   ...syncedItemsI18n.nl,
   ...omniSearchI18n.nl,
   ...overviewI18n.nl,
@@ -316,6 +344,7 @@ export const dict = {
   ...markdownGithubI18n['nl'],
   ...autocompleteScopeI18n['nl'],
   ...chatExchangeI18n['nl'],
+  ...pinnedRowI18n['nl'],
   ...integrateConflictI18n['nl'],
   ...workflowsI18n['nl'],
   ...workflowsPanelI18n['nl'],
@@ -347,6 +376,7 @@ export const dict = {
   'chat.message.context.codeCommentFile': 'Opmerking bij {file}',
   'chat.message.context.chatQuote': 'Geciteerd uit een eerder bericht',
   'chat.message.context.showQuoteSource': 'Tonen in het oorspronkelijke bericht',
+  'chat.message.context.jumpToUserMessage': 'Ga naar het bericht van de gebruiker',
   'chat.message.context.fileQuote': 'Selectie uit {file}',
   'chat.chatInput.chatQuoteContextRemove': 'Chatcitaties verwijderen',
   'chat.chatInput.contextPreview.edit': 'Reactie bewerken',
@@ -387,7 +417,9 @@ export const dict = {
   'common.language.turkish': 'Turks',
   'common.language.arabic': 'Arabisch',
   'common.language.hebrew': 'Hebreeuws',
+  'common.language.italian': 'Italiaans',
   'common.language.dutch': 'Nederlands',
+  'common.language.galician': 'Galicisch',
   'common.revealPath.finder': 'Tonen in Finder',
   'common.revealPath.fileExplorer': 'Openen in bestandsverkenner',
   'common.revealPath.fileManager': 'Openen in bestandsbeheer',
@@ -655,6 +687,8 @@ export const dict = {
   'sessions.scheduledTasks.editor.targetHint': 'Wacht in de berichtenwachtrij tot de sessie niet actief is. Standaardwaarden behouden de selectie van de doelsessie.',
   'sessions.scheduledTasks.editor.targetLoadFailed': 'Kan de sessies van dit project niet laden.',
   'sessions.scheduledTasks.editor.targetRetry': 'Opnieuw proberen',
+  'sessions.scheduledTasks.editor.chatsCatalogFailed': 'Kan de modellen en agents voor Gesprekken niet laden.',
+  'sessions.scheduledTasks.editor.projectRemoved': 'Dit project is verwijderd, dus de modellen en agents ervan kunnen niet worden geladen.',
   'sessions.scheduledTasks.editor.targetRequired': 'Selecteer een doelsessie.',
   'sessions.scheduledTasks.editor.target.search': 'Sessies zoeken',
   'sessions.scheduledTasks.editor.target.empty': 'Dit project heeft geen sessies.',
@@ -785,6 +819,7 @@ export const dict = {
   'sessions.sidebar.activity.chatsEmpty': 'Nog geen gesprekken.',
   'sessions.sidebar.timeline.noSessionsYet': 'Nog geen sessies',
   'chat.chatInput.chooseProject': 'Kies project',
+  'chat.chatInput.noProject': 'Geen project',
   'sessions.sidebar.header.projectDisplay.label': 'Projecten tonen',
   'sessions.sidebar.header.projectDisplay.all': 'Alle projecten',
   'sessions.sidebar.header.listGrouping.label': 'Sessies',
@@ -957,8 +992,6 @@ export const dict = {
   'sessions.sidebar.dialogs.deleteFolder.withManySubfolders': '"{folderName}" wordt verwijderd samen met {count} submappen. Sessies erin worden niet verwijderd.',
   'sessions.sidebar.dialogs.deleteFolder.withContentsNoSubfolders': '"{folderName}" wordt verwijderd. Sessies erin worden niet verwijderd.',
   'sessions.sidebar.dialogs.deleteFolder.single': '"{folderName}" wordt definitief verwijderd.',
-  'sessions.sidebar.dialogs.deleteResult.singleFailedToDelete': '{count} sessie kon niet worden verwijderd.',
-  'sessions.sidebar.dialogs.deleteResult.manyFailedToDelete': '{count} sessies konden niet worden verwijderd.',
   'sessions.sidebar.dialogs.deleteResult.removedFromDate': 'Alle sessies van {dateLabel} verwijderd.',
   'sessions.sidebar.dialogs.deleteResult.tryAgain': 'Probeer het over een moment opnieuw.',
   'sessions.sidebar.dialogs.worktreeDelete.descriptionNoLinked': 'Hiermee wordt de geselecteerde worktree verwijderd.',
@@ -981,6 +1014,7 @@ export const dict = {
   'sessions.sidebar.session.unshare.error': 'Kan delen van sessie niet stoppen',
   'sessions.sidebar.session.delete.success': 'Sessie verwijderd',
   'sessions.sidebar.session.delete.error': 'Kan sessie niet verwijderen',
+  'sessions.sidebar.session.delete.undo': 'Ongedaan maken',
   'sessions.sidebar.session.archive.success': 'Sessie gearchiveerd',
   'sessions.sidebar.session.archive.undo': 'Ongedaan maken',
   'sessions.sidebar.session.archive.error': 'Kan sessie niet archiveren',
@@ -993,18 +1027,19 @@ export const dict = {
   'sessions.sidebar.group.pr.mergeable': 'Mergebaar',
   'sessions.sidebar.group.pr.mergeState': 'Mergestatus: {state}',
   'sessions.sidebar.group.pr.status.merged': 'Gemergt',
-  'sessions.sidebar.group.pr.status.readyToMerge': 'Klaar om te mergen',
-  'sessions.sidebar.group.pr.status.open': 'PR open',
-  'sessions.sidebar.group.mr.status.open': 'MR open',
-  'sessions.sidebar.group.pr.status.mergeConflicts': 'Mergeconflicten',
-  'sessions.sidebar.group.pr.status.mergeBlocked': 'Merge geblokkeerd',
-  'sessions.sidebar.group.pr.status.checksFailing': 'Checks mislukt',
-  'sessions.sidebar.group.pr.status.checksRunning': 'Checks lopen',
-  'sessions.sidebar.group.issue.status.open': 'Issue open',
+  'sessions.sidebar.group.pr.status.readyToMerge': 'Klaar',
+  'sessions.sidebar.group.pr.status.open': 'Open',
+  'sessions.sidebar.group.mr.status.open': 'Open',
+  'sessions.sidebar.group.pr.status.mergeConflicts': 'Conflicten',
+  'sessions.sidebar.group.pr.status.mergeBlocked': 'Geblokkeerd',
+  'sessions.sidebar.group.pr.status.checksFailing': 'Mislukt',
+  'sessions.sidebar.group.pr.status.checksRunning': 'Lopend',
+  'sessions.sidebar.group.issue.status.open': 'Open',
   'sessions.sidebar.group.issue.status.completed': 'Voltooid',
-  'sessions.sidebar.group.issue.status.notPlanned': 'Niet gepland',
-  'sessions.sidebar.group.pr.status.draft': 'Concept-PR',
-  'sessions.sidebar.group.mr.status.draft': 'Concept-MR',
+  'sessions.sidebar.group.issue.status.notPlanned': 'Ongepland',
+  'sessions.sidebar.group.issue.status.duplicate': 'Duplicaat',
+  'sessions.sidebar.group.pr.status.draft': 'Concept',
+  'sessions.sidebar.group.mr.status.draft': 'Concept',
   'sessions.sidebar.group.pr.status.closed': 'Gesloten',
   'sessions.sidebar.group.empty.noArchivedSessions': 'Nog geen gearchiveerde sessies.',
   'sessions.sidebar.group.empty.noSessionsInWorkspace': 'Nog geen sessies in deze werkruimte.',
@@ -1035,7 +1070,6 @@ export const dict = {
   'sessions.sidebar.folderItem.deleteArchivedInFolderAria': 'Gearchiveerde sessies in map {folderName} verwijderen',
   'sessions.sidebar.folderItem.deleteFolderAria': 'Map {folderName} verwijderen',
   'sessions.sidebar.folderItem.emptyFolder': 'Lege map',
-  'sessions.sidebar.sessionDialogs.ok': 'OK',
   'sessions.sidebar.sessionDialogs.linkedSessionSingle': 'Gekoppelde sessie',
   'sessions.sidebar.sessionDialogs.linkedSessionPlural': 'Gekoppelde sessies',
   'sessions.sidebar.sessionDialogs.delete.note': 'Worktree-mappen blijven intact. Gekoppelde subsessies van de geselecteerde sessies worden ook verwijderd.',
@@ -1067,6 +1101,7 @@ export const dict = {
   'sessions.sidebar.sessionDialogs.worktree.pathUnavailable': 'Worktreepad niet beschikbaar.',
   'sessions.sidebar.sessionDialogs.worktree.uncommittedWarning': 'Niet-gecommitte wijzigingen worden verworpen.',
   'sessions.sidebar.sessionDialogs.worktree.uncommittedCheckFailedWarning': 'Kon niet controleren op niet-gecommitte wijzigingen. Ze gaan verloren.',
+  'sessions.sidebar.sessionDialogs.worktree.unpushedSubmodulesWarning': 'Niet-gepushte commits in {paths} gaan verloren.',
   'sessions.sidebar.sessionDialogs.actions.deleteRemoteBranch': 'Remote branch verwijderen',
   'sessions.sidebar.sessionDialogs.actions.remoteBranchInfoUnavailable': 'Informatie over remote branch niet beschikbaar',
   'sessions.sidebar.sessionDialogs.actions.deleteLocalBranch': 'Lokale branch verwijderen',
@@ -1260,6 +1295,7 @@ export const dict = {
   'gitView.history.renderDiffAnyway': 'Toch weergeven',
   'gitView.history.title': 'Geschiedenis',
   'gitView.history.refresh': 'Vernieuwen',
+  'gitView.list.title': 'Lijst',
   'gitView.graph.title': 'Grafiek',
   'gitView.integrate.checking': 'Controleren…',
   'gitView.integrate.cherryPickAbortedToast': 'Cherry-pick afgebroken',
@@ -1324,6 +1360,9 @@ export const dict = {
   'gitView.stashes.description': 'Bewaar, herstel en ruim Git-stashes voor deze repository op.',
   'gitView.stashes.empty.list': 'Nog geen stashes.',
   'gitView.stashes.empty.search': 'Geen overeenkomende stashes.',
+  'gitView.stashes.hashActions.multipleStashes': 'Weggooien en Terugzetten zijn niet beschikbaar zolang er meer dan één stash wordt vermeld. Toepassen herstelt de wijzigingen en behoudt de stash.',
+  'gitView.stashes.hashActions.gitTooOld': 'Weggooien en Terugzetten vereisen Git 2.33.1 of nieuwer; deze Git is {version}. Toepassen herstelt de wijzigingen en behoudt de stash.',
+  'gitView.stashes.hashActions.gitVersionUnknown': 'Weggooien en Terugzetten zijn niet beschikbaar omdat de Git-versie niet kon worden gelezen. Git 2.33.1 of nieuwer is vereist; Toepassen herstelt de wijzigingen en behoudt de stash.',
   'gitView.stashes.includeUntrackedHint': 'Niet-getrackte bestanden worden automatisch meegenomen.',
   'gitView.stashes.fileCount': '{count} bestanden',
   'gitView.stashes.fileCountLoading': 'bestanden tellen...',
@@ -1651,6 +1690,8 @@ export const dict = {
   'walkthrough.export.menuAria': 'Rondleiding exporteren',
   'walkthrough.blocked.noModel.title': 'Geen klein model beschikbaar',
   'walkthrough.blocked.noModel.description': 'Meld u aan bij een modelprovider om een beoordeling te genereren.',
+  'walkthrough.blocked.trustRequired.title': 'Mapvertrouwen vereist',
+  'walkthrough.blocked.trustRequired.description': 'OpenChamber kan geen modellen lezen in {directory} totdat u de configuratie vertrouwt. Vertrouw de map en probeer het opnieuw.',
   'walkthrough.blocked.emptyDiff.title': 'Niets te beoordelen',
   'walkthrough.blocked.emptyDiff.description': 'Er zijn in dit bereik nog geen wijzigingen.',
   'walkthrough.blocked.contextTooSmall.title': 'Deze diff is te groot voor het huidige model',
@@ -2138,6 +2179,7 @@ export const dict = {
   'chat.extensionWait.title': 'Wacht op {title}',
   'chat.extensionWait.status.waking': 'wekt de agent',
   'chat.extensionWait.actions.stop': 'Stoppen met wachten',
+  'chat.extensionWait.actions.stopAll': 'Alles stoppen',
   'chat.extensionWait.toast.stopFailed': 'Kan de server niet bereiken om het wachten te stoppen. Probeer het opnieuw.',
   'chat.draftDirtyNotice.tooltip': 'Er staan niet-gecommitte wijzigingen op deze branch.\nEen nieuwe sessie kan daar een conflict mee veroorzaken. Commit ze eerst of gebruik een andere worktree.',
   'chat.draftDirtyNotice.label': 'Niet-gecommitte wijzigingen',
@@ -2595,6 +2637,8 @@ export const dict = {
   'chat.promptNavigator.aria': 'Promptnavigatie',
   'chat.promptNavigator.currentPrompt': 'Huidige prompt',
   'chat.promptNavigator.loadMore': 'Meer prompts laden',
+  'chat.promptNavigator.searchPlaceholder': 'Prompts zoeken...',
+  'chat.promptNavigator.emptySearch': 'Geen overeenkomende prompts',
   'chat.timeline.relative.justNow': 'zojuist',
   'chat.timeline.relative.minutesAgo': '{count} min geleden',
   'chat.timeline.relative.hoursAgo': '{count} u geleden',
@@ -2606,12 +2650,10 @@ export const dict = {
   'chat.timeline.empty.session': 'Nog geen berichten in deze sessie',
   'chat.timeline.noTextContent': '[Geen tekstinhoud]',
   'chat.timeline.actions.title': 'Acties',
-  'chat.timeline.actions.revertFromHere': 'Vanaf hier terugdraaien',
   'chat.timeline.actions.forkFromHere': 'Vanaf hier forken',
   'chat.timeline.actions.previousTurn': 'Vorige beurt',
   'chat.timeline.actions.latest': 'Laatste',
   'chat.timeline.help.clickMessage': 'Klik op een bericht om er in het gesprek naartoe te scrollen',
-  'chat.timeline.help.undoToPoint': 'Terug naar dit punt (berichttekst vult het invoerveld)',
   'chat.timeline.help.createSessionFromHere': 'Maak een nieuwe sessie die hier begint',
   'chat.statusRow.todo.status.inProgress': 'In behandeling',
   'chat.statusRow.todo.status.pending': 'Open',
@@ -2637,6 +2679,11 @@ export const dict = {
   'chat.revert.toast.redo': 'Opnieuw uitgevoerd',
   'chat.revert.toast.restored': 'Alle berichten hersteld',
   'chat.revert.toast.filesUnchanged': 'Chat teruggedraaid. Bestanden zijn niet gewijzigd.',
+  "chat.revert.actions.conversationOnly": "Alleen gesprek terugdraaien",
+  "chat.revert.actions.conversationAndFiles": "Gesprek en bestanden terugdraaien",
+  "chat.revert.toast.stagedFiles": "In deze sessie of bij een subagent staat het terugdraaien van bestanden al klaar. Maak dit ongedaan of stuur een nieuw bericht voordat je alleen het gesprek terugdraait.",
+  "chat.revert.toast.cascade": "Dit raakt ook subagenten. OpenCode kan meerdere gesprekken niet veilig tegelijk terugdraaien.",
+  "chat.revert.toast.unsupported": "Deze OpenCode-server kan het gesprek niet afzonderlijk terugdraaien.",
   'chat.revert.toast.failed': 'Kan niet terugdraaien naar dat bericht',
   'chat.toast.opencodeRestartInterrupted.title': 'Chat onderbroken',
   'chat.toast.opencodeRestartInterrupted.description': 'OpenCode is herstart terwijl er nog een antwoord liep. Stuur een bericht om verder te gaan.',
@@ -2670,7 +2717,7 @@ export const dict = {
   'chat.commandAutocomplete.command.scheduleTaskDescription': 'Definieer een geplande taak via een begeleid gesprek.',
   'chat.chatInput.toast.craftGoalFailed': 'Kan het opstellen van de goal niet starten',
   'chat.chatInput.toast.scheduleTaskFailed': 'Kan het instellen van de geplande taak niet starten',
-  'chat.commandAutocomplete.command.catchUpDescription': 'Herstel de context: waar u mee bezig was en waar u verdergaat.',
+  'chat.commandAutocomplete.command.catchUpDescription': 'Bekijk lopend werk in een nieuwe chat. In een bestaande chat kan de agent wijzigingen pushen, PR’s en issues sluiten en de chat als klaar markeren.',
   'chat.commandAutocomplete.command.debugDescription': 'Begeleid onderzoek naar de hoofdoorzaak van een bug, vóór het voorstellen van een oplossing.',
   'chat.commandAutocomplete.command.weighDescription': 'Weeg 2-3 aanpakken met afwegingen en een aanbeveling af voordat u commit.',
   'chat.commandAutocomplete.command.exploreDescription': 'Krijg greep op deze codebase: een rondleiding op hoog niveau door de architectuur en de belangrijkste onderdelen.',
@@ -2751,10 +2798,11 @@ export const dict = {
   'chat.questionCard.noLongerPending': 'Deze vraag wacht niet meer op een antwoord.',
   'chat.questionCard.tryAgain': 'Probeer het over een moment opnieuw.',
   'chat.textSelection.toast.noProject': 'Geen project gevonden voor deze sessie',
+  'chat.textSelection.toast.remoteNotesUnavailable': 'Er is hier geen bijbehorend project om deze notitie in op te slaan',
   'chat.textSelection.toast.addToNotesFailed': 'Kan niet aan notities toevoegen',
+  'chat.textSelection.toast.addToNotesTooLong': 'De selectie is langer dan {limit} tekens. Selecteer minder tekst.',
   'chat.textSelection.toast.addToNotesSuccess': 'Geselecteerde tekst toegevoegd aan notities',
   'chat.textSelection.toast.addToNotesSummaryFailed': 'Kan de selectie niet samenvatten, geselecteerde tekst toegevoegd aan notities',
-  'chat.textSelection.actions.addToInput': 'Citeren',
   'chat.textSelection.actions.read': 'Voorlezen',
   'chat.textSelection.actions.stopReading': 'Stoppen',
   'chat.textSelection.actions.comment': 'Reactie',
@@ -2766,7 +2814,6 @@ export const dict = {
   'chat.textSelection.comment.save': 'Reactie opslaan',
   'chat.textSelection.comment.attachFailed': 'Kan de reactie niet toevoegen. Maak de reactie korter of verwijder andere toegevoegde context en probeer het opnieuw.',
   'chat.textSelection.actions.addToNotes': 'Aan notities toevoegen',
-  'chat.textSelection.title.addToCurrentChat': 'Aan de huidige chat toevoegen',
   'chat.textSelection.title.saveInsightToNotes': 'Geselecteerde tekst opslaan in notities',
   'chat.messageBody.actions.revertAria': 'Terugdraaien naar dit bericht',
   'chat.messageBody.actions.revert': 'Vanaf hier terugdraaien',
@@ -2787,6 +2834,8 @@ export const dict = {
   'chat.messageBody.toast.copied': 'Gekopieerd naar het klembord',
   'chat.messageBody.actions.savingImage': 'Afbeelding opslaan...',
   'chat.messageBody.actions.saveAsImage': 'Opslaan als afbeelding',
+  'chat.messageBody.actions.copyAsImage': 'Kopiëren als afbeelding',
+  'chat.messageBody.actions.saveAndCopyAsImage': 'Afbeelding opslaan en kopiëren',
   'chat.messageSelection.action': 'Berichten selecteren',
   'chat.messageSelection.count': 'Geselecteerd: {count}',
   'chat.messageSelection.empty': 'Niets geselecteerd',
@@ -2794,6 +2843,8 @@ export const dict = {
   'chat.messageSelection.copyMarkdown': 'Markdown kopiëren',
   'chat.messageSelection.copyMarkdownShort': 'Markdown',
   'chat.messageSelection.saveImage': 'Afbeelding opslaan',
+  'chat.messageSelection.copyImage': 'Afbeelding kopiëren',
+  'chat.messageSelection.saveAndCopyImage': 'Afbeelding opslaan en kopiëren',
   'chat.messageSelection.saveImageShort': 'Afbeelding',
   'chat.messageSelection.selectPrompt': 'Prompt selecteren',
   'chat.messageSelection.selectAnswer': 'Antwoord selecteren',
@@ -2818,6 +2869,7 @@ export const dict = {
   'chat.messageBody.tts.stopSpeaking': 'Stop met voorlezen',
   'chat.messageBody.tts.readAloud': 'Voorlezen',
   'chat.messageBody.tts.readAloudWithProvider': 'Voorlezen ({provider}-stem)',
+  'chat.messageBody.tts.nothingToRead': 'Niets om voor te lezen. Codeblokken en links worden overgeslagen.',
   'planView.tts.readAloud': 'Plan voorlezen',
   'planView.tts.stopSpeaking': 'Stop met voorlezen',
   'filesView.tts.readAloud': 'Bestand voorlezen',
@@ -2826,18 +2878,38 @@ export const dict = {
   'chat.messageBody.toast.savePlanFailed': 'Kan het plan niet opslaan',
   'chat.messageBody.toast.planSaved': 'Plan opgeslagen',
   'chat.messageBody.toast.imageSaved': 'Afbeelding opgeslagen',
+  'chat.messageBody.toast.imageCopied': 'Afbeelding gekopieerd',
+  'chat.messageBody.toast.imageSavedAndCopied': 'Afbeelding opgeslagen en gekopieerd',
+  'chat.messageBody.toast.imageCopyFailed': 'Kan de afbeelding niet naar het klembord kopiëren',
+  'chat.messageBody.toast.imageSavedCopyFailed': 'Afbeelding opgeslagen, maar kopiëren naar het klembord is mislukt',
   'chat.messageBody.toast.generateImageFailed': 'Kan de afbeelding niet genereren',
   'chat.chatInput.actions.commands': 'Opdrachten',
   'chat.chatInput.actions.attachFiles': 'Bestanden toevoegen',
+  'chat.chatInput.actions.takePhoto': 'Foto maken',
   'chat.chatInput.actions.addAttachment': 'Bijlage toevoegen',
   'chat.chatInput.actions.modelAgentSettings': 'Model- en agentinstellingen',
   'chat.chatInput.actions.sendMessageAria': 'Bericht verzenden',
   'chat.chatInput.actions.queueMessageAria': 'Bericht in wachtrij plaatsen',
   'chat.chatInput.actions.stopGeneratingAria': 'Genereren stoppen',
   'chat.chatInput.placeholder.shell': 'Voer een shell-opdracht in...',
+  'chat.chatInput.agentStatus.nextMessage': 'Volgend bericht gaat naar {agent}',
+  'chat.chatInput.agentStatus.selected': 'Gekozen agent: {agent}',
   'chat.chatInput.placeholder.chat': 'Plan, bouw of vraag. @ om te vermelden, $ voor skills, / voor opdrachten',
   'chat.chatInput.placeholder.chatCompact': 'Plan, bouw of vraag',
   'chat.chatInput.placeholder.selectSession': 'Selecteer of maak een sessie om te beginnen met chatten',
+  'voice.chat.mode': 'Gesprek',
+  'voice.chat.starting': 'Starten…',
+  'voice.chat.speaking': 'Je spreekt',
+  'voice.chat.reading': 'Agent spreekt',
+  'voice.chat.working': 'Agent werkt',
+  'voice.chat.failed': 'Audiofout. Probeer opnieuw.',
+  'voice.chat.paused': 'Microfoon uit',
+  'voice.chat.listening': 'Luistert · Automatisch sturen',
+  'voice.chat.stop': 'Agent stoppen',
+  'voice.chat.mute': 'Dempen',
+  'voice.chat.resume': 'Hervatten',
+  'voice.chat.end': 'Einde',
+  'voice.chat.switchHere': 'Hier praten',
   'chat.dictation.start': 'Dictaat starten',
   'chat.dictation.overlayAria': 'Dictaat',
   'chat.dictation.downloadingModel': 'Spraakmodel downloaden...',
@@ -2873,6 +2945,7 @@ export const dict = {
   'chat.chatInput.toast.skillLoadFailed': 'Skill "{skill}" kon niet worden geladen van zijn MCP-server. Controleer in Instellingen of de server verbonden is en verstuur opnieuw.',
   'chat.chatInput.toast.noModelSelected': 'Kies een provider en model voor het verzenden.',
   'chat.chatInput.toast.clipboardAttachFailed': 'Kan de afbeelding uit het klembord niet toevoegen',
+  'chat.chatInput.toast.photoAttachFailed': 'De foto kon niet worden gelezen',
   'chat.chatInput.toast.clipboardTextAttachFailed': 'Kan de geplakte tekst niet als bestand toevoegen',
   'chat.chatInput.largeTextPaste.title': 'Grote hoeveelheid tekst herkent',
   'chat.chatInput.largeTextPaste.attach': 'Als bestand toevoegen',
@@ -2888,6 +2961,9 @@ export const dict = {
   'chat.chatInput.toast.imagesSentAsPathsForTextModel': '{model} kan geen afbeeldingen lezen. Het bericht geeft het een bestandspad voor {files}.',
   'chat.chatInput.toast.textModelImageSaveFailed': "Kon {files} niet opslaan voor de agent. Bericht niet verzonden. Probeer het opnieuw of kies een model dat deze bestanden kan lezen.",
   'chat.chatInput.toast.imageCopySaveFailed': 'Kon {files} niet opslaan.',
+  'chat.chatInput.uploading': 'Uploaden',
+  'chat.chatInput.toast.fileSaveFailed': 'Kon {files} niet uploaden. Probeer het opnieuw.',
+  'chat.chatInput.toast.uploadLimit': 'De server heeft de upload geweigerd (413). Kies een kleiner bestand of verhoog de uploadlimiet op de server of reverse proxy.',
   'chat.chatInput.toast.someFilesSkipped': 'Sommige bestanden zijn overgeslagen:\n{summary}',
   'chat.chatInput.toast.sharedFileTooLarge': 'te groot',
   'chat.chatInput.toast.sharedFileBatchLimit': 'limiet voor deelgrootte',
@@ -2909,6 +2985,7 @@ export const dict = {
   'chat.chatInput.draftPicker.searchBranches': 'Branches zoeken...',
   'chat.chatInput.draftPicker.noProjectsFound': 'Geen projecten gevonden.',
   'chat.chatInput.draftPicker.addProject': 'Project toevoegen…',
+  'chat.chatInput.draftPicker.noBranchesFound': 'Geen branches of worktrees gevonden.',
   'chat.chatInput.worktrees': 'Worktrees',
   'chat.chatInput.worktreeQuick': 'Snelle worktree',
   'chat.chatInput.worktreeCustom': 'Nieuwe worktree…',
@@ -3024,6 +3101,8 @@ export const dict = {
   'chat.modelControls.customPrompt': 'Aangepaste prompt',
   'chat.modelControls.selectModel': 'Model kiezen',
   'chat.modelControls.thinking': 'Denken',
+  'chat.modelControls.copyId': 'Model-ID kopiëren',
+  'chat.modelControls.idCopied': 'Model-ID gekopieerd',
   'chat.modelControls.inheritedVariantTooltip': 'Denken: {variant}, standaard voor dit model',
   'chat.modelControls.rememberedVariantTooltip': 'Denken: {variant}, laatst gebruikt met dit model',
   'chat.modelControls.default': 'Standaard',
@@ -3594,6 +3673,7 @@ export const dict = {
   'updateDialog.fallback.runAsRoot': 'Voer op de server uit als root:',
   'updateDialog.error.npmPermissionDenied': 'Geen schrijfrechten voor {directory}.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} is beschikbaar. Werk het bij op de computer waarop het draait.',
+  'updateDialog.containerInstall': 'OpenChamber {version} is beschikbaar. Deze server draait in een container en OpenChamber kan niet bevestigen dat hij na een update weer start. Werk hem bij vanaf de computer waarop de container draait: download of bouw een image met de nieuwe versie en maak de container opnieuw aan. Als OpenChamber in de container met een pakketbeheerder is geïnstalleerd, installeer de nieuwe versie dan met die pakketbeheerder via docker exec en voer daarna docker restart uit.',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} heeft OpenCode {required} nodig. Deze server heeft {current}. Werk eerst OpenCode bij.',
   'updateDialog.actions.copyCommand': 'Opdracht kopiëren',
   'updateDialog.actions.copied': 'Gekopieerd!',
@@ -3734,13 +3814,16 @@ export const dict = {
   'common.duration.secondsCompact': '{seconds}s',
   'common.duration.minutesSecondsCompact': '{minutes}m {seconds}s',
   'common.duration.hoursMinutesCompact': '{hours}u {minutes}m',
+  'common.duration.daysHoursCompact': '{days}d {hours}u',
   'contextFileOpen.failure.tooLarge': '{name} is te groot om te openen',
   'contextFileOpen.failure.tooLargeDetail': 'Meer dan {count} regels · {size}',
   'contextFileOpen.failure.tooLargeSize': 'Groter dan {limit} · {size}',
   'contextFileOpen.failure.missing': '{name} is niet gevonden',
   'contextFileOpen.failure.unreadable': '{name} kan niet worden geopend',
+  'contextFileOpen.failure.ambiguous': 'Meer dan één bestand komt overeen met {name}',
   'quota.window.5h': '5-uurslimiet',
-  'quota.window.7d': '7-dagenlimiet',
+  'quota.reset.inDuration': 'over {duration}',
+  'quota.reset.lessThanMinute': 'minder dan een minuut',
   'quota.window.extraUsage': 'Extra gebruik',
   'quota.window.weekly': 'Wekelijks',
   'quota.window.daily': 'Dagelijks',
@@ -3797,20 +3880,32 @@ export const dict = {
   'chat.workStatus.subagent.needsPermission': 'heeft toestemming nodig',
   'chat.workStatus.subagent.askedQuestion': 'heeft een vraag gesteld',
   'chat.workStatus.section.contextBreakdown': 'Contextbronnen',
-  'chat.workStatus.breakdown.skills': 'Skills',
   'chat.workStatus.breakdown.pinnedNote': 'notitie',
   'chat.workStatus.breakdown.unpin': 'Uit context halen',
   'chat.workStatus.breakdown.pinnedPlan': 'plan',
-  'chat.workStatus.breakdown.memory': 'Agentgeheugen',
   'chat.workStatus.breakdown.pinnedKnowledgeSingle': '{count} vastgezet',
   'chat.workStatus.breakdown.pinnedKnowledgePlural': '{count} vastgezet',
-  'chat.workStatus.breakdown.mcp': 'MCP-servers',
   'chat.workStatus.action.openChanges': 'Wijzigingen openen',
   'chat.workStatus.action.openGit': 'Git-paneel openen',
   'chat.workStatus.action.openPr': 'Pull request openen',
   'chat.workStatus.action.openMr': 'Merge request openen',
   'chat.workStatus.action.openSubagent': '{name} openen',
   'chat.workStatus.section.usage': 'Gebruik',
+  'chat.workStatus.usage.limitReset.session': 'Beschikbare 5-uursresets',
+  'chat.workStatus.usage.limitReset.weekly': 'Beschikbare wekelijkse resets',
+  'chat.workStatus.usage.limitReset.model': 'Beschikbare {model}-resets',
+  'chat.workStatus.usage.limitReset.general': 'Beschikbare limietresets',
+  'chat.workStatus.usage.limitReset.until': 'tot {date}',
+  'chat.workStatus.usage.limitReset.use': 'Nu een reset gebruiken',
+  'chat.workStatus.usage.limitReset.confirm.title': 'Limietreset gebruiken?',
+  'chat.workStatus.usage.limitReset.confirm.session': '{provider} zet je 5-uurslimiet meteen weer op vol. Dit kost één reset en kan niet ongedaan worden gemaakt.',
+  'chat.workStatus.usage.limitReset.confirm.weekly': '{provider} zet je weeklimiet meteen weer op vol. Dit kost één reset en kan niet ongedaan worden gemaakt.',
+  'chat.workStatus.usage.limitReset.confirm.model': '{provider} geeft het weekgebruik terug dat je aan {model} hebt besteed. Dit kost één reset en kan niet ongedaan worden gemaakt.',
+  'chat.workStatus.usage.limitReset.confirm.general': '{provider} zet je limieten meteen weer op vol. Dit kost één reset en kan niet ongedaan worden gemaakt.',
+  'chat.workStatus.usage.limitReset.confirm.action': 'Reset gebruiken',
+  'chat.workStatus.usage.limitReset.used': 'Limietreset gebruikt',
+  'chat.workStatus.usage.limitReset.useFailed': 'Limietreset gebruiken is mislukt',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Limietreset bevestigen is mislukt',
   'chat.workStatus.section.telemetry': 'Beurtstatistieken',
   'chat.workStatus.telemetry.previousTurn': 'Vorige beurt',
   'chat.workStatus.telemetry.previousTurnRate': 'Vorige beurt · {rate}',
@@ -3930,6 +4025,7 @@ export const dict = {
   'chat.permissionCard.alwaysAllow': 'Altijd toestaan',
   'chat.permissionCard.alwaysAllowPatterns': 'Altijd: {patterns}',
   'chat.permissionCard.deny': 'Weigeren',
+  'chat.permissionCard.denyReasonPlaceholder': 'Vertel de agent wat hij in plaats daarvan moet doen (optioneel)',
   'chat.permissionCard.replaceAll': 'Vervangt elk voorkomen',
   'chat.compaction.running': 'Gesprek wordt ingekort',
   'chat.compaction.completed': 'Gesprek ingekort',
@@ -4116,39 +4212,6 @@ export const dict = {
   'contextPanel.browser.devServers.hide': 'Poort {port} in deze lijst verbergen',
   'contextPanel.browser.devServers.showHiddenSingle': '{count} verborgen poort tonen',
   'contextPanel.browser.devServers.showHiddenPlural': '{count} verborgen poorten tonen',
-  'contextPanel.browser.devServers.name': 'Poort {port} een naam geven',
-  'contextPanel.browser.devServers.nameDialog.title': 'Deze dev-server een naam geven',
-  'contextPanel.browser.devServers.nameDialog.placeholder': 'bijv. HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': 'Opgeslagen voor poort {port} op deze machine.',
-  'contextPanel.browser.devServers.nameDialog.reset': 'Herstellen',
-  'contextPanel.browser.devServers.nameDialog.save': 'Opslaan',
-  'contextPanel.browser.devServers.configure': 'Dev-servers configureren',
-  'contextPanel.browser.devServers.settings.title': 'Dev-servers',
-  'contextPanel.browser.devServers.settings.filtersTab': 'Filters',
-  'contextPanel.browser.devServers.settings.hiddenTab': 'Verborgen',
-  'contextPanel.browser.devServers.settings.namesTab': 'Namen',
-  'contextPanel.browser.devServers.settings.filtersHint': 'Eén regel per regel; een leidende ! verbergt treffers. Termen: veld=waarde, veld~deel, veld!=waarde of een veld alleen voor aanwezigheid. Velden: port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd.',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} ongeldige regels',
-  'contextPanel.browser.devServers.settings.matchCount': '{visible} van {total} getoond',
-  'contextPanel.browser.devServers.settings.hiddenCount': '{count} verborgen',
-  'contextPanel.browser.devServers.settings.noHidden': 'Geen verborgen poorten',
-  'contextPanel.browser.devServers.settings.noNames': 'Geen benoemde poorten',
-  'contextPanel.browser.devServers.settings.show': 'Tonen',
-  'contextPanel.browser.devServers.settings.showPort': 'Poort {port} tonen',
-  'contextPanel.browser.devServers.settings.showAll': 'Alles tonen',
-  'contextPanel.browser.devServers.settings.clearName': 'Naam van poort {port} verwijderen',
-  'contextPanel.browser.devServers.settings.rulesLabel': 'Regels',
-  'contextPanel.browser.devServers.settings.inspectLabel': 'Inspecteren',
-  'contextPanel.browser.devServers.settings.appendRule': '{field} aan de regels toevoegen',
-  'contextPanel.browser.devServers.settings.expandServer': 'Velden voor poort {port} tonen',
-  'contextPanel.browser.devServers.settings.noServers': 'Geen servers om te inspecteren',
-  'contextPanel.browser.devServers.settings.resize': 'Dialoogvenster aanpassen',
-  'contextPanel.browser.devServers.settings.manualHidden': 'Handmatig verborgen',
-  'contextPanel.browser.devServers.settings.hiddenByRules': 'Verborgen door regels',
-  'contextPanel.browser.devServers.settings.byRule': 'verborgen door regel: {rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': 'komt met geen keep-regel overeen',
-  'contextPanel.browser.devServers.settings.namePlaceholder': 'Naam voor deze poort',
-  'contextPanel.browser.devServers.settings.namePort': 'Poort {port} een naam geven',
   'sidebarFilesTree.menu.openInDefaultApp': 'Openen in standaardapp',
   'sessions.sidebar.header.displayMode.showChats': 'Chatsectie tonen',
   'sessions.scheduledTasks.editor.useDefaults.label': 'Standaardinstellingen voor sessies gebruiken',
@@ -4157,6 +4220,7 @@ export const dict = {
   'sessions.scheduledTasks.editor.worktree.hint': 'Elke uitvoering krijgt een eigen worktree en branch.',
   'sessions.scheduledTasks.editor.check.label': 'Alleen uitvoeren als',
   'sessions.scheduledTasks.editor.check.hint': 'Voert deze opdracht vóór elke uitvoering uit in de projectmap. Als die niets uitvoert of eindigt met code 1, wordt de uitvoering overgeslagen. Anders wordt de uitvoer aan de prompt toegevoegd.',
+  'sessions.scheduledTasks.editor.checkOnChange.label': 'Overslaan als de uitvoer niet is veranderd sinds de laatst verzonden prompt',
   'sessions.scheduledTasks.editor.worktree.baseBranch.label': 'Bronbranch',
   'sessions.scheduledTasks.editor.worktree.cleanup.label': 'Worktree na de run opruimen',
   'sessions.scheduledTasks.editor.worktree.cleanup.hint': 'De worktree en zijn branch worden verwijderd als de run eindigt.',
@@ -4201,4 +4265,4 @@ export const dict = {
   'chat.promptHistorySearch.hint': "↑ ↓ om te bladeren · Enter om te laden · Esc om te sluiten",
   'helpDialog.item.searchPromptHistory': "Promptgeschiedenis doorzoeken (chatinvoer)",
 
-} as const;
+};

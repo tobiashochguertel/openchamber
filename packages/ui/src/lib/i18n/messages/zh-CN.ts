@@ -1,3 +1,4 @@
+import { tourI18n } from './tour.i18n';
 import type { I18nKey } from './en';
 import { settingsDict } from './zh-CN.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
@@ -11,20 +12,25 @@ import { routingI18n } from './routing.i18n';
 import { pluginPanelI18n } from './plugin-panel.i18n';
 import { surfacePanelI18n } from './surface-panel.i18n';
 import { fileArtifactsI18n } from './file-artifacts.i18n';
+import { imageViewerI18n } from './image-viewer.i18n';
 import { fileContentSearchI18n } from './file-content-search.i18n';
+import { fileDownloadsI18n } from './file-downloads.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
+import { mcpAppsI18n } from './mcp-apps.i18n';
 import { browserAuthI18n } from './browser-auth.i18n';
 import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { connectLinkHeadersI18n } from './connect-link-headers.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
 import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
+import { folderGoneI18n } from './folder-gone.i18n';
+import { windowTransparencyFailureI18n } from './window-transparency-failure.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
 import { sessionNoticesI18n } from './session-notices.i18n';
 import { settingsHintsI18n } from './settings-hints.i18n';
@@ -33,12 +39,17 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { scheduledTaskProjectsI18n } from './scheduled-task-projects.i18n';
 import { machineUsageI18n } from './machine-usage.i18n';
 import { openCodeProxyI18n } from './opencode-proxy.i18n';
+import { workStatusAccountsI18n } from './work-status-accounts.i18n';
+import { workStatusLayoutI18n } from './work-status-layout.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
+import { usageAccountSourceI18n } from './usage-account-source.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
 import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
+import { openCodeVoiceI18n } from './opencode-voice.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
 import { accountPagesI18n } from './account-pages.i18n';
@@ -52,6 +63,7 @@ import { opencodeToolOutputI18n } from './opencode-tool-output.i18n';
 import { agentStatusI18n } from './agent-status.i18n';
 import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
+import { pendingSteerI18n } from './pending-steer.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
 import { machinesInWindowI18n } from './machines-in-window.i18n';
@@ -62,6 +74,7 @@ import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { squadI18n } from './squad.i18n';
 import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
@@ -87,6 +100,7 @@ import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
 import { chatExchangeI18n } from './chat-exchange.i18n';
+import { pinnedRowI18n } from './pinned-row.i18n';
 import { integrateConflictI18n } from './integrate-conflict.i18n';
 import { workflowsI18n } from './workflows.i18n';
 import { workflowsPanelI18n } from './workflows-panel.i18n';
@@ -170,6 +184,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.projectAction.active': '项目操作正在运行',
   ...settingsDict,
   ...selectionApprovalI18n['zh-CN'],
+  ...pendingSteerI18n['zh-CN'],
   'gitView.operation.title': 'Git 操作',
   'gitView.operation.recovery.storage': 'OpenChamber 无法在这里保存 Git 传输的状态。请允许站点存储并重新加载；在此之前 push 和 pull 已暂停。',
   'gitView.operation.recovery.capacity': '保存的未完成 Git 传输太多。开始新的传输前，请先检查下面这些。',
@@ -232,6 +247,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.publish.cancelled': '已取消 push，没有发送任何内容。',
   'gitView.publish.succeeded': '已 push',
   ...linearIssuePickerI18n['zh-CN'],
+  ...tourI18n['zh-CN'],
   ...machineWorkI18n['zh-CN'],
   ...referencePickerI18n['zh-CN'],
   ...repositoryDiscussionsI18n['zh-CN'],
@@ -242,20 +258,25 @@ export const dict: Record<I18nKey, string> = {
   ...pluginPanelI18n['zh-CN'],
   ...surfacePanelI18n['zh-CN'],
   ...fileArtifactsI18n['zh-CN'],
+  ...imageViewerI18n['zh-CN'],
   ...fileContentSearchI18n['zh-CN'],
+  ...fileDownloadsI18n['zh-CN'],
   ...fileEditorAidsI18n['zh-CN'],
   ...htmlRenderI18n['zh-CN'],
+  ...mcpAppsI18n['zh-CN'],
   ...browserAuthI18n['zh-CN'],
   ...accountLoginI18n['zh-CN'],
   ...documentToolbarI18n['zh-CN'],
   ...uiBlocksI18n['zh-CN'],
-  ...updateDialogCanaryI18n['zh-CN'], ...updateIdleI18n['zh-CN'], ...machineUpdateI18n['zh-CN'],
+  ...updateDialogCanaryI18n['zh-CN'], ...updateIdleI18n['zh-CN'], ...connectLinkHeadersI18n['zh-CN'], ...machineUpdateI18n['zh-CN'],
   ...aboutReleaseNotesI18n['zh-CN'],
   ...themePackageI18n['zh-CN'],
   ...connectionUnavailableI18n['zh-CN'],
   ...partLoadFailedI18n['zh-CN'],
   ...updateCheckErrorsI18n['zh-CN'],
   ...secretRequestI18n['zh-CN'],
+  ...folderGoneI18n['zh-CN'],
+  ...windowTransparencyFailureI18n['zh-CN'],
   ...questionsInChatI18n['zh-CN'],
   ...sessionNoticesI18n['zh-CN'],
   ...settingsHintsI18n['zh-CN'],
@@ -264,12 +285,17 @@ export const dict: Record<I18nKey, string> = {
   ...sessionWarmingI18n['zh-CN'],
   ...sessionCostI18n['zh-CN'],
   ...connectionHeartbeatI18n['zh-CN'],
+  ...scheduledTaskProjectsI18n['zh-CN'],
   ...machineUsageI18n['zh-CN'],
   ...openCodeProxyI18n['zh-CN'],
+  ...workStatusAccountsI18n['zh-CN'],
+  ...workStatusLayoutI18n['zh-CN'],
   ...compactionSettingsI18n['zh-CN'],
+  ...usageAccountSourceI18n['zh-CN'],
   ...heapSnapshotI18n['zh-CN'],
   ...consoleBudgetsI18n['zh-CN'],
   ...imageToolI18n['zh-CN'],
+  ...openCodeVoiceI18n['zh-CN'],
   ...sharePagesI18n['zh-CN'],
   ...receivedPagesI18n['zh-CN'],
   ...accountPagesI18n['zh-CN'],
@@ -292,6 +318,7 @@ export const dict: Record<I18nKey, string> = {
   ...worktreeArchiveI18n['zh-CN'],
   ...operatorChildrenI18n['zh-CN'],
   ...leadI18n['zh-CN'],
+  ...squadI18n['zh-CN'],
   ...syncedItemsI18n['zh-CN'],
   ...omniSearchI18n['zh-CN'],
   ...overviewI18n['zh-CN'],
@@ -317,6 +344,7 @@ export const dict: Record<I18nKey, string> = {
   ...markdownGithubI18n['zh-CN'],
   ...autocompleteScopeI18n['zh-CN'],
   ...chatExchangeI18n['zh-CN'],
+  ...pinnedRowI18n['zh-CN'],
   ...integrateConflictI18n['zh-CN'],
   ...workflowsI18n['zh-CN'],
   ...workflowsPanelI18n['zh-CN'],
@@ -348,6 +376,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.message.context.codeCommentFile': '对 {file} 的评论',
   'chat.message.context.chatQuote': '引用自先前的消息',
   'chat.message.context.showQuoteSource': '在原消息中显示',
+  'chat.message.context.jumpToUserMessage': '跳转到用户消息',
   'chat.message.context.fileQuote': '来自 {file} 的选择',
   'chat.chatInput.chatQuoteContextRemove': '移除聊天引用',
   'chat.chatInput.contextPreview.edit': '编辑评论',
@@ -388,7 +417,9 @@ export const dict: Record<I18nKey, string> = {
   'common.language.turkish': '土耳其语',
   'common.language.arabic': '阿拉伯语',
   'common.language.hebrew': '希伯来语',
+  'common.language.italian': '意大利语',
   'common.language.dutch': '荷兰语',
+  'common.language.galician': '加利西亚语',
   'common.revealPath.finder': '在 Finder 中显示',
   'common.revealPath.fileExplorer': '在文件资源管理器中打开',
   'common.revealPath.fileManager': '在文件管理器中打开',
@@ -656,6 +687,8 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.editor.targetHint': '在消息队列中等待会话空闲。使用默认值会保留目标会话的选择。',
   'sessions.scheduledTasks.editor.targetLoadFailed': '无法加载此项目的会话。',
   'sessions.scheduledTasks.editor.targetRetry': '重试',
+  'sessions.scheduledTasks.editor.chatsCatalogFailed': '无法加载聊天的模型和智能体。',
+  'sessions.scheduledTasks.editor.projectRemoved': '此项目已被移除，无法加载其模型和智能体。',
   'sessions.scheduledTasks.editor.targetRequired': '请选择目标会话。',
   'sessions.scheduledTasks.editor.target.search': '搜索会话',
   'sessions.scheduledTasks.editor.target.empty': '此项目没有会话。',
@@ -786,6 +819,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.activity.chatsEmpty': '暂无聊天。',
   'sessions.sidebar.timeline.noSessionsYet': '暂无会话',
   'chat.chatInput.chooseProject': '选择项目',
+  'chat.chatInput.noProject': '无项目',
   'sessions.sidebar.header.projectDisplay.label': '显示项目',
   'sessions.sidebar.header.projectDisplay.all': '所有项目',
   'sessions.sidebar.header.listGrouping.label': '会话',
@@ -963,8 +997,6 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.dialogs.deleteFolder.withManySubfolders': '“{folderName}”将被删除，并包含 {count} 个子文件夹。其中的会话不会被删除。',
   'sessions.sidebar.dialogs.deleteFolder.withContentsNoSubfolders': '“{folderName}”将被删除。其中的会话不会被删除。',
   'sessions.sidebar.dialogs.deleteFolder.single': '“{folderName}”将被永久删除。',
-  'sessions.sidebar.dialogs.deleteResult.singleFailedToDelete': '{count} 个会话删除失败。',
-  'sessions.sidebar.dialogs.deleteResult.manyFailedToDelete': '{count} 个会话删除失败。',
   'sessions.sidebar.dialogs.deleteResult.removedFromDate': '已移除 {dateLabel} 中的所有会话。',
   'sessions.sidebar.dialogs.deleteResult.tryAgain': '请稍后重试。',
   'sessions.sidebar.dialogs.worktreeDelete.descriptionNoLinked': '这将移除所选工作树。',
@@ -987,6 +1019,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.session.unshare.error': '无法取消分享会话',
   'sessions.sidebar.session.delete.success': '会话已删除',
   'sessions.sidebar.session.delete.error': '删除会话失败',
+  'sessions.sidebar.session.delete.undo': '撤销',
   'sessions.sidebar.session.archive.success': '会话已归档',
   'sessions.sidebar.session.archive.undo': '撤销',
   'sessions.sidebar.session.archive.error': '归档会话失败',
@@ -1000,17 +1033,18 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.group.pr.mergeState': '合并状态：{state}',
   'sessions.sidebar.group.pr.status.merged': '已合并',
   'sessions.sidebar.group.pr.status.readyToMerge': '可合并',
-  'sessions.sidebar.group.pr.status.open': 'PR 已打开',
-  'sessions.sidebar.group.mr.status.open': 'MR 已打开',
-  'sessions.sidebar.group.pr.status.mergeConflicts': '存在合并冲突',
-  'sessions.sidebar.group.pr.status.mergeBlocked': '合并被阻止',
-  'sessions.sidebar.group.pr.status.checksFailing': '检查未通过',
-  'sessions.sidebar.group.pr.status.checksRunning': '检查进行中',
-  'sessions.sidebar.group.issue.status.open': 'Issue 已打开',
+  'sessions.sidebar.group.pr.status.open': '打开',
+  'sessions.sidebar.group.mr.status.open': '打开',
+  'sessions.sidebar.group.pr.status.mergeConflicts': '冲突',
+  'sessions.sidebar.group.pr.status.mergeBlocked': '已阻止',
+  'sessions.sidebar.group.pr.status.checksFailing': '失败',
+  'sessions.sidebar.group.pr.status.checksRunning': '进行中',
+  'sessions.sidebar.group.issue.status.open': '打开',
   'sessions.sidebar.group.issue.status.completed': '已完成',
-  'sessions.sidebar.group.issue.status.notPlanned': '不计划处理',
-  'sessions.sidebar.group.pr.status.draft': '草稿 PR',
-  'sessions.sidebar.group.mr.status.draft': '草稿 MR',
+  'sessions.sidebar.group.issue.status.notPlanned': '未计划',
+  'sessions.sidebar.group.issue.status.duplicate': '重复',
+  'sessions.sidebar.group.pr.status.draft': '草稿',
+  'sessions.sidebar.group.mr.status.draft': '草稿',
   'sessions.sidebar.group.pr.status.closed': '已关闭',
   'sessions.sidebar.group.empty.noArchivedSessions': '暂无已归档会话。',
   'sessions.sidebar.group.empty.noSessionsInWorkspace': '该工作区暂无会话。',
@@ -1041,7 +1075,6 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.folderItem.deleteArchivedInFolderAria': '删除文件夹 {folderName} 中已归档会话',
   'sessions.sidebar.folderItem.deleteFolderAria': '删除文件夹 {folderName}',
   'sessions.sidebar.folderItem.emptyFolder': '空文件夹',
-  'sessions.sidebar.sessionDialogs.ok': '确定',
   'sessions.sidebar.sessionDialogs.linkedSessionSingle': '关联会话',
   'sessions.sidebar.sessionDialogs.linkedSessionPlural': '关联会话',
   'sessions.sidebar.sessionDialogs.delete.note': '工作树目录会保留。与所选会话关联的子会话也会被删除。',
@@ -1073,6 +1106,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.sessionDialogs.worktree.pathUnavailable': '工作树路径不可用。',
   'sessions.sidebar.sessionDialogs.worktree.uncommittedWarning': '未提交的更改将被丢弃。',
   'sessions.sidebar.sessionDialogs.worktree.uncommittedCheckFailedWarning': '无法检查未提交的更改。这些更改将会丢失。',
+  'sessions.sidebar.sessionDialogs.worktree.unpushedSubmodulesWarning': '{paths} 中未推送的提交将会丢失。',
   'sessions.sidebar.sessionDialogs.actions.deleteRemoteBranch': '删除远程分支',
   'sessions.sidebar.sessionDialogs.actions.remoteBranchInfoUnavailable': '远程分支信息不可用',
   'sessions.sidebar.sessionDialogs.actions.deleteLocalBranch': '删除本地分支',
@@ -1266,6 +1300,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.history.renderDiffAnyway': '仍然渲染',
   'gitView.history.title': '历史',
   'gitView.history.refresh': '刷新',
+  'gitView.list.title': '列表',
   'gitView.graph.title': '图谱',
   'gitView.integrate.checking': '检查中…',
   'gitView.integrate.cherryPickAbortedToast': '已中止 cherry-pick',
@@ -1330,6 +1365,9 @@ export const dict: Record<I18nKey, string> = {
   'gitView.stashes.description': '保存、恢复并清理此仓库中的 Git 储藏。',
   'gitView.stashes.empty.list': '暂无储藏。',
   'gitView.stashes.empty.search': '没有匹配的储藏。',
+  'gitView.stashes.hashActions.multipleStashes': '列出多个 stash 时，删除和弹出不可用。应用会恢复更改并保留 stash。',
+  'gitView.stashes.hashActions.gitTooOld': '删除和弹出需要 Git 2.33.1 或更高版本；当前 Git 为 {version}。应用会恢复更改并保留 stash。',
+  'gitView.stashes.hashActions.gitVersionUnknown': '无法读取 Git 版本，因此删除和弹出不可用。需要 Git 2.33.1 或更高版本；应用会恢复更改并保留 stash。',
   'gitView.stashes.includeUntrackedHint': '未跟踪文件会自动包含在内。',
   'gitView.stashes.fileCount': '{count} 个文件',
   'gitView.stashes.fileCountLoading': '正在统计文件...',
@@ -1657,6 +1695,8 @@ export const dict: Record<I18nKey, string> = {
   'walkthrough.export.menuAria': '导出导读',
   'walkthrough.blocked.noModel.title': '没有可用的小模型',
   'walkthrough.blocked.noModel.description': '请登录模型提供方后再生成评审。',
+  'walkthrough.blocked.trustRequired.title': '需要信任文件夹',
+  'walkthrough.blocked.trustRequired.description': '在您信任其配置之前，OpenChamber 无法读取 {directory} 中的模型。请信任该文件夹，然后重新检查。',
   'walkthrough.blocked.emptyDiff.title': '没有可评审的内容',
   'walkthrough.blocked.emptyDiff.description': '该范围内暂无改动。',
   'walkthrough.blocked.contextTooSmall.title': '当前模型无法容纳这份差异',
@@ -2109,6 +2149,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.extensionWait.title': '正在等待 {title}',
   'chat.extensionWait.status.waking': '正在唤醒代理',
   'chat.extensionWait.actions.stop': '停止等待',
+  'chat.extensionWait.actions.stopAll': '全部停止',
   'chat.extensionWait.toast.stopFailed': '无法连接服务器以停止等待。请重试。',
   'chat.draftDirtyNotice.tooltip': '此分支有未提交的更改。\n新会话可能会与这些更改冲突。你可以考虑先提交这些更改，或使用其他工作树。',
   'chat.draftDirtyNotice.label': '未提交的更改',
@@ -2561,6 +2602,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.promptNavigator.aria': '提示词导航',
   'chat.promptNavigator.currentPrompt': '当前提示',
   'chat.promptNavigator.loadMore': '加载更多提示',
+  'chat.promptNavigator.searchPlaceholder': '搜索提示词...',
+  'chat.promptNavigator.emptySearch': '没有匹配的提示词',
   'chat.timeline.relative.justNow': '刚刚',
   'chat.timeline.relative.minutesAgo': '{count} 分钟前',
   'chat.timeline.relative.hoursAgo': '{count} 小时前',
@@ -2572,12 +2615,10 @@ export const dict: Record<I18nKey, string> = {
   'chat.timeline.empty.session': '当前会话还没有消息',
   'chat.timeline.noTextContent': '[无文本内容]',
   'chat.timeline.actions.title': '操作',
-  'chat.timeline.actions.revertFromHere': '从此处回退',
   'chat.timeline.actions.forkFromHere': '从此处分叉',
   'chat.timeline.actions.previousTurn': '上一轮',
   'chat.timeline.actions.latest': '最新',
   'chat.timeline.help.clickMessage': '点击消息可滚动到会话中的对应位置',
-  'chat.timeline.help.undoToPoint': '回退到该点（消息文本会填充到输入框）',
   'chat.timeline.help.createSessionFromHere': '从此处开始创建新会话',
   'chat.statusRow.todo.status.inProgress': '进行中',
   'chat.statusRow.todo.status.pending': '待处理',
@@ -2603,6 +2644,11 @@ export const dict: Record<I18nKey, string> = {
   'chat.revert.toast.redo': '已重做',
   'chat.revert.toast.restored': '已恢复全部消息',
   'chat.revert.toast.filesUnchanged': '已撤回对话。文件未更改。',
+  "chat.revert.actions.conversationOnly": "仅回退对话",
+  "chat.revert.actions.conversationAndFiles": "回退对话和文件",
+  "chat.revert.toast.stagedFiles": "此会话或子代理已有待处理的文件回退。请先恢复文件或发送新消息，再仅回退对话。",
+  "chat.revert.toast.cascade": "此次回退会影响子代理。OpenCode 无法安全地同时回退多个对话。",
+  "chat.revert.toast.unsupported": "此 OpenCode 服务器不支持仅回退对话。",
   'chat.revert.toast.failed': '无法回退到该消息',
   'chat.toast.opencodeRestartInterrupted.title': '聊天已中断',
   'chat.toast.opencodeRestartInterrupted.description': 'OpenCode 在回复仍在生成时重启了。发送一条消息以继续。',
@@ -2636,7 +2682,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.commandAutocomplete.command.scheduleTaskDescription': '通过引导式对话定义计划任务。',
   'chat.chatInput.toast.craftGoalFailed': '无法开始创建 Goal',
   'chat.chatInput.toast.scheduleTaskFailed': '无法开始设置计划任务',
-  'chat.commandAutocomplete.command.catchUpDescription': '重新进入上下文：你之前在做什么、从哪里继续。',
+  'chat.commandAutocomplete.command.catchUpDescription': '在新对话中查看进行中的工作。在已有对话中，智能体可以推送更改、关闭 PR 和议题，并将对话标为已完成。',
   'chat.commandAutocomplete.command.debugDescription': '在提出修复方案前，引导式地排查 bug 的根本原因。',
   'chat.commandAutocomplete.command.weighDescription': '在动手前，权衡 2-3 种方案的利弊并给出推荐。',
   'chat.commandAutocomplete.command.btwDescription': '在临时子会话中提问，不打断当前对话',
@@ -2717,10 +2763,11 @@ export const dict: Record<I18nKey, string> = {
   'chat.questionCard.noLongerPending': '此问题不再等待回答。',
   'chat.questionCard.tryAgain': '请稍后重试。',
   'chat.textSelection.toast.noProject': '未找到此会话对应的项目',
+  'chat.textSelection.toast.remoteNotesUnavailable': '这里没有可保存此笔记的对应项目',
   'chat.textSelection.toast.addToNotesFailed': '添加到笔记失败',
+  'chat.textSelection.toast.addToNotesTooLong': '所选内容超过 {limit} 个字符。请选择较短的文本。',
   'chat.textSelection.toast.addToNotesSuccess': '已将选中文本添加到笔记',
   'chat.textSelection.toast.addToNotesSummaryFailed': '无法总结所选内容，已将所选文本添加到笔记',
-  'chat.textSelection.actions.addToInput': '引用',
   'chat.textSelection.actions.read': '朗读',
   'chat.textSelection.actions.stopReading': '停止',
   'chat.textSelection.actions.comment': '评论',
@@ -2732,7 +2779,6 @@ export const dict: Record<I18nKey, string> = {
   'chat.textSelection.comment.save': '保存评论',
   'chat.textSelection.comment.attachFailed': '无法附加评论。请缩短评论或移除其他已附加的上下文，然后重试。',
   'chat.textSelection.actions.addToNotes': '添加到笔记',
-  'chat.textSelection.title.addToCurrentChat': '添加到当前聊天',
   'chat.textSelection.title.saveInsightToNotes': '将选中文本保存到笔记',
   'chat.messageBody.actions.revertAria': '回退到这条消息',
   'chat.messageBody.actions.revert': '从此处回退',
@@ -2753,6 +2799,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageBody.toast.copied': '已复制到剪贴板',
   'chat.messageBody.actions.savingImage': '正在保存图片...',
   'chat.messageBody.actions.saveAsImage': '保存为图片',
+  'chat.messageBody.actions.copyAsImage': '复制为图片',
+  'chat.messageBody.actions.saveAndCopyAsImage': '保存并复制图片',
   'chat.messageSelection.action': '选择消息',
   'chat.messageSelection.count': '已选 {count} 条',
   'chat.messageSelection.empty': '未选择任何内容',
@@ -2760,6 +2808,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageSelection.copyMarkdown': '复制 Markdown',
   'chat.messageSelection.copyMarkdownShort': 'Markdown',
   'chat.messageSelection.saveImage': '保存图片',
+  'chat.messageSelection.copyImage': '复制图片',
+  'chat.messageSelection.saveAndCopyImage': '保存并复制图片',
   'chat.messageSelection.saveImageShort': '图片',
   'chat.messageSelection.selectPrompt': '选择提示',
   'chat.messageSelection.selectAnswer': '选择回答',
@@ -2784,6 +2834,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageBody.tts.stopSpeaking': '停止朗读',
   'chat.messageBody.tts.readAloud': '朗读',
   'chat.messageBody.tts.readAloudWithProvider': '朗读（{provider} 语音）',
+  'chat.messageBody.tts.nothingToRead': '没有可朗读的内容。代码块和链接会被跳过。',
   'planView.tts.readAloud': '朗读计划',
   'planView.tts.stopSpeaking': '停止朗读',
   'filesView.tts.readAloud': '朗读文件',
@@ -2792,18 +2843,38 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageBody.toast.savePlanFailed': '保存计划失败',
   'chat.messageBody.toast.planSaved': '计划已保存',
   'chat.messageBody.toast.imageSaved': '图片已保存',
+  'chat.messageBody.toast.imageCopied': '图片已复制',
+  'chat.messageBody.toast.imageSavedAndCopied': '图片已保存并复制',
+  'chat.messageBody.toast.imageCopyFailed': '无法将图片复制到剪贴板',
+  'chat.messageBody.toast.imageSavedCopyFailed': '图片已保存，但复制到剪贴板失败',
   'chat.messageBody.toast.generateImageFailed': '生成图片失败',
   'chat.chatInput.actions.commands': '命令',
   'chat.chatInput.actions.attachFiles': '附加文件',
+  'chat.chatInput.actions.takePhoto': '拍照',
   'chat.chatInput.actions.addAttachment': '添加附件',
   'chat.chatInput.actions.modelAgentSettings': '模型与智能体设置',
   'chat.chatInput.actions.sendMessageAria': '发送消息',
   'chat.chatInput.actions.queueMessageAria': '将消息加入队列',
   'chat.chatInput.actions.stopGeneratingAria': '停止生成',
   'chat.chatInput.placeholder.shell': '输入 shell 命令...',
+  'chat.chatInput.agentStatus.nextMessage': '下一条消息发给 {agent}',
+  'chat.chatInput.agentStatus.selected': '已选智能体：{agent}',
   'chat.chatInput.placeholder.chat': '规划、构建或提问。@ 提及，$ 技能，/ 命令',
   'chat.chatInput.placeholder.chatCompact': '规划、构建或提问',
   'chat.chatInput.placeholder.selectSession': '选择或创建会话以开始聊天',
+  'voice.chat.mode': '语音对话',
+  'voice.chat.starting': '正在启动…',
+  'voice.chat.speaking': '你正在说话',
+  'voice.chat.reading': '智能体正在说话',
+  'voice.chat.working': '智能体正在工作',
+  'voice.chat.failed': '音频出错，请重试。',
+  'voice.chat.paused': '麦克风已关闭',
+  'voice.chat.listening': '正在聆听 · 自动发送',
+  'voice.chat.stop': '停止智能体',
+  'voice.chat.mute': '静音',
+  'voice.chat.resume': '继续',
+  'voice.chat.end': '结束',
+  'voice.chat.switchHere': '在这里交谈',
   'chat.dictation.start': '开始语音输入',
   'chat.dictation.overlayAria': '语音输入',
   'chat.dictation.downloadingModel': '正在下载语音模型...',
@@ -2839,6 +2910,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.skillLoadFailed': '无法从 MCP 服务器加载技能 "{skill}"。请在设置中确认服务器已连接，然后重新发送。',
   'chat.chatInput.toast.noModelSelected': '发送前请先选择提供商和模型。',
   'chat.chatInput.toast.clipboardAttachFailed': '从剪贴板附加图片失败',
+  'chat.chatInput.toast.photoAttachFailed': '无法读取照片',
   'chat.chatInput.toast.clipboardTextAttachFailed': '无法将粘贴的文本附加为文件',
   'chat.chatInput.largeTextPaste.title': '检测到大段文本',
   'chat.chatInput.largeTextPaste.attach': '附加为文件',
@@ -2854,6 +2926,9 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.imagesSentAsPathsForTextModel': '{model} 无法读取图像。消息会改为传递 {files} 的文件路径。',
   'chat.chatInput.toast.textModelImageSaveFailed': "无法保存 {files} 供代理打开。消息未发送。请重试或选择支持读取这些文件的模型。",
   'chat.chatInput.toast.imageCopySaveFailed': '无法保存 {files}。',
+  'chat.chatInput.uploading': '正在上传',
+  'chat.chatInput.toast.fileSaveFailed': '无法上传 {files}。请重试。',
+  'chat.chatInput.toast.uploadLimit': '服务器拒绝了上传请求 (413)。请选择较小的文件，或提高服务器或反向代理的上传大小限制。',
   'chat.chatInput.toast.someFilesSkipped': '部分文件被跳过：\n{summary}',
   'chat.chatInput.toast.sharedFileTooLarge': '过大',
   'chat.chatInput.toast.sharedFileBatchLimit': '分享大小上限',
@@ -2875,6 +2950,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.draftPicker.searchBranches': '搜索分支...',
   'chat.chatInput.draftPicker.noProjectsFound': '未找到项目。',
   'chat.chatInput.draftPicker.addProject': '添加项目…',
+  'chat.chatInput.draftPicker.noBranchesFound': '未找到分支或工作树。',
   'chat.chatInput.worktrees': '工作树',
   'chat.chatInput.worktreeQuick': '快速工作树',
   'chat.chatInput.worktreeCustom': '新建工作树…',
@@ -2990,6 +3066,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.modelControls.customPrompt': '自定义提示词',
   'chat.modelControls.selectModel': '选择模型',
   'chat.modelControls.thinking': '思考',
+  'chat.modelControls.copyId': '复制模型 ID',
+  'chat.modelControls.idCopied': '已复制模型 ID',
   'chat.modelControls.inheritedVariantTooltip': '思考：{variant}，此模型的默认值',
   'chat.modelControls.rememberedVariantTooltip': '思考：{variant}，此模型上次使用的设置',
   'chat.modelControls.default': '默认',
@@ -3559,6 +3637,7 @@ export const dict: Record<I18nKey, string> = {
   'updateDialog.fallback.runAsRoot': '在服务器上以 root 身份运行：',
   'updateDialog.error.npmPermissionDenied': '无法写入 {directory}。',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} 已可用。请在运行它的电脑上更新。',
+  'updateDialog.containerInstall': 'OpenChamber {version} 已可用。此服务器在容器中运行，OpenChamber 无法确认它在更新后会再次启动。请在运行容器的电脑上更新：拉取或构建包含新版本的镜像，然后重新创建容器。如果 OpenChamber 是在容器内通过包管理器安装的，请通过 docker exec 用同一包管理器安装新版本，然后运行 docker restart。',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} 需要 OpenCode {required}。此服务器为 {current}。请先更新 OpenCode。',
   'updateDialog.actions.copyCommand': '复制命令',
   'updateDialog.actions.copied': '已复制！',
@@ -3735,13 +3814,16 @@ export const dict: Record<I18nKey, string> = {
   'common.duration.secondsCompact': '{seconds}秒',
   'common.duration.minutesSecondsCompact': '{minutes}分{seconds}秒',
   'common.duration.hoursMinutesCompact': '{hours}小时{minutes}分',
+  'common.duration.daysHoursCompact': '{days}天{hours}小时',
   'contextFileOpen.failure.tooLarge': '{name} 过大，无法打开',
   'contextFileOpen.failure.tooLargeDetail': '超过 {count} 行 · {size}',
   'contextFileOpen.failure.tooLargeSize': '超过 {limit} · {size}',
   'contextFileOpen.failure.missing': '未找到 {name}',
   'contextFileOpen.failure.unreadable': '无法打开 {name}',
+  'contextFileOpen.failure.ambiguous': '有多个文件与 {name} 匹配',
   'quota.window.5h': '5 小时',
-  'quota.window.7d': '7 天上限',
+  'quota.reset.inDuration': '{duration}后',
+  'quota.reset.lessThanMinute': '不到一分钟',
   'quota.window.extraUsage': '额外用量',
   'quota.window.weekly': '每周',
   'quota.window.daily': '每日',
@@ -3798,20 +3880,32 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.subagent.needsPermission': '需要授权',
   'chat.workStatus.subagent.askedQuestion': '提出了问题',
   'chat.workStatus.section.contextBreakdown': '上下文来源',
-  'chat.workStatus.breakdown.skills': '技能',
   'chat.workStatus.breakdown.pinnedNote': '笔记',
   'chat.workStatus.breakdown.unpin': '从上下文取消固定',
   'chat.workStatus.breakdown.pinnedPlan': '计划',
-  'chat.workStatus.breakdown.memory': '智能体记忆',
   'chat.workStatus.breakdown.pinnedKnowledgeSingle': '已固定 {count}',
   'chat.workStatus.breakdown.pinnedKnowledgePlural': '已固定 {count}',
-  'chat.workStatus.breakdown.mcp': 'MCP 服务器',
   'chat.workStatus.action.openChanges': '打开更改',
   'chat.workStatus.action.openGit': '打开 Git 面板',
   'chat.workStatus.action.openPr': '打开拉取请求',
   'chat.workStatus.action.openMr': '打开合并请求',
   'chat.workStatus.action.openSubagent': '打开 {name}',
   'chat.workStatus.section.usage': '用量',
+  'chat.workStatus.usage.limitReset.session': '可用的 5 小时重置',
+  'chat.workStatus.usage.limitReset.weekly': '可用的每周重置',
+  'chat.workStatus.usage.limitReset.model': '可用的 {model} 重置',
+  'chat.workStatus.usage.limitReset.general': '可用的额度重置',
+  'chat.workStatus.usage.limitReset.until': '至 {date}',
+  'chat.workStatus.usage.limitReset.use': '立即使用重置',
+  'chat.workStatus.usage.limitReset.confirm.title': '使用额度重置？',
+  'chat.workStatus.usage.limitReset.confirm.session': '{provider} 会立即将 5 小时额度恢复到满额。这会消耗一次重置，且无法撤销。',
+  'chat.workStatus.usage.limitReset.confirm.weekly': '{provider} 会立即将每周额度恢复到满额。这会消耗一次重置，且无法撤销。',
+  'chat.workStatus.usage.limitReset.confirm.model': '{provider} 会返还你在 {model} 上用掉的每周用量。这会消耗一次重置，且无法撤销。',
+  'chat.workStatus.usage.limitReset.confirm.general': '{provider} 会立即将额度恢复到满额。这会消耗一次重置，且无法撤销。',
+  'chat.workStatus.usage.limitReset.confirm.action': '使用重置',
+  'chat.workStatus.usage.limitReset.used': '已使用额度重置',
+  'chat.workStatus.usage.limitReset.useFailed': '无法使用额度重置',
+  'chat.workStatus.usage.limitReset.unconfirmed': '无法确认额度重置',
   'chat.workStatus.section.telemetry': '轮次统计',
   'chat.workStatus.telemetry.previousTurn': '上一轮',
   'chat.workStatus.telemetry.previousTurnRate': '上一轮 · {rate}',
@@ -3950,6 +4044,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.permissionCard.alwaysAllow': '始终允许',
   'chat.permissionCard.alwaysAllowPatterns': '始终：{patterns}',
   'chat.permissionCard.deny': '拒绝',
+  'chat.permissionCard.denyReasonPlaceholder': '告诉智能体该怎么做（可选）',
   'chat.permissionCard.replaceAll': '替换所有匹配项',
   'chat.compaction.running': '正在压缩对话',
   'chat.compaction.completed': '对话已压缩',
@@ -4117,39 +4212,6 @@ export const dict: Record<I18nKey, string> = {
   'contextPanel.browser.devServers.hide': '从此列表中隐藏端口 {port}',
   'contextPanel.browser.devServers.showHiddenSingle': '显示 {count} 个已隐藏端口',
   'contextPanel.browser.devServers.showHiddenPlural': '显示 {count} 个已隐藏端口',
-  'contextPanel.browser.devServers.name': '为端口 {port} 命名',
-  'contextPanel.browser.devServers.nameDialog.title': '为此开发服务器命名',
-  'contextPanel.browser.devServers.nameDialog.placeholder': '例如 HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': '保存到本机端口 {port}。',
-  'contextPanel.browser.devServers.nameDialog.reset': '重置',
-  'contextPanel.browser.devServers.nameDialog.save': '保存',
-  'contextPanel.browser.devServers.configure': '配置开发服务器',
-  'contextPanel.browser.devServers.settings.title': '开发服务器',
-  'contextPanel.browser.devServers.settings.filtersTab': '过滤器',
-  'contextPanel.browser.devServers.settings.hiddenTab': '已隐藏',
-  'contextPanel.browser.devServers.settings.namesTab': '名称',
-  'contextPanel.browser.devServers.settings.filtersHint': '每行一条规则；开头的 ! 隐藏匹配项。项：field=value、field~part、field!=value 或单独字段表示存在。字段：port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd。',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} 条无效规则',
-  'contextPanel.browser.devServers.settings.matchCount': '显示 {visible}/{total}',
-  'contextPanel.browser.devServers.settings.hiddenCount': '已隐藏 {count} 个',
-  'contextPanel.browser.devServers.settings.noHidden': '没有隐藏的端口',
-  'contextPanel.browser.devServers.settings.noNames': '没有命名的端口',
-  'contextPanel.browser.devServers.settings.show': '显示',
-  'contextPanel.browser.devServers.settings.showPort': '显示端口 {port}',
-  'contextPanel.browser.devServers.settings.showAll': '全部显示',
-  'contextPanel.browser.devServers.settings.clearName': '移除端口 {port} 的名称',
-  'contextPanel.browser.devServers.settings.rulesLabel': '规则',
-  'contextPanel.browser.devServers.settings.inspectLabel': '检查',
-  'contextPanel.browser.devServers.settings.appendRule': '将 {field} 添加到规则',
-  'contextPanel.browser.devServers.settings.expandServer': '显示端口 {port} 的字段',
-  'contextPanel.browser.devServers.settings.noServers': '没有可检查的服务器',
-  'contextPanel.browser.devServers.settings.resize': '调整对话框大小',
-  'contextPanel.browser.devServers.settings.manualHidden': '手动隐藏',
-  'contextPanel.browser.devServers.settings.hiddenByRules': '被规则隐藏',
-  'contextPanel.browser.devServers.settings.byRule': '被规则隐藏：{rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': '不匹配任何 keep 规则',
-  'contextPanel.browser.devServers.settings.namePlaceholder': '此端口的名称',
-  'contextPanel.browser.devServers.settings.namePort': '为端口 {port} 命名',
   'sidebarFilesTree.menu.openInDefaultApp': '用默认应用打开',
   'sessions.sidebar.header.displayMode.showChats': '显示聊天分区',
   'sessions.scheduledTasks.editor.useDefaults.label': '使用会话默认设置',
@@ -4158,6 +4220,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.editor.worktree.hint': '每次执行都会创建自己的 worktree 和分支。',
   'sessions.scheduledTasks.editor.check.label': '仅在以下条件下运行',
   'sessions.scheduledTasks.editor.check.hint': '每次执行前先在项目文件夹中运行此命令。如果它没有任何输出或以退出码 1 结束，则跳过本次执行；否则将其输出附加到提示词中。',
+  'sessions.scheduledTasks.editor.checkOnChange.label': '如果输出与上次发送提示词时相同，则跳过',
   'sessions.scheduledTasks.editor.worktree.baseBranch.label': '源分支',
   'sessions.scheduledTasks.editor.worktree.cleanup.label': '运行结束后清理 worktree',
   'sessions.scheduledTasks.editor.worktree.cleanup.hint': '运行结束后会移除 worktree 及其分支。',

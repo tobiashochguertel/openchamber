@@ -15,7 +15,7 @@ import { createGitHubAccounts } from './accounts.js';
 import { createGitHubMutations } from './mutations.js';
 import { createGitHubResources } from './resources.js';
 import { readGitHubMedia } from './media.js';
-import { requireGitHubRepoNetwork } from './mappers.js';
+import { isNetworkRepository, requireGitHubRepoNetwork } from './mappers.js';
 import { isRecord, isString } from '../shared/guards.js';
 import type { GitHubResourceOptions } from './resources.js';
 import type { AccountEvents, ConnectedAccount, ProviderDescriptor, ProviderImplementation, ProviderSession } from '../source-control/provider-contract.js';
@@ -200,8 +200,7 @@ export function createProvider({
           const { data } = await github.createOctokit(token, '', host).rest.users.getAuthenticated();
           return host === GITHUB_COM ? githubCliAccountId(data.id) : `${host}#cli:${data.id}`;
         } catch (error) {
-          const status = failureField(error, 'status');
-          if (status === 401 || !Number.isInteger(status)) return null;
+          if (failureField(error, 'status') === 401) return null;
           throw error;
         }
       }
@@ -294,8 +293,7 @@ export function createProvider({
           if (!repo) throw new Error(`Unable to resolve GitHub repo from git remote "${remote}"`);
           const network = requireGitHubRepoNetwork(await resolveNetwork(octokit, directory, remote, { strictErrors: true }), repo)
             ?? [repo];
-          if (!network.some((entry) => entry.owner.toLowerCase() === repository.owner.toLowerCase()
-            && entry.repo.toLowerCase() === repository.repo.toLowerCase())) {
+          if (!network.some((entry) => isNetworkRepository(entry, repository))) {
             throw Object.assign(new Error('GitHub attachment is outside the bound repository'), { status: 404 });
           }
         }

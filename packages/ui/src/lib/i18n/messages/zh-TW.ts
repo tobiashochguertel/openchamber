@@ -1,3 +1,4 @@
+import { tourI18n } from './tour.i18n';
 import type { I18nKey } from './en';
 import { settingsDict } from './zh-TW.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
@@ -11,20 +12,25 @@ import { routingI18n } from './routing.i18n';
 import { pluginPanelI18n } from './plugin-panel.i18n';
 import { surfacePanelI18n } from './surface-panel.i18n';
 import { fileArtifactsI18n } from './file-artifacts.i18n';
+import { imageViewerI18n } from './image-viewer.i18n';
 import { fileContentSearchI18n } from './file-content-search.i18n';
+import { fileDownloadsI18n } from './file-downloads.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
+import { mcpAppsI18n } from './mcp-apps.i18n';
 import { browserAuthI18n } from './browser-auth.i18n';
 import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { connectLinkHeadersI18n } from './connect-link-headers.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
 import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
+import { folderGoneI18n } from './folder-gone.i18n';
+import { windowTransparencyFailureI18n } from './window-transparency-failure.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
 import { sessionNoticesI18n } from './session-notices.i18n';
 import { settingsHintsI18n } from './settings-hints.i18n';
@@ -33,12 +39,17 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { scheduledTaskProjectsI18n } from './scheduled-task-projects.i18n';
 import { machineUsageI18n } from './machine-usage.i18n';
 import { openCodeProxyI18n } from './opencode-proxy.i18n';
+import { workStatusAccountsI18n } from './work-status-accounts.i18n';
+import { workStatusLayoutI18n } from './work-status-layout.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
+import { usageAccountSourceI18n } from './usage-account-source.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
 import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
+import { openCodeVoiceI18n } from './opencode-voice.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
 import { accountPagesI18n } from './account-pages.i18n';
@@ -52,6 +63,7 @@ import { opencodeToolOutputI18n } from './opencode-tool-output.i18n';
 import { agentStatusI18n } from './agent-status.i18n';
 import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
+import { pendingSteerI18n } from './pending-steer.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
 import { machinesInWindowI18n } from './machines-in-window.i18n';
@@ -62,6 +74,7 @@ import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { squadI18n } from './squad.i18n';
 import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
@@ -87,6 +100,7 @@ import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
 import { chatExchangeI18n } from './chat-exchange.i18n';
+import { pinnedRowI18n } from './pinned-row.i18n';
 import { integrateConflictI18n } from './integrate-conflict.i18n';
 import { workflowsI18n } from './workflows.i18n';
 import { workflowsPanelI18n } from './workflows-panel.i18n';
@@ -170,6 +184,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.projectAction.active': '專案操作正在執行',
   ...settingsDict,
   ...selectionApprovalI18n['zh-TW'],
+  ...pendingSteerI18n['zh-TW'],
   'gitView.operation.title': 'Git 操作',
   'gitView.operation.recovery.storage': 'OpenChamber 無法在這裡儲存 Git 傳輸的狀態。請允許網站儲存空間並重新載入；在那之前 push 和 pull 會暫停。',
   'gitView.operation.recovery.capacity': '已儲存太多未完成的 Git 傳輸。開始新的傳輸前，請先檢查下面這些。',
@@ -232,6 +247,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.publish.cancelled': '已取消 push，沒有傳送任何內容。',
   'gitView.publish.succeeded': '已 push',
   ...linearIssuePickerI18n['zh-TW'],
+  ...tourI18n['zh-TW'],
   ...machineWorkI18n['zh-TW'],
   ...referencePickerI18n['zh-TW'],
   ...repositoryDiscussionsI18n['zh-TW'],
@@ -242,20 +258,25 @@ export const dict: Record<I18nKey, string> = {
   ...pluginPanelI18n['zh-TW'],
   ...surfacePanelI18n['zh-TW'],
   ...fileArtifactsI18n['zh-TW'],
+  ...imageViewerI18n['zh-TW'],
   ...fileContentSearchI18n['zh-TW'],
+  ...fileDownloadsI18n['zh-TW'],
   ...fileEditorAidsI18n['zh-TW'],
   ...htmlRenderI18n['zh-TW'],
+  ...mcpAppsI18n['zh-TW'],
   ...browserAuthI18n['zh-TW'],
   ...accountLoginI18n['zh-TW'],
   ...documentToolbarI18n['zh-TW'],
   ...uiBlocksI18n['zh-TW'],
-  ...updateDialogCanaryI18n['zh-TW'], ...updateIdleI18n['zh-TW'], ...machineUpdateI18n['zh-TW'],
+  ...updateDialogCanaryI18n['zh-TW'], ...updateIdleI18n['zh-TW'], ...connectLinkHeadersI18n['zh-TW'], ...machineUpdateI18n['zh-TW'],
   ...aboutReleaseNotesI18n['zh-TW'],
   ...themePackageI18n['zh-TW'],
   ...connectionUnavailableI18n['zh-TW'],
   ...partLoadFailedI18n['zh-TW'],
   ...updateCheckErrorsI18n['zh-TW'],
   ...secretRequestI18n['zh-TW'],
+  ...folderGoneI18n['zh-TW'],
+  ...windowTransparencyFailureI18n['zh-TW'],
   ...questionsInChatI18n['zh-TW'],
   ...sessionNoticesI18n['zh-TW'],
   ...settingsHintsI18n['zh-TW'],
@@ -264,12 +285,17 @@ export const dict: Record<I18nKey, string> = {
   ...sessionWarmingI18n['zh-TW'],
   ...sessionCostI18n['zh-TW'],
   ...connectionHeartbeatI18n['zh-TW'],
+  ...scheduledTaskProjectsI18n['zh-TW'],
   ...machineUsageI18n['zh-TW'],
   ...openCodeProxyI18n['zh-TW'],
+  ...workStatusAccountsI18n['zh-TW'],
+  ...workStatusLayoutI18n['zh-TW'],
   ...compactionSettingsI18n['zh-TW'],
+  ...usageAccountSourceI18n['zh-TW'],
   ...heapSnapshotI18n['zh-TW'],
   ...consoleBudgetsI18n['zh-TW'],
   ...imageToolI18n['zh-TW'],
+  ...openCodeVoiceI18n['zh-TW'],
   ...sharePagesI18n['zh-TW'],
   ...receivedPagesI18n['zh-TW'],
   ...accountPagesI18n['zh-TW'],
@@ -292,6 +318,7 @@ export const dict: Record<I18nKey, string> = {
   ...worktreeArchiveI18n['zh-TW'],
   ...operatorChildrenI18n['zh-TW'],
   ...leadI18n['zh-TW'],
+  ...squadI18n['zh-TW'],
   ...syncedItemsI18n['zh-TW'],
   ...omniSearchI18n['zh-TW'],
   ...overviewI18n['zh-TW'],
@@ -317,6 +344,7 @@ export const dict: Record<I18nKey, string> = {
   ...markdownGithubI18n['zh-TW'],
   ...autocompleteScopeI18n['zh-TW'],
   ...chatExchangeI18n['zh-TW'],
+  ...pinnedRowI18n['zh-TW'],
   ...integrateConflictI18n['zh-TW'],
   ...workflowsI18n['zh-TW'],
   ...workflowsPanelI18n['zh-TW'],
@@ -348,6 +376,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.message.context.codeCommentFile': '對 {file} 的評論',
   'chat.message.context.chatQuote': '引用自先前的訊息',
   'chat.message.context.showQuoteSource': '在原始訊息中顯示',
+  'chat.message.context.jumpToUserMessage': '跳到使用者訊息',
   'chat.message.context.fileQuote': '來自 {file} 的選取內容',
   'chat.chatInput.chatQuoteContextRemove': '移除聊天引用',
   'chat.chatInput.contextPreview.edit': '編輯留言',
@@ -388,7 +417,9 @@ export const dict: Record<I18nKey, string> = {
   'common.language.turkish': '土耳其語',
   'common.language.arabic': '阿拉伯語',
   'common.language.hebrew': '希伯來語',
+  'common.language.italian': '義大利語',
   'common.language.dutch': '荷蘭語',
+  'common.language.galician': '加利西亞語',
   'common.revealPath.finder': '在 Finder 中顯示',
   'common.revealPath.fileExplorer': '在檔案總管中開啟',
   'common.revealPath.fileManager': '在檔案管理員中開啟',
@@ -681,6 +712,8 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.editor.targetHint': '在訊息佇列中等待會話閒置。使用預設值會保留目標會話的選擇。',
   'sessions.scheduledTasks.editor.targetLoadFailed': '無法載入此專案的會話。',
   'sessions.scheduledTasks.editor.targetRetry': '重試',
+  'sessions.scheduledTasks.editor.chatsCatalogFailed': '無法載入聊天的模型與 Agent。',
+  'sessions.scheduledTasks.editor.projectRemoved': '此專案已移除，無法載入其模型與 Agent。',
   'sessions.scheduledTasks.editor.targetRequired': '請選擇目標會話。',
   'sessions.scheduledTasks.editor.target.search': '搜尋會話',
   'sessions.scheduledTasks.editor.target.empty': '此專案沒有會話。',
@@ -811,6 +844,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.activity.chatsEmpty': '尚無聊天。',
   'sessions.sidebar.timeline.noSessionsYet': '暫無會話',
   'chat.chatInput.chooseProject': '選擇專案',
+  'chat.chatInput.noProject': '無專案',
   'sessions.sidebar.header.projectDisplay.label': '顯示專案',
   'sessions.sidebar.header.projectDisplay.all': '所有專案',
   'sessions.sidebar.header.listGrouping.label': '會話',
@@ -983,8 +1017,6 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.dialogs.deleteFolder.withManySubfolders': '「{folderName}」將被刪除，並包含 {count} 個子資料夾。其中的會話不會被刪除。',
   'sessions.sidebar.dialogs.deleteFolder.withContentsNoSubfolders': '「{folderName}」將被刪除。其中的會話不會被刪除。',
   'sessions.sidebar.dialogs.deleteFolder.single': '「{folderName}」將被永久刪除。',
-  'sessions.sidebar.dialogs.deleteResult.singleFailedToDelete': '{count} 個會話刪除失敗。',
-  'sessions.sidebar.dialogs.deleteResult.manyFailedToDelete': '{count} 個會話刪除失敗。',
   'sessions.sidebar.dialogs.deleteResult.removedFromDate': '已移除 {dateLabel} 中的所有會話。',
   'sessions.sidebar.dialogs.deleteResult.tryAgain': '請稍後重試。',
   'sessions.sidebar.dialogs.worktreeDelete.descriptionNoLinked': '這將移除所選 worktree。',
@@ -1007,6 +1039,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.session.unshare.error': '無法取消分享會話',
   'sessions.sidebar.session.delete.success': '會話已刪除',
   'sessions.sidebar.session.delete.error': '刪除會話失敗',
+  'sessions.sidebar.session.delete.undo': '復原',
   'sessions.sidebar.session.archive.success': '會話已封存',
   'sessions.sidebar.session.archive.undo': '復原',
   'sessions.sidebar.session.archive.error': '封存會話失敗',
@@ -1020,17 +1053,18 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.group.pr.mergeState': '合併狀態：{state}',
   'sessions.sidebar.group.pr.status.merged': '已合併',
   'sessions.sidebar.group.pr.status.readyToMerge': '可合併',
-  'sessions.sidebar.group.pr.status.open': 'PR 已開啟',
-  'sessions.sidebar.group.mr.status.open': 'MR 已開啟',
-  'sessions.sidebar.group.pr.status.mergeConflicts': '存在合併衝突',
-  'sessions.sidebar.group.pr.status.mergeBlocked': '合併被阻止',
-  'sessions.sidebar.group.pr.status.checksFailing': '檢查未通過',
-  'sessions.sidebar.group.pr.status.checksRunning': '檢查進行中',
-  'sessions.sidebar.group.issue.status.open': 'Issue 已開啟',
+  'sessions.sidebar.group.pr.status.open': '開啟',
+  'sessions.sidebar.group.mr.status.open': '開啟',
+  'sessions.sidebar.group.pr.status.mergeConflicts': '衝突',
+  'sessions.sidebar.group.pr.status.mergeBlocked': '已阻止',
+  'sessions.sidebar.group.pr.status.checksFailing': '失敗',
+  'sessions.sidebar.group.pr.status.checksRunning': '進行中',
+  'sessions.sidebar.group.issue.status.open': '開啟',
   'sessions.sidebar.group.issue.status.completed': '已完成',
-  'sessions.sidebar.group.issue.status.notPlanned': '不計畫處理',
-  'sessions.sidebar.group.pr.status.draft': '草稿 PR',
-  'sessions.sidebar.group.mr.status.draft': '草稿 MR',
+  'sessions.sidebar.group.issue.status.notPlanned': '未計畫',
+  'sessions.sidebar.group.issue.status.duplicate': '重複',
+  'sessions.sidebar.group.pr.status.draft': '草稿',
+  'sessions.sidebar.group.mr.status.draft': '草稿',
   'sessions.sidebar.group.pr.status.closed': '已關閉',
   'sessions.sidebar.group.empty.noArchivedSessions': '暫無已封存會話。',
   'sessions.sidebar.group.empty.noSessionsInWorkspace': '該工作區暫無會話。',
@@ -1061,7 +1095,6 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.folderItem.deleteArchivedInFolderAria': '刪除資料夾 {folderName} 中已封存會話',
   'sessions.sidebar.folderItem.deleteFolderAria': '刪除資料夾 {folderName}',
   'sessions.sidebar.folderItem.emptyFolder': '空資料夾',
-  'sessions.sidebar.sessionDialogs.ok': '確定',
   'sessions.sidebar.sessionDialogs.linkedSessionSingle': '關聯會話',
   'sessions.sidebar.sessionDialogs.linkedSessionPlural': '關聯會話',
   'sessions.sidebar.sessionDialogs.delete.note': 'worktree 目錄會保留。與所選會話關聯的子會話也會被刪除。',
@@ -1093,6 +1126,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.sessionDialogs.worktree.pathUnavailable': 'worktree 路徑無法使用。',
   'sessions.sidebar.sessionDialogs.worktree.uncommittedWarning': '未提交的變更將被捨棄。',
   'sessions.sidebar.sessionDialogs.worktree.uncommittedCheckFailedWarning': '無法檢查未提交的變更。這些變更將會遺失。',
+  'sessions.sidebar.sessionDialogs.worktree.unpushedSubmodulesWarning': '{paths} 中未推送的提交將會遺失。',
   'sessions.sidebar.sessionDialogs.actions.deleteRemoteBranch': '刪除遠端分支',
   'sessions.sidebar.sessionDialogs.actions.remoteBranchInfoUnavailable': '遠端分支資訊無法使用',
   'sessions.sidebar.sessionDialogs.actions.deleteLocalBranch': '刪除本地分支',
@@ -1285,6 +1319,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.history.renderDiffAnyway': '仍然渲染',
   'gitView.history.title': '歷史紀錄',
   'gitView.history.refresh': '重新整理',
+  'gitView.list.title': '清單',
   'gitView.graph.title': '圖譜',
   'gitView.integrate.checking': '檢查中…',
   'gitView.integrate.cherryPickAbortedToast': '已中止 cherry-pick',
@@ -1349,6 +1384,9 @@ export const dict: Record<I18nKey, string> = {
   'gitView.stashes.description': '儲存、還原與清理此儲存庫的 Git stashes。',
   'gitView.stashes.empty.list': '目前沒有 stashes。',
   'gitView.stashes.empty.search': '沒有符合的 stashes。',
+  'gitView.stashes.hashActions.multipleStashes': '列出多個 stash 時，Drop 與 Pop 無法使用。Apply 會還原變更並保留 stash。',
+  'gitView.stashes.hashActions.gitTooOld': 'Drop 與 Pop 需要 Git 2.33.1 或更新版本；目前 Git 為 {version}。Apply 會還原變更並保留 stash。',
+  'gitView.stashes.hashActions.gitVersionUnknown': '無法讀取 Git 版本，因此 Drop 與 Pop 無法使用。需要 Git 2.33.1 或更新版本；Apply 會還原變更並保留 stash。',
   'gitView.stashes.includeUntrackedHint': '會自動包含 untracked 檔案。',
   'gitView.stashes.fileCount': '{count} 個檔案',
   'gitView.stashes.fileCountLoading': '正在計算檔案數量...',
@@ -1676,6 +1714,8 @@ export const dict: Record<I18nKey, string> = {
   'walkthrough.export.menuAria': '匯出導讀',
   'walkthrough.blocked.noModel.title': '沒有可用的小模型',
   'walkthrough.blocked.noModel.description': '請先登入模型供應商再產生審閱。',
+  'walkthrough.blocked.trustRequired.title': '需要信任資料夾',
+  'walkthrough.blocked.trustRequired.description': '在您信任其設定之前，OpenChamber 無法讀取 {directory} 中的模型。請信任該資料夾，然後重新檢查。',
   'walkthrough.blocked.emptyDiff.title': '沒有可審閱的內容',
   'walkthrough.blocked.emptyDiff.description': '此範圍目前沒有變更。',
   'walkthrough.blocked.contextTooSmall.title': '目前模型無法容納這份差異',
@@ -2126,6 +2166,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.extensionWait.title': '正在等待 {title}',
   'chat.extensionWait.status.waking': '正在喚醒代理',
   'chat.extensionWait.actions.stop': '停止等待',
+  'chat.extensionWait.actions.stopAll': '全部停止',
   'chat.extensionWait.toast.stopFailed': '無法連線至伺服器以停止等待。請再試一次。',
   'chat.draftDirtyNotice.tooltip': '此分支有未提交的變更。\n新的工作階段可能會與這些變更衝突。你可以考慮先提交變更，或使用其他工作樹。',
   'chat.draftDirtyNotice.label': '未提交的變更',
@@ -2572,6 +2613,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.promptNavigator.aria': '提示詞導覽',
   'chat.promptNavigator.currentPrompt': '目前提示',
   'chat.promptNavigator.loadMore': '載入更多提示',
+  'chat.promptNavigator.searchPlaceholder': '搜尋提示詞...',
+  'chat.promptNavigator.emptySearch': '沒有符合的提示詞',
   'chat.timeline.relative.justNow': '剛剛',
   'chat.timeline.relative.minutesAgo': '{count} 分鐘前',
   'chat.timeline.relative.hoursAgo': '{count} 小時前',
@@ -2583,12 +2626,10 @@ export const dict: Record<I18nKey, string> = {
   'chat.timeline.empty.session': '目前會話還沒有訊息',
   'chat.timeline.noTextContent': '[無文字內容]',
   'chat.timeline.actions.title': '操作',
-  'chat.timeline.actions.revertFromHere': '從此處還原',
   'chat.timeline.actions.forkFromHere': '從此處分支',
   'chat.timeline.actions.previousTurn': '上一輪',
   'chat.timeline.actions.latest': '最新',
   'chat.timeline.help.clickMessage': '點擊訊息可捲動到會話中的對應位置',
-  'chat.timeline.help.undoToPoint': '收回到該點（訊息文字會填入輸入框）',
   'chat.timeline.help.createSessionFromHere': '從此處開始建立新會話',
   'chat.statusRow.todo.status.inProgress': '進行中',
   'chat.statusRow.todo.status.pending': '待處理',
@@ -2614,6 +2655,11 @@ export const dict: Record<I18nKey, string> = {
   'chat.revert.toast.redo': '已重做',
   'chat.revert.toast.restored': '已恢復全部訊息',
   'chat.revert.toast.filesUnchanged': '已收回對話。檔案未變更。',
+  "chat.revert.actions.conversationOnly": "僅回溯對話",
+  "chat.revert.actions.conversationAndFiles": "回溯對話和檔案",
+  "chat.revert.toast.stagedFiles": "此工作階段或子代理程式已有待處理的檔案回溯。請先還原檔案或傳送新訊息，再僅回溯對話。",
+  "chat.revert.toast.cascade": "此次回溯會影響子代理程式。OpenCode 無法安全地同時回溯多個對話。",
+  "chat.revert.toast.unsupported": "此 OpenCode 伺服器不支援僅回溯對話。",
   'chat.revert.toast.failed': '無法還原至該訊息',
   'chat.toast.opencodeRestartInterrupted.title': '聊天已中斷',
   'chat.toast.opencodeRestartInterrupted.description': 'OpenCode 在回覆仍在產生時重新啟動。傳送訊息以繼續。',
@@ -2647,7 +2693,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.commandAutocomplete.command.scheduleTaskDescription': '透過引導式對話定義排程任務。',
   'chat.chatInput.toast.craftGoalFailed': '無法開始建立 Goal',
   'chat.chatInput.toast.scheduleTaskFailed': '無法開始設定排程任務',
-  'chat.commandAutocomplete.command.catchUpDescription': '重新進入上下文：你之前在做什麼、從哪裡繼續。',
+  'chat.commandAutocomplete.command.catchUpDescription': '在新對話中查看進行中的工作。在既有對話中，代理可推送變更、關閉 PR 和議題，並將對話標為已完成。',
   'chat.commandAutocomplete.command.debugDescription': '在提出修復方案前，引導式地排查 bug 的根本原因。',
   'chat.commandAutocomplete.command.weighDescription': '在動手前，權衡 2-3 種方案的利弊並給出推薦。',
   'chat.commandAutocomplete.command.btwDescription': '在臨時子工作階段中提問，不打斷目前對話',
@@ -2728,10 +2774,11 @@ export const dict: Record<I18nKey, string> = {
   'chat.questionCard.noLongerPending': '此問題不再等待回答。',
   'chat.questionCard.tryAgain': '請稍後再試。',
   'chat.textSelection.toast.noProject': '找不到此會話對應的專案',
+  'chat.textSelection.toast.remoteNotesUnavailable': '這裡沒有可儲存此筆記的對應專案',
   'chat.textSelection.toast.addToNotesFailed': '加入筆記失敗',
+  'chat.textSelection.toast.addToNotesTooLong': '所選內容超過 {limit} 個字元。請選取較短的文字。',
   'chat.textSelection.toast.addToNotesSuccess': '已將選取文字加入筆記',
   'chat.textSelection.toast.addToNotesSummaryFailed': '無法總結所選內容，已將所選文字加入筆記',
-  'chat.textSelection.actions.addToInput': '引用',
   'chat.textSelection.actions.read': '朗讀',
   'chat.textSelection.actions.stopReading': '停止',
   'chat.textSelection.actions.comment': '留言',
@@ -2743,7 +2790,6 @@ export const dict: Record<I18nKey, string> = {
   'chat.textSelection.comment.save': '儲存留言',
   'chat.textSelection.comment.attachFailed': '無法附加評論。請縮短評論或移除其他已附加的上下文，然後重試。',
   'chat.textSelection.actions.addToNotes': '加入筆記',
-  'chat.textSelection.title.addToCurrentChat': '加入目前聊天',
   'chat.textSelection.title.saveInsightToNotes': '將選取文字儲存到筆記',
   'chat.messageBody.actions.revertAria': '收回到這條訊息',
   'chat.messageBody.actions.revert': '從此處收回',
@@ -2764,6 +2810,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageBody.toast.copied': '已複製到剪貼簿',
   'chat.messageBody.actions.savingImage': '正在儲存圖片...',
   'chat.messageBody.actions.saveAsImage': '儲存為圖片',
+  'chat.messageBody.actions.copyAsImage': '複製為圖片',
+  'chat.messageBody.actions.saveAndCopyAsImage': '儲存並複製圖片',
   'chat.messageSelection.action': '選取訊息',
   'chat.messageSelection.count': '已選 {count} 則',
   'chat.messageSelection.empty': '未選取任何內容',
@@ -2771,6 +2819,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageSelection.copyMarkdown': '複製 Markdown',
   'chat.messageSelection.copyMarkdownShort': 'Markdown',
   'chat.messageSelection.saveImage': '儲存圖片',
+  'chat.messageSelection.copyImage': '複製圖片',
+  'chat.messageSelection.saveAndCopyImage': '儲存並複製圖片',
   'chat.messageSelection.saveImageShort': '圖片',
   'chat.messageSelection.selectPrompt': '選取提示',
   'chat.messageSelection.selectAnswer': '選取回答',
@@ -2795,6 +2845,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageBody.tts.stopSpeaking': '停止朗讀',
   'chat.messageBody.tts.readAloud': '朗讀',
   'chat.messageBody.tts.readAloudWithProvider': '朗讀（{provider} 語音）',
+  'chat.messageBody.tts.nothingToRead': '沒有可朗讀的內容。程式碼區塊和連結會被略過。',
   'planView.tts.readAloud': '朗讀計畫',
   'planView.tts.stopSpeaking': '停止朗讀',
   'filesView.tts.readAloud': '朗讀檔案',
@@ -2803,18 +2854,38 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageBody.toast.savePlanFailed': '儲存計畫失敗',
   'chat.messageBody.toast.planSaved': '計畫已儲存',
   'chat.messageBody.toast.imageSaved': '圖片已儲存',
+  'chat.messageBody.toast.imageCopied': '圖片已複製',
+  'chat.messageBody.toast.imageSavedAndCopied': '圖片已儲存並複製',
+  'chat.messageBody.toast.imageCopyFailed': '無法將圖片複製到剪貼簿',
+  'chat.messageBody.toast.imageSavedCopyFailed': '圖片已儲存，但複製到剪貼簿失敗',
   'chat.messageBody.toast.generateImageFailed': '生成圖片失敗',
   'chat.chatInput.actions.commands': '命令',
   'chat.chatInput.actions.attachFiles': '附加檔案',
+  'chat.chatInput.actions.takePhoto': '拍照',
   'chat.chatInput.actions.addAttachment': '加入附件',
   'chat.chatInput.actions.modelAgentSettings': '模型與 Agent 設定',
   'chat.chatInput.actions.sendMessageAria': '傳送訊息',
   'chat.chatInput.actions.queueMessageAria': '將訊息加入佇列',
   'chat.chatInput.actions.stopGeneratingAria': '停止生成',
   'chat.chatInput.placeholder.shell': '輸入 shell 命令...',
+  'chat.chatInput.agentStatus.nextMessage': '下一則訊息會傳給 {agent}',
+  'chat.chatInput.agentStatus.selected': '已選代理：{agent}',
   'chat.chatInput.placeholder.chat': '規劃、建構或提問。@ 提及，$ 技能，/ 命令',
   'chat.chatInput.placeholder.chatCompact': '規劃、建構或提問',
   'chat.chatInput.placeholder.selectSession': '選擇或建立會話以開始聊天',
+  'voice.chat.mode': '語音對話',
+  'voice.chat.starting': '正在啟動…',
+  'voice.chat.speaking': '你正在說話',
+  'voice.chat.reading': '代理正在說話',
+  'voice.chat.working': '代理正在工作',
+  'voice.chat.failed': '音訊錯誤，請重試。',
+  'voice.chat.paused': '麥克風已關閉',
+  'voice.chat.listening': '正在聆聽 · 自動傳送',
+  'voice.chat.stop': '停止代理',
+  'voice.chat.mute': '靜音',
+  'voice.chat.resume': '繼續',
+  'voice.chat.end': '結束',
+  'voice.chat.switchHere': '在這裡交談',
   'chat.dictation.start': '開始語音輸入',
   'chat.dictation.overlayAria': '語音輸入',
   'chat.dictation.downloadingModel': '正在下載語音模型...',
@@ -2850,6 +2921,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.skillLoadFailed': '無法從 MCP 伺服器載入 skill "{skill}"。請在設定中確認伺服器已連線，然後重新傳送。',
   'chat.chatInput.toast.noModelSelected': '傳送前請先選擇提供者與模型。',
   'chat.chatInput.toast.clipboardAttachFailed': '從剪貼簿附加圖片失敗',
+  'chat.chatInput.toast.photoAttachFailed': '無法讀取照片',
   'chat.chatInput.toast.clipboardTextAttachFailed': '無法將貼上的文字附加為檔案',
   'chat.chatInput.largeTextPaste.title': '偵測到大段文字',
   'chat.chatInput.largeTextPaste.attach': '附加為檔案',
@@ -2865,6 +2937,9 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.imagesSentAsPathsForTextModel': '{model} 無法讀取圖片。訊息會改為傳遞 {files} 的檔案路徑。',
   'chat.chatInput.toast.textModelImageSaveFailed': "無法儲存 {files} 供代理程式開啟。訊息未傳送。請重試或選擇可讀取這些檔案的模型。",
   'chat.chatInput.toast.imageCopySaveFailed': '無法儲存 {files}。',
+  'chat.chatInput.uploading': '正在上傳',
+  'chat.chatInput.toast.fileSaveFailed': '無法上傳 {files}。請再試一次。',
+  'chat.chatInput.toast.uploadLimit': '伺服器拒絕了上傳要求 (413)。請選擇較小的檔案，或提高伺服器或反向 Proxy 的上傳大小限制。',
   'chat.chatInput.toast.someFilesSkipped': '部分檔案被跳過：\n{summary}',
   'chat.chatInput.toast.sharedFileTooLarge': '過大',
   'chat.chatInput.toast.sharedFileBatchLimit': '分享大小上限',
@@ -2886,6 +2961,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.draftPicker.searchBranches': '搜尋分支...',
   'chat.chatInput.draftPicker.noProjectsFound': '找不到專案。',
   'chat.chatInput.draftPicker.addProject': '新增專案…',
+  'chat.chatInput.draftPicker.noBranchesFound': '找不到分支或工作樹。',
   'chat.chatInput.worktrees': 'Worktree',
   'chat.chatInput.worktreeQuick': '快速 worktree',
   'chat.chatInput.worktreeCustom': '新增 worktree…',
@@ -3001,6 +3077,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.modelControls.customPrompt': '自訂提示詞',
   'chat.modelControls.selectModel': '選擇模型',
   'chat.modelControls.thinking': '思考',
+  'chat.modelControls.copyId': '複製模型 ID',
+  'chat.modelControls.idCopied': '已複製模型 ID',
   'chat.modelControls.inheritedVariantTooltip': '思考：{variant}，此模型的預設值',
   'chat.modelControls.rememberedVariantTooltip': '思考：{variant}，此模型上次使用的設定',
   'chat.modelControls.default': '預設',
@@ -3556,6 +3634,7 @@ export const dict: Record<I18nKey, string> = {
   'updateDialog.fallback.runAsRoot': '在伺服器上以 root 身分執行：',
   'updateDialog.error.npmPermissionDenied': '無法寫入 {directory}。',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} 已可用。請在執行它的電腦上更新。',
+  'updateDialog.containerInstall': 'OpenChamber {version} 已可用。此伺服器在容器中執行，OpenChamber 無法確認它在更新後會再次啟動。請在執行容器的電腦上更新：拉取或建置包含新版本的映像檔，然後重新建立容器。如果 OpenChamber 是在容器內透過套件管理員安裝的，請透過 docker exec 用同一個套件管理員安裝新版本，然後執行 docker restart。',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} 需要 OpenCode {required}。此伺服器為 {current}。請先更新 OpenCode。',
   'updateDialog.actions.copyCommand': '複製命令',
   'updateDialog.actions.copied': '已複製！',
@@ -3734,13 +3813,16 @@ export const dict: Record<I18nKey, string> = {
   'common.duration.secondsCompact': '{seconds}秒',
   'common.duration.minutesSecondsCompact': '{minutes}分{seconds}秒',
   'common.duration.hoursMinutesCompact': '{hours}小時{minutes}分',
+  'common.duration.daysHoursCompact': '{days}天{hours}小時',
   'contextFileOpen.failure.tooLarge': '{name} 過大，無法開啟',
   'contextFileOpen.failure.tooLargeDetail': '超過 {count} 行 · {size}',
   'contextFileOpen.failure.tooLargeSize': '超過 {limit} · {size}',
   'contextFileOpen.failure.missing': '找不到 {name}',
   'contextFileOpen.failure.unreadable': '無法開啟 {name}',
+  'contextFileOpen.failure.ambiguous': '有多個檔案符合 {name}',
   'quota.window.5h': '5 小時',
-  'quota.window.7d': '7 天上限',
+  'quota.reset.inDuration': '{duration}後',
+  'quota.reset.lessThanMinute': '不到一分鐘',
   'quota.window.extraUsage': '額外用量',
   'quota.window.weekly': '每週',
   'quota.window.daily': '每日',
@@ -3797,20 +3879,32 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.subagent.needsPermission': '需要授權',
   'chat.workStatus.subagent.askedQuestion': '提出了問題',
   'chat.workStatus.section.contextBreakdown': '上下文來源',
-  'chat.workStatus.breakdown.skills': '技能',
   'chat.workStatus.breakdown.pinnedNote': '筆記',
   'chat.workStatus.breakdown.unpin': '從脈絡取消釘選',
   'chat.workStatus.breakdown.pinnedPlan': '計畫',
-  'chat.workStatus.breakdown.memory': '代理記憶',
   'chat.workStatus.breakdown.pinnedKnowledgeSingle': '已釘選 {count}',
   'chat.workStatus.breakdown.pinnedKnowledgePlural': '已釘選 {count}',
-  'chat.workStatus.breakdown.mcp': 'MCP 伺服器',
   'chat.workStatus.action.openChanges': '開啟變更',
   'chat.workStatus.action.openGit': '開啟 Git 面板',
   'chat.workStatus.action.openPr': '開啟提取請求',
   'chat.workStatus.action.openMr': '開啟合併請求',
   'chat.workStatus.action.openSubagent': '開啟 {name}',
   'chat.workStatus.section.usage': '用量',
+  'chat.workStatus.usage.limitReset.session': '可用的 5 小時重設',
+  'chat.workStatus.usage.limitReset.weekly': '可用的每週重設',
+  'chat.workStatus.usage.limitReset.model': '可用的 {model} 重設',
+  'chat.workStatus.usage.limitReset.general': '可用的額度重設',
+  'chat.workStatus.usage.limitReset.until': '至 {date}',
+  'chat.workStatus.usage.limitReset.use': '立即使用重設',
+  'chat.workStatus.usage.limitReset.confirm.title': '要使用額度重設嗎？',
+  'chat.workStatus.usage.limitReset.confirm.session': '{provider} 會立即將 5 小時額度恢復到全滿。這會消耗一次重設，且無法復原。',
+  'chat.workStatus.usage.limitReset.confirm.weekly': '{provider} 會立即將每週額度恢復到全滿。這會消耗一次重設，且無法復原。',
+  'chat.workStatus.usage.limitReset.confirm.model': '{provider} 會退還你在 {model} 上用掉的每週用量。這會消耗一次重設，且無法復原。',
+  'chat.workStatus.usage.limitReset.confirm.general': '{provider} 會立即將額度恢復到全滿。這會消耗一次重設，且無法復原。',
+  'chat.workStatus.usage.limitReset.confirm.action': '使用重設',
+  'chat.workStatus.usage.limitReset.used': '已使用額度重設',
+  'chat.workStatus.usage.limitReset.useFailed': '無法使用額度重設',
+  'chat.workStatus.usage.limitReset.unconfirmed': '無法確認額度重設',
   'chat.workStatus.section.telemetry': '輪次統計',
   'chat.workStatus.telemetry.previousTurn': '上一輪',
   'chat.workStatus.telemetry.previousTurnRate': '上一輪 · {rate}',
@@ -3949,6 +4043,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.permissionCard.alwaysAllow': '一律允許',
   'chat.permissionCard.alwaysAllowPatterns': '一律：{patterns}',
   'chat.permissionCard.deny': '拒絕',
+  'chat.permissionCard.denyReasonPlaceholder': '告訴 Agent 該怎麼做（選填）',
   'chat.permissionCard.replaceAll': '取代所有符合項目',
   'chat.compaction.running': '正在壓縮對話',
   'chat.compaction.completed': '對話已壓縮',
@@ -4116,39 +4211,6 @@ export const dict: Record<I18nKey, string> = {
   'contextPanel.browser.devServers.hide': '從此清單隱藏連接埠 {port}',
   'contextPanel.browser.devServers.showHiddenSingle': '顯示 {count} 個已隱藏連接埠',
   'contextPanel.browser.devServers.showHiddenPlural': '顯示 {count} 個已隱藏連接埠',
-  'contextPanel.browser.devServers.name': '為連接埠 {port} 命名',
-  'contextPanel.browser.devServers.nameDialog.title': '為此開發伺服器命名',
-  'contextPanel.browser.devServers.nameDialog.placeholder': '例如 HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': '儲存於本機連接埠 {port}。',
-  'contextPanel.browser.devServers.nameDialog.reset': '重設',
-  'contextPanel.browser.devServers.nameDialog.save': '儲存',
-  'contextPanel.browser.devServers.configure': '設定開發伺服器',
-  'contextPanel.browser.devServers.settings.title': '開發伺服器',
-  'contextPanel.browser.devServers.settings.filtersTab': '篩選器',
-  'contextPanel.browser.devServers.settings.hiddenTab': '已隱藏',
-  'contextPanel.browser.devServers.settings.namesTab': '名稱',
-  'contextPanel.browser.devServers.settings.filtersHint': '每行一條規則；開頭的 ! 隱藏相符項目。項：field=value、field~part、field!=value 或單獨欄位表示存在。欄位：port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd。',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} 條無效規則',
-  'contextPanel.browser.devServers.settings.matchCount': '顯示 {visible}/{total}',
-  'contextPanel.browser.devServers.settings.hiddenCount': '已隱藏 {count} 個',
-  'contextPanel.browser.devServers.settings.noHidden': '沒有隱藏的連接埠',
-  'contextPanel.browser.devServers.settings.noNames': '沒有命名的連接埠',
-  'contextPanel.browser.devServers.settings.show': '顯示',
-  'contextPanel.browser.devServers.settings.showPort': '顯示連接埠 {port}',
-  'contextPanel.browser.devServers.settings.showAll': '全部顯示',
-  'contextPanel.browser.devServers.settings.clearName': '移除連接埠 {port} 的名稱',
-  'contextPanel.browser.devServers.settings.rulesLabel': '規則',
-  'contextPanel.browser.devServers.settings.inspectLabel': '檢視',
-  'contextPanel.browser.devServers.settings.appendRule': '將 {field} 加入規則',
-  'contextPanel.browser.devServers.settings.expandServer': '顯示連接埠 {port} 的欄位',
-  'contextPanel.browser.devServers.settings.noServers': '沒有可檢視的伺服器',
-  'contextPanel.browser.devServers.settings.resize': '調整對話方塊大小',
-  'contextPanel.browser.devServers.settings.manualHidden': '手動隱藏',
-  'contextPanel.browser.devServers.settings.hiddenByRules': '被規則隱藏',
-  'contextPanel.browser.devServers.settings.byRule': '被規則隱藏：{rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': '不符合任何 keep 規則',
-  'contextPanel.browser.devServers.settings.namePlaceholder': '此連接埠的名稱',
-  'contextPanel.browser.devServers.settings.namePort': '為連接埠 {port} 命名',
   'sidebarFilesTree.menu.openInDefaultApp': '以預設應用程式開啟',
   'sessions.sidebar.header.displayMode.showChats': '顯示聊天區段',
   'sessions.scheduledTasks.editor.useDefaults.label': '使用工作階段預設值',
@@ -4157,6 +4219,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.editor.worktree.hint': '每次執行都會建立自己的 worktree 與分支。',
   'sessions.scheduledTasks.editor.check.label': '僅在以下條件下執行',
   'sessions.scheduledTasks.editor.check.hint': '每次執行前先在專案資料夾中執行此命令。如果它沒有任何輸出或以結束代碼 1 結束，就略過本次執行；否則會將其輸出附加到提示詞中。',
+  'sessions.scheduledTasks.editor.checkOnChange.label': '如果輸出與上次傳送提示詞時相同，就略過',
   'sessions.scheduledTasks.editor.worktree.baseBranch.label': '來源分支',
   'sessions.scheduledTasks.editor.worktree.cleanup.label': '執行結束後清理 worktree',
   'sessions.scheduledTasks.editor.worktree.cleanup.hint': '執行結束後會移除 worktree 及其分支。',

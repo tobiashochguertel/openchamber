@@ -1,3 +1,4 @@
+import { tourI18n } from './tour.i18n';
 import type { I18nKey } from './en';
 import { settingsDict } from './pt-BR.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
@@ -11,20 +12,25 @@ import { routingI18n } from './routing.i18n';
 import { pluginPanelI18n } from './plugin-panel.i18n';
 import { surfacePanelI18n } from './surface-panel.i18n';
 import { fileArtifactsI18n } from './file-artifacts.i18n';
+import { imageViewerI18n } from './image-viewer.i18n';
 import { fileContentSearchI18n } from './file-content-search.i18n';
+import { fileDownloadsI18n } from './file-downloads.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
+import { mcpAppsI18n } from './mcp-apps.i18n';
 import { browserAuthI18n } from './browser-auth.i18n';
 import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { connectLinkHeadersI18n } from './connect-link-headers.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
 import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
 import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
+import { folderGoneI18n } from './folder-gone.i18n';
+import { windowTransparencyFailureI18n } from './window-transparency-failure.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
 import { sessionNoticesI18n } from './session-notices.i18n';
 import { settingsHintsI18n } from './settings-hints.i18n';
@@ -33,12 +39,17 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { scheduledTaskProjectsI18n } from './scheduled-task-projects.i18n';
 import { machineUsageI18n } from './machine-usage.i18n';
 import { openCodeProxyI18n } from './opencode-proxy.i18n';
+import { workStatusAccountsI18n } from './work-status-accounts.i18n';
+import { workStatusLayoutI18n } from './work-status-layout.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
+import { usageAccountSourceI18n } from './usage-account-source.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
 import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
+import { openCodeVoiceI18n } from './opencode-voice.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
 import { accountPagesI18n } from './account-pages.i18n';
@@ -52,6 +63,7 @@ import { opencodeToolOutputI18n } from './opencode-tool-output.i18n';
 import { agentStatusI18n } from './agent-status.i18n';
 import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
+import { pendingSteerI18n } from './pending-steer.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
 import { machinesInWindowI18n } from './machines-in-window.i18n';
@@ -62,6 +74,7 @@ import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { squadI18n } from './squad.i18n';
 import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
@@ -87,6 +100,7 @@ import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
 import { chatExchangeI18n } from './chat-exchange.i18n';
+import { pinnedRowI18n } from './pinned-row.i18n';
 import { integrateConflictI18n } from './integrate-conflict.i18n';
 import { workflowsI18n } from './workflows.i18n';
 import { workflowsPanelI18n } from './workflows-panel.i18n';
@@ -170,6 +184,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.projectAction.active': 'Ação do projeto em execução',
   ...settingsDict,
   ...selectionApprovalI18n['pt-BR'],
+  ...pendingSteerI18n['pt-BR'],
   'gitView.context.configure': 'Configurar repositório',
   'gitView.context.description': 'Remotos que a identidade do repositório não alcança e acesso para submódulos e Git LFS. As identidades ficam nas configurações do Git.',
   'gitView.context.needsAttention': 'Requer atenção',
@@ -242,6 +257,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.publish.cancelled': 'Push cancelado. Nada foi enviado.',
   'gitView.publish.succeeded': 'Push feito',
   ...linearIssuePickerI18n['pt-BR'],
+  ...tourI18n['pt-BR'],
   ...machineWorkI18n['pt-BR'],
   ...referencePickerI18n['pt-BR'],
   ...repositoryDiscussionsI18n['pt-BR'],
@@ -252,20 +268,25 @@ export const dict: Record<I18nKey, string> = {
   ...pluginPanelI18n['pt-BR'],
   ...surfacePanelI18n['pt-BR'],
   ...fileArtifactsI18n['pt-BR'],
+  ...imageViewerI18n['pt-BR'],
   ...fileContentSearchI18n['pt-BR'],
+  ...fileDownloadsI18n['pt-BR'],
   ...fileEditorAidsI18n['pt-BR'],
   ...htmlRenderI18n['pt-BR'],
+  ...mcpAppsI18n['pt-BR'],
   ...browserAuthI18n['pt-BR'],
   ...accountLoginI18n['pt-BR'],
   ...documentToolbarI18n['pt-BR'],
   ...uiBlocksI18n['pt-BR'],
-  ...updateDialogCanaryI18n['pt-BR'], ...updateIdleI18n['pt-BR'], ...machineUpdateI18n['pt-BR'],
+  ...updateDialogCanaryI18n['pt-BR'], ...updateIdleI18n['pt-BR'], ...connectLinkHeadersI18n['pt-BR'], ...machineUpdateI18n['pt-BR'],
   ...aboutReleaseNotesI18n['pt-BR'],
   ...themePackageI18n['pt-BR'],
   ...connectionUnavailableI18n['pt-BR'],
   ...partLoadFailedI18n['pt-BR'],
   ...updateCheckErrorsI18n['pt-BR'],
   ...secretRequestI18n['pt-BR'],
+  ...folderGoneI18n['pt-BR'],
+  ...windowTransparencyFailureI18n['pt-BR'],
   ...questionsInChatI18n['pt-BR'],
   ...sessionNoticesI18n['pt-BR'],
   ...settingsHintsI18n['pt-BR'],
@@ -274,12 +295,17 @@ export const dict: Record<I18nKey, string> = {
   ...sessionWarmingI18n['pt-BR'],
   ...sessionCostI18n['pt-BR'],
   ...connectionHeartbeatI18n['pt-BR'],
+  ...scheduledTaskProjectsI18n['pt-BR'],
   ...machineUsageI18n['pt-BR'],
   ...openCodeProxyI18n['pt-BR'],
+  ...workStatusAccountsI18n['pt-BR'],
+  ...workStatusLayoutI18n['pt-BR'],
   ...compactionSettingsI18n['pt-BR'],
+  ...usageAccountSourceI18n['pt-BR'],
   ...heapSnapshotI18n['pt-BR'],
   ...consoleBudgetsI18n['pt-BR'],
   ...imageToolI18n['pt-BR'],
+  ...openCodeVoiceI18n['pt-BR'],
   ...sharePagesI18n['pt-BR'],
   ...receivedPagesI18n['pt-BR'],
   ...accountPagesI18n['pt-BR'],
@@ -302,6 +328,7 @@ export const dict: Record<I18nKey, string> = {
   ...worktreeArchiveI18n['pt-BR'],
   ...operatorChildrenI18n['pt-BR'],
   ...leadI18n['pt-BR'],
+  ...squadI18n['pt-BR'],
   ...syncedItemsI18n['pt-BR'],
   ...omniSearchI18n['pt-BR'],
   ...overviewI18n['pt-BR'],
@@ -327,6 +354,7 @@ export const dict: Record<I18nKey, string> = {
   ...markdownGithubI18n['pt-BR'],
   ...autocompleteScopeI18n['pt-BR'],
   ...chatExchangeI18n['pt-BR'],
+  ...pinnedRowI18n['pt-BR'],
   ...integrateConflictI18n['pt-BR'],
   ...workflowsI18n['pt-BR'],
   ...workflowsPanelI18n['pt-BR'],
@@ -358,6 +386,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.message.context.codeCommentFile": "Comentário sobre {file}",
   'chat.message.context.chatQuote': 'Citação de uma mensagem anterior',
   'chat.message.context.showQuoteSource': 'Mostrar na mensagem original',
+  'chat.message.context.jumpToUserMessage': 'Ir para a mensagem do usuário',
   'chat.message.context.fileQuote': 'Seleção de {file}',
   'chat.chatInput.chatQuoteContextRemove': 'Remover citações do chat',
   'chat.chatInput.contextPreview.edit': 'Editar comentário',
@@ -398,7 +427,9 @@ export const dict: Record<I18nKey, string> = {
   "common.language.turkish": "Turco",
   "common.language.arabic": "Árabe",
   "common.language.hebrew": "Hebraico",
+  "common.language.italian": "Italiano",
   "common.language.dutch": "Holandês",
+  "common.language.galician": "Galego",
   "common.revealPath.finder": "Mostrar no Finder",
   "common.revealPath.fileExplorer": "Abrir no File Explorer",
   "common.revealPath.fileManager": "Abrir no gerenciador de arquivos",
@@ -665,6 +696,8 @@ export const dict: Record<I18nKey, string> = {
   "sessions.scheduledTasks.editor.targetHint": "Espera na fila de mensagens até a sessão ficar ociosa. Os padrões mantêm a seleção da sessão de destino.",
   "sessions.scheduledTasks.editor.targetLoadFailed": "Não foi possível carregar as sessões deste projeto.",
   "sessions.scheduledTasks.editor.targetRetry": "Tentar novamente",
+  "sessions.scheduledTasks.editor.chatsCatalogFailed": "Não foi possível carregar os modelos e agentes de Conversas.",
+  "sessions.scheduledTasks.editor.projectRemoved": "Este projeto foi removido, então não é possível carregar seus modelos e agentes.",
   "sessions.scheduledTasks.editor.targetRequired": "Selecione uma sessão de destino.",
   "sessions.scheduledTasks.editor.target.search": "Buscar sessões",
   "sessions.scheduledTasks.editor.target.empty": "Este projeto não tem sessões.",
@@ -795,6 +828,7 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.activity.chatsEmpty": "Ainda não há conversas.",
   "sessions.sidebar.timeline.noSessionsYet": "Ainda sem sessões",
   "chat.chatInput.chooseProject": "Escolher projeto",
+  "chat.chatInput.noProject": "Sem projeto",
   "sessions.sidebar.header.projectDisplay.label": "Exibir projetos",
   "sessions.sidebar.header.projectDisplay.all": "Todos os projetos",
   "sessions.sidebar.header.listGrouping.label": "Sessões",
@@ -967,8 +1001,6 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.dialogs.deleteFolder.withManySubfolders": "\"{folderName}\" será excluída junto com {count} subpastas. As sessões dentro dela não serão excluídas.",
   "sessions.sidebar.dialogs.deleteFolder.withContentsNoSubfolders": "\"{folderName}\" será excluída. As sessões dentro dela não serão excluídas.",
   "sessions.sidebar.dialogs.deleteFolder.single": "\"{folderName}\" será excluída permanentemente.",
-  "sessions.sidebar.dialogs.deleteResult.singleFailedToDelete": "Não foi possível excluir {count} sessão.",
-  "sessions.sidebar.dialogs.deleteResult.manyFailedToDelete": "Não foi possível excluir {count} sessões.",
   "sessions.sidebar.dialogs.deleteResult.removedFromDate": "Se excluíram todas as sessões de {dateLabel}.",
   "sessions.sidebar.dialogs.deleteResult.tryAgain": "Volte a tentar em um momento.",
   "sessions.sidebar.dialogs.worktreeDelete.descriptionNoLinked": "Esta ação remove o worktree selecionado.",
@@ -991,6 +1023,7 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.session.unshare.error": "Não é possível parar de compartilhar a sessão",
   "sessions.sidebar.session.delete.success": "Sessão excluída",
   "sessions.sidebar.session.delete.error": "Não foi possível excluir a sessão",
+  "sessions.sidebar.session.delete.undo": "Desfazer",
   "sessions.sidebar.session.archive.success": "Sessão arquivada",
   "sessions.sidebar.session.archive.undo": "Desfazer",
   "sessions.sidebar.session.archive.error": "Não foi possível arquivar a sessão",
@@ -1003,18 +1036,19 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.group.pr.mergeable": "Se pode fazer merge",
   "sessions.sidebar.group.pr.mergeState": "Status de merge: {state}",
   "sessions.sidebar.group.pr.status.merged": "Merge aplicado",
-  "sessions.sidebar.group.pr.status.readyToMerge": "Pronto para merge",
-  "sessions.sidebar.group.pr.status.open": "PR aberta",
-  "sessions.sidebar.group.mr.status.open": "MR aberto",
-  "sessions.sidebar.group.pr.status.mergeConflicts": "Conflitos de merge",
-  "sessions.sidebar.group.pr.status.mergeBlocked": "Merge bloqueado",
-  "sessions.sidebar.group.pr.status.checksFailing": "Checks falhando",
-  "sessions.sidebar.group.pr.status.checksRunning": "Checks em execução",
-  "sessions.sidebar.group.issue.status.open": "Issue aberta",
+  "sessions.sidebar.group.pr.status.readyToMerge": "Pronto",
+  "sessions.sidebar.group.pr.status.open": "Aberta",
+  "sessions.sidebar.group.mr.status.open": "Aberto",
+  "sessions.sidebar.group.pr.status.mergeConflicts": "Conflitos",
+  "sessions.sidebar.group.pr.status.mergeBlocked": "Bloqueado",
+  "sessions.sidebar.group.pr.status.checksFailing": "Falhando",
+  "sessions.sidebar.group.pr.status.checksRunning": "Executando",
+  "sessions.sidebar.group.issue.status.open": "Aberta",
   "sessions.sidebar.group.issue.status.completed": "Concluída",
   "sessions.sidebar.group.issue.status.notPlanned": "Não planejada",
-  "sessions.sidebar.group.pr.status.draft": "PR de rascunho",
-  "sessions.sidebar.group.mr.status.draft": "MR de rascunho",
+  "sessions.sidebar.group.issue.status.duplicate": "Duplicada",
+  "sessions.sidebar.group.pr.status.draft": "Rascunho",
+  "sessions.sidebar.group.mr.status.draft": "Rascunho",
   "sessions.sidebar.group.pr.status.closed": "Fechada",
   "sessions.sidebar.group.empty.noArchivedSessions": "Não há sessões archivadas ainda.",
   "sessions.sidebar.group.empty.noSessionsInWorkspace": "Ainda não há sessões neste workspace.",
@@ -1045,7 +1079,6 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.folderItem.deleteArchivedInFolderAria": "Excluir sessões archivadas em pasta {folderName}",
   "sessions.sidebar.folderItem.deleteFolderAria": "Excluir pasta {folderName}",
   "sessions.sidebar.folderItem.emptyFolder": "Esvaziar pasta",
-  "sessions.sidebar.sessionDialogs.ok": "Aceptar",
   "sessions.sidebar.sessionDialogs.linkedSessionSingle": "Sessão vinculada",
   "sessions.sidebar.sessionDialogs.linkedSessionPlural": "Sessões vinculadas",
   "sessions.sidebar.sessionDialogs.delete.note": "Os diretórios de worktree permanecem intactos. As subsessões vinculadas às sessões selecionadas também serão excluídas.",
@@ -1077,6 +1110,7 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.sessionDialogs.worktree.pathUnavailable": "Caminho de worktree não disponível.",
   "sessions.sidebar.sessionDialogs.worktree.uncommittedWarning": "As alterações sem commit serão perdidas.",
   "sessions.sidebar.sessionDialogs.worktree.uncommittedCheckFailedWarning": "Não foi possível verificar as alterações sem commit. Elas serão perdidas.",
+  "sessions.sidebar.sessionDialogs.worktree.unpushedSubmodulesWarning": "Os commits sem push de {paths} serão perdidos.",
   "sessions.sidebar.sessionDialogs.actions.deleteRemoteBranch": "Excluir branch remota",
   "sessions.sidebar.sessionDialogs.actions.remoteBranchInfoUnavailable": "Informações de branch remota indisponíveis",
   "sessions.sidebar.sessionDialogs.actions.deleteLocalBranch": "Excluir branch local",
@@ -1260,6 +1294,7 @@ export const dict: Record<I18nKey, string> = {
   "gitView.history.renderDiffAnyway": "Renderizar mesmo assim",
   "gitView.history.title": "Histórico",
   "gitView.history.refresh": "Atualizar",
+  "gitView.list.title": "Lista",
   "gitView.graph.title": "Grafo",
   "gitView.integrate.checking": "Verificando…",
   "gitView.integrate.cherryPickAbortedToast": "Cherry-pick abortado",
@@ -1324,6 +1359,9 @@ export const dict: Record<I18nKey, string> = {
   "gitView.stashes.description": "Save, restore, and clean up Git stashes for this repository.",
   "gitView.stashes.empty.list": "No stashes yet.",
   "gitView.stashes.empty.search": "No matching stashes.",
+  "gitView.stashes.hashActions.multipleStashes": "Drop e Pop não estão disponíveis enquanto houver mais de um stash na lista. Apply restaura as alterações e mantém o stash.",
+  "gitView.stashes.hashActions.gitTooOld": "Drop e Pop precisam do Git 2.33.1 ou posterior; este Git é {version}. Apply restaura as alterações e mantém o stash.",
+  "gitView.stashes.hashActions.gitVersionUnknown": "Drop e Pop não estão disponíveis porque não foi possível ler a versão do Git. É necessário Git 2.33.1 ou posterior; Apply restaura as alterações e mantém o stash.",
   "gitView.stashes.includeUntrackedHint": "Untracked files are included automatically.",
   "gitView.stashes.fileCount": "{count} files",
   "gitView.stashes.fileCountLoading": "counting files...",
@@ -1647,6 +1685,8 @@ export const dict: Record<I18nKey, string> = {
   "walkthrough.export.menuAria": "Exportar percurso",
   "walkthrough.blocked.noModel.title": "Nenhum modelo pequeno disponível",
   "walkthrough.blocked.noModel.description": "Entre em um provedor de modelos para gerar uma revisão.",
+  "walkthrough.blocked.trustRequired.title": "Confiança na pasta necessária",
+  "walkthrough.blocked.trustRequired.description": "O OpenChamber não pode ler modelos em {directory} até você confiar na configuração dele. Confie na pasta e tente novamente.",
   "walkthrough.blocked.emptyDiff.title": "Nada para revisar",
   "walkthrough.blocked.emptyDiff.description": "Ainda não há mudanças neste escopo.",
   "walkthrough.blocked.contextTooSmall.title": "Este diff é grande demais para o modelo atual",
@@ -2063,6 +2103,19 @@ export const dict: Record<I18nKey, string> = {
   'diffView.reviewDialog.actions.starting': 'Iniciando...',
   'diffView.reviewDialog.toast.noSessionDirectory': 'O diretório da sessão está indisponível',
   'diffView.reviewDialog.toast.startFailed': 'Falha ao iniciar o fluxo de revisão',
+  'voice.chat.mode': 'Conversa',
+  'voice.chat.starting': 'Iniciando…',
+  'voice.chat.speaking': 'Você está falando',
+  'voice.chat.reading': 'O agente fala',
+  'voice.chat.working': 'O agente trabalha',
+  'voice.chat.failed': 'Falha de áudio. Tente novamente.',
+  'voice.chat.paused': 'Microfone desligado',
+  'voice.chat.listening': 'Ouvindo · Envio automático',
+  'voice.chat.stop': 'Parar agente',
+  'voice.chat.mute': 'Silenciar',
+  'voice.chat.resume': 'Retomar',
+  'voice.chat.end': 'Encerrar',
+  'voice.chat.switchHere': 'Falar aqui',
   'chat.dictation.start': 'Iniciar ditado',
   'chat.dictation.overlayAria': 'Ditado',
   'chat.dictation.downloadingModel': 'Baixando o modelo de fala...',
@@ -2111,6 +2164,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.extensionWait.title': 'Aguardando {title}',
   'chat.extensionWait.status.waking': 'acordando o agente',
   'chat.extensionWait.actions.stop': 'Parar de esperar',
+  'chat.extensionWait.actions.stopAll': 'Parar todas',
   'chat.extensionWait.toast.stopFailed': 'Não foi possível contatar o servidor para parar de esperar. Tente novamente.',
   'chat.draftDirtyNotice.tooltip': 'Você tem alterações sem commit nesta branch.\nUma nova sessão pode entrar em conflito com elas. Talvez seja melhor fazer commit delas primeiro ou usar outro worktree.',
   'chat.draftDirtyNotice.label': 'Alterações sem commit',
@@ -2563,6 +2617,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.promptNavigator.aria": "Navegação de prompts",
   "chat.promptNavigator.currentPrompt": "Prompt atual",
   "chat.promptNavigator.loadMore": "Carregar mais prompts",
+  "chat.promptNavigator.searchPlaceholder": "Buscar prompts...",
+  "chat.promptNavigator.emptySearch": "Nenhum prompt correspondente",
   "chat.timeline.relative.justNow": "agora mesmo",
   "chat.timeline.relative.minutesAgo": "há {count}m",
   "chat.timeline.relative.hoursAgo": "há {count}h",
@@ -2574,12 +2630,10 @@ export const dict: Record<I18nKey, string> = {
   "chat.timeline.empty.session": "Ainda não há mensagens nesta sessão",
   "chat.timeline.noTextContent": "[Não há conteúdo de texto]",
   "chat.timeline.actions.title": "Ações",
-  "chat.timeline.actions.revertFromHere": "Reverter daqui",
   "chat.timeline.actions.forkFromHere": "Criar uma branch daqui",
   "chat.timeline.actions.previousTurn": "Turno anterior",
   "chat.timeline.actions.latest": "Último",
   "chat.timeline.help.clickMessage": "Clique em um mensagem para rolar até ela na conversa",
-  "chat.timeline.help.undoToPoint": "Desfazer até este ponto (o texto da mensagem preencherá a entrada)",
   "chat.timeline.help.createSessionFromHere": "Criar uma nova sessão daqui",
   "chat.statusRow.todo.status.inProgress": "Em andamento",
   "chat.statusRow.todo.status.pending": "Pendente",
@@ -2605,6 +2659,11 @@ export const dict: Record<I18nKey, string> = {
   "chat.revert.toast.redo": "Refeito",
   "chat.revert.toast.restored": "Todas as mensagens restauradas",
   "chat.revert.toast.filesUnchanged": "Chat revertido. Os arquivos não foram alterados.",
+  "chat.revert.actions.conversationOnly": "Voltar apenas a conversa",
+  "chat.revert.actions.conversationAndFiles": "Voltar a conversa e os arquivos",
+  "chat.revert.toast.stagedFiles": "Já há uma reversão de arquivos pendente nesta sessão ou em um subagente. Desfaça a reversão ou envie uma nova mensagem antes de voltar apenas a conversa.",
+  "chat.revert.toast.cascade": "Esta ação afeta subagentes. O OpenCode não pode voltar várias conversas ao mesmo tempo com segurança.",
+  "chat.revert.toast.unsupported": "Este servidor OpenCode não permite voltar apenas a conversa.",
   "chat.revert.toast.failed": "Não foi possível reverter para essa mensagem",
   "chat.toast.opencodeRestartInterrupted.title": "Conversa interrompida",
   "chat.toast.opencodeRestartInterrupted.description": "O OpenCode foi reiniciado enquanto uma resposta ainda estava em andamento. Envie uma mensagem para continuar.",
@@ -2638,7 +2697,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.commandAutocomplete.command.scheduleTaskDescription": "Defina uma tarefa agendada por meio de um diálogo guiado.",
   "chat.chatInput.toast.craftGoalFailed": "Não foi possível iniciar a criação do Goal",
   "chat.chatInput.toast.scheduleTaskFailed": "Não foi possível iniciar a configuração da tarefa agendada",
-  "chat.commandAutocomplete.command.catchUpDescription": "Retome o contexto: o que você estava fazendo e por onde continuar.",
+  "chat.commandAutocomplete.command.catchUpDescription": "Em um novo chat, veja o trabalho em andamento. Em um chat existente, o agente pode enviar alterações, fechar PRs e issues e marcar o chat como concluído.",
   "chat.commandAutocomplete.command.debugDescription": "Investigação guiada da causa raiz de um bug antes de propor uma correção.",
   "chat.commandAutocomplete.command.weighDescription": "Compare 2-3 abordagens com seus prós e contras e uma recomendação antes de decidir.",
   'chat.commandAutocomplete.command.btwDescription': 'Faça uma pergunta paralela em uma sessão filha temporária sem desviar este chat.',
@@ -2721,10 +2780,11 @@ export const dict: Record<I18nKey, string> = {
   "chat.questionCard.noLongerPending": "Esta pergunta não está mais aguardando uma resposta.",
   "chat.questionCard.tryAgain": "Tente novamente em instantes.",
   "chat.textSelection.toast.noProject": "Não foi encontrado projeto para esta sessão",
+  "chat.textSelection.toast.remoteNotesUnavailable": "Não há aqui um projeto correspondente para salvar esta nota",
   "chat.textSelection.toast.addToNotesFailed": "Não foi possível adicionar às notas",
+  "chat.textSelection.toast.addToNotesTooLong": "A seleção ultrapassa {limit} caracteres. Selecione menos texto.",
   "chat.textSelection.toast.addToNotesSuccess": "Texto selecionado adicionado às notas",
   "chat.textSelection.toast.addToNotesSummaryFailed": "Não foi possível resumir a seleção; o texto selecionado foi adicionado às notas",
-  "chat.textSelection.actions.addToInput": "Citar",
   "chat.textSelection.actions.read": "Ler",
   "chat.textSelection.actions.stopReading": "Parar",
   "chat.textSelection.actions.comment": "Comentar",
@@ -2734,7 +2794,6 @@ export const dict: Record<I18nKey, string> = {
   "chat.textSelection.comment.save": "Salvar comentário",
   "chat.textSelection.comment.attachFailed": "Não foi possível anexar o comentário. Encurte-o ou remova outro contexto anexado e tente novamente.",
   "chat.textSelection.actions.addToNotes": "Adicionar às notas",
-  "chat.textSelection.title.addToCurrentChat": "Adicionar ao chat atual",
   "chat.textSelection.title.saveInsightToNotes": "Salvar texto selecionado em notas",
   "chat.messageBody.actions.revertAria": "Voltar para esta mensagem",
   "chat.messageBody.actions.revert": "Voltar daqui",
@@ -2755,6 +2814,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.messageBody.toast.copied": "Copiado para a área de transferência",
   "chat.messageBody.actions.savingImage": "Salvando imagem...",
   "chat.messageBody.actions.saveAsImage": "Salvar como imagem",
+  "chat.messageBody.actions.copyAsImage": "Copiar como imagem",
+  "chat.messageBody.actions.saveAndCopyAsImage": "Salvar e copiar imagem",
   "chat.messageSelection.action": "Selecionar mensagens",
   "chat.messageSelection.count": "Selecionadas: {count}",
   "chat.messageSelection.empty": "Nada selecionado",
@@ -2762,6 +2823,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.messageSelection.copyMarkdown": "Copiar Markdown",
   "chat.messageSelection.copyMarkdownShort": "Markdown",
   "chat.messageSelection.saveImage": "Salvar imagem",
+  "chat.messageSelection.copyImage": "Copiar imagem",
+  "chat.messageSelection.saveAndCopyImage": "Salvar e copiar imagem",
   "chat.messageSelection.saveImageShort": "Imagem",
   "chat.messageSelection.selectPrompt": "Selecionar prompt",
   "chat.messageSelection.selectAnswer": "Selecionar resposta",
@@ -2786,6 +2849,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.messageBody.tts.stopSpeaking": "Parar de falar",
   "chat.messageBody.tts.readAloud": "Ler em voz alta",
   "chat.messageBody.tts.readAloudWithProvider": "Ler em voz alta (voz {provider})",
+  "chat.messageBody.tts.nothingToRead": "Não há nada para ler em voz alta. Blocos de código e links são ignorados.",
   "planView.tts.readAloud": "Ler plano em voz alta",
   "planView.tts.stopSpeaking": "Parar de falar",
   "filesView.tts.readAloud": "Ler arquivo em voz alta",
@@ -2794,15 +2858,22 @@ export const dict: Record<I18nKey, string> = {
   "chat.messageBody.toast.savePlanFailed": "Não foi possível salvar o plano",
   "chat.messageBody.toast.planSaved": "Plano salvo",
   "chat.messageBody.toast.imageSaved": "Imagem salva",
+  "chat.messageBody.toast.imageCopied": "Imagem copiada",
+  "chat.messageBody.toast.imageSavedAndCopied": "Imagem salva e copiada",
+  "chat.messageBody.toast.imageCopyFailed": "Não foi possível copiar a imagem para a área de transferência",
+  "chat.messageBody.toast.imageSavedCopyFailed": "Imagem salva, mas não foi possível copiá-la para a área de transferência",
   "chat.messageBody.toast.generateImageFailed": "Não foi possível gerar a imagem",
   "chat.chatInput.actions.commands": "Comandos",
   "chat.chatInput.actions.attachFiles": "Anexar arquivos",
+  "chat.chatInput.actions.takePhoto": "Tirar foto",
   "chat.chatInput.actions.addAttachment": "Adicionar adjunto",
   "chat.chatInput.actions.modelAgentSettings": "Configurações de modelo e agente",
   "chat.chatInput.actions.sendMessageAria": "Enviar mensagem",
   "chat.chatInput.actions.queueMessageAria": "Colocar mensagem na fila",
   "chat.chatInput.actions.stopGeneratingAria": "Parar geração",
   "chat.chatInput.placeholder.shell": "Digite um comando de shell...",
+  "chat.chatInput.agentStatus.nextMessage": "A próxima mensagem vai para {agent}",
+  "chat.chatInput.agentStatus.selected": "Agente selecionado: {agent}",
   "chat.chatInput.placeholder.chat": "Planeje, construa ou pergunte. @ para mencionar, $ para habilidades, / para comandos",
   "chat.chatInput.placeholder.chatCompact": "Planeje, construa ou pergunte",
   "chat.chatInput.placeholder.selectSession": "Selecione ou crie uma sessão para começar a conversar",
@@ -2829,6 +2900,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.toast.skillLoadFailed": "A habilidade \"{skill}\" não carregou do servidor MCP dela. Verifique nas Configurações se o servidor está conectado e envie novamente.",
   "chat.chatInput.toast.noModelSelected": "Selecione um provedor e um modelo antes de enviar.",
   "chat.chatInput.toast.clipboardAttachFailed": "Não foi possível anexar a imagem da área de transferência",
+  "chat.chatInput.toast.photoAttachFailed": "Não foi possível ler a foto",
   "chat.chatInput.toast.clipboardTextAttachFailed": "Não foi possível anexar o texto colado como arquivo",
   "chat.chatInput.largeTextPaste.title": "Texto grande detectado",
   "chat.chatInput.largeTextPaste.attach": "Anexar como arquivo",
@@ -2844,6 +2916,9 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.toast.imagesSentAsPathsForTextModel": "{model} não lê imagens. A mensagem vai passar um caminho de arquivo para {files}.",
   "chat.chatInput.toast.textModelImageSaveFailed": "Não foi possível salvar {files} para o agente abrir. A mensagem não foi enviada. Tente novamente ou escolha um modelo que consiga ler esses arquivos.",
   "chat.chatInput.toast.imageCopySaveFailed": "Não foi possível salvar {files}.",
+  "chat.chatInput.uploading": "Enviando",
+  "chat.chatInput.toast.fileSaveFailed": "Não foi possível enviar {files}. Tente novamente.",
+  "chat.chatInput.toast.uploadLimit": "O servidor recusou o envio (413). Escolha um arquivo menor ou aumente o limite de envio no servidor ou no proxy reverso.",
   "chat.chatInput.toast.someFilesSkipped": "Alguns arquivos foram omitidos:\n{summary}",
   "chat.chatInput.toast.sharedFileTooLarge": "muito grande",
   "chat.chatInput.toast.sharedFileBatchLimit": "limite de tamanho do compartilhamento",
@@ -2865,6 +2940,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.draftPicker.searchBranches": "Buscar branches...",
   "chat.chatInput.draftPicker.noProjectsFound": "Nenhum projeto encontrado.",
   "chat.chatInput.draftPicker.addProject": "Adicionar projeto…",
+  "chat.chatInput.draftPicker.noBranchesFound": "Nenhuma branch ou worktree encontrada.",
   "chat.chatInput.worktrees": "Worktrees",
   "chat.chatInput.worktreeQuick": "Worktree rápido",
   "chat.chatInput.worktreeCustom": "Novo worktree…",
@@ -2980,6 +3056,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.modelControls.customPrompt": "Prompt personalizado",
   "chat.modelControls.selectModel": "Selecionar modelo",
   "chat.modelControls.thinking": "Pensando",
+  "chat.modelControls.copyId": "Copiar ID do modelo",
+  "chat.modelControls.idCopied": "ID do modelo copiado",
   "chat.modelControls.inheritedVariantTooltip": "Pensando: {variant}, padrão deste modelo",
   "chat.modelControls.rememberedVariantTooltip": "Pensando: {variant}, último valor usado com este modelo",
   "chat.modelControls.default": "Padrão",
@@ -3549,6 +3627,7 @@ export const dict: Record<I18nKey, string> = {
   "updateDialog.fallback.runAsRoot": "Execute no servidor como root:",
   "updateDialog.error.npmPermissionDenied": "Não é possível gravar em {directory}.",
   "updateDialog.desktopHostInstall": "OpenChamber {version} está disponível. Atualize no computador em que ele roda.",
+  "updateDialog.containerInstall": "OpenChamber {version} está disponível. Este servidor roda em um contêiner, e o OpenChamber não consegue confirmar que ele voltará a iniciar após uma atualização. Atualize-o no computador que executa o contêiner: baixe ou crie uma imagem com a nova versão e recrie o contêiner. Se o OpenChamber foi instalado dentro do contêiner com um gerenciador de pacotes, instale a nova versão com esse gerenciador usando docker exec e depois execute docker restart.",
   "updateDialog.openCodeTooOld": "O OpenChamber {version} precisa do OpenCode {required}. Este servidor tem a {current}. Atualize o OpenCode primeiro.",
   "updateDialog.actions.copyCommand": "Copiar comando",
   "updateDialog.actions.copied": "Copiado!",
@@ -3725,13 +3804,16 @@ export const dict: Record<I18nKey, string> = {
   "common.duration.secondsCompact": "{seconds}s",
   "common.duration.minutesSecondsCompact": "{minutes}m {seconds}s",
   "common.duration.hoursMinutesCompact": "{hours}h {minutes}m",
+  "common.duration.daysHoursCompact": "{days} d {hours} h",
   "contextFileOpen.failure.tooLarge": "{name} é grande demais para abrir",
   "contextFileOpen.failure.tooLargeDetail": "Mais de {count} linhas · {size}",
   "contextFileOpen.failure.tooLargeSize": "Mais de {limit} · {size}",
   "contextFileOpen.failure.missing": "{name} não foi encontrado",
   "contextFileOpen.failure.unreadable": "Não foi possível abrir {name}",
+  "contextFileOpen.failure.ambiguous": "Mais de um arquivo corresponde a {name}",
   "quota.window.5h": "5 horas",
-  "quota.window.7d": "Limite de 7 dias",
+  "quota.reset.inDuration": "em {duration}",
+  "quota.reset.lessThanMinute": "menos de um minuto",
   "quota.window.extraUsage": "Uso adicional",
   "quota.window.weekly": "Semanal",
   "quota.window.daily": "Diário",
@@ -3788,20 +3870,32 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.subagent.needsPermission': 'precisa de permissão',
   'chat.workStatus.subagent.askedQuestion': 'fez uma pergunta',
   'chat.workStatus.section.contextBreakdown': 'Fontes de contexto',
-  'chat.workStatus.breakdown.skills': 'Habilidades',
   'chat.workStatus.breakdown.pinnedNote': 'nota',
   'chat.workStatus.breakdown.unpin': 'Desafixar do contexto',
   'chat.workStatus.breakdown.pinnedPlan': 'plano',
-  'chat.workStatus.breakdown.memory': 'Memória do agente',
   'chat.workStatus.breakdown.pinnedKnowledgeSingle': '{count} fixado',
   'chat.workStatus.breakdown.pinnedKnowledgePlural': '{count} fixados',
-  'chat.workStatus.breakdown.mcp': 'Servidores MCP',
   'chat.workStatus.action.openChanges': 'Abrir alterações',
   'chat.workStatus.action.openGit': 'Abrir painel do Git',
   'chat.workStatus.action.openPr': 'Abrir pull request',
   'chat.workStatus.action.openMr': 'Abrir merge request',
   'chat.workStatus.action.openSubagent': 'Abrir {name}',
   'chat.workStatus.section.usage': 'Uso',
+  'chat.workStatus.usage.limitReset.session': 'Redefinições de 5 horas disponíveis',
+  'chat.workStatus.usage.limitReset.weekly': 'Redefinições semanais disponíveis',
+  'chat.workStatus.usage.limitReset.model': 'Redefinições de {model} disponíveis',
+  'chat.workStatus.usage.limitReset.general': 'Redefinições de limite disponíveis',
+  'chat.workStatus.usage.limitReset.until': 'até {date}',
+  'chat.workStatus.usage.limitReset.use': 'Usar uma redefinição agora',
+  'chat.workStatus.usage.limitReset.confirm.title': 'Usar uma redefinição de limite?',
+  'chat.workStatus.usage.limitReset.confirm.session': '{provider} devolve seu limite de 5 horas ao máximo na hora. Isso gasta uma redefinição e não pode ser desfeito.',
+  'chat.workStatus.usage.limitReset.confirm.weekly': '{provider} devolve seu limite semanal ao máximo na hora. Isso gasta uma redefinição e não pode ser desfeito.',
+  'chat.workStatus.usage.limitReset.confirm.model': '{provider} devolve o uso semanal gasto com {model}. Isso gasta uma redefinição e não pode ser desfeito.',
+  'chat.workStatus.usage.limitReset.confirm.general': '{provider} devolve seus limites ao máximo na hora. Isso gasta uma redefinição e não pode ser desfeito.',
+  'chat.workStatus.usage.limitReset.confirm.action': 'Usar redefinição',
+  'chat.workStatus.usage.limitReset.used': 'Redefinição de limite usada',
+  'chat.workStatus.usage.limitReset.useFailed': 'Não foi possível usar a redefinição de limite',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Não foi possível confirmar a redefinição de limite',
   'chat.workStatus.section.telemetry': 'Estatísticas do turno',
   'chat.workStatus.telemetry.previousTurn': 'Turno anterior',
   'chat.workStatus.telemetry.previousTurnRate': 'Turno anterior · {rate}',
@@ -3950,6 +4044,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.permissionCard.alwaysAllow': 'Permitir sempre',
   'chat.permissionCard.alwaysAllowPatterns': 'Sempre: {patterns}',
   'chat.permissionCard.deny': 'Negar',
+  'chat.permissionCard.denyReasonPlaceholder': 'Diga ao agente o que fazer em vez disso (opcional)',
   'chat.permissionCard.replaceAll': 'Substitui todas as ocorrências',
   'chat.compaction.running': 'Compactando a conversa',
   'chat.compaction.completed': 'Conversa compactada',
@@ -4117,39 +4212,6 @@ export const dict: Record<I18nKey, string> = {
   'contextPanel.browser.devServers.hide': 'Ocultar a porta {port} desta lista',
   'contextPanel.browser.devServers.showHiddenSingle': 'Mostrar {count} porta oculta',
   'contextPanel.browser.devServers.showHiddenPlural': 'Mostrar {count} portas ocultas',
-  'contextPanel.browser.devServers.name': 'Nomear a porta {port}',
-  'contextPanel.browser.devServers.nameDialog.title': 'Nomear este servidor de desenvolvimento',
-  'contextPanel.browser.devServers.nameDialog.placeholder': 'ex.: HedgeDoc',
-  'contextPanel.browser.devServers.nameDialog.hint': 'Salvo para a porta {port} nesta máquina.',
-  'contextPanel.browser.devServers.nameDialog.reset': 'Redefinir',
-  'contextPanel.browser.devServers.nameDialog.save': 'Salvar',
-  'contextPanel.browser.devServers.configure': 'Configurar servidores de desenvolvimento',
-  'contextPanel.browser.devServers.settings.title': 'Servidores de desenvolvimento',
-  'contextPanel.browser.devServers.settings.filtersTab': 'Filtros',
-  'contextPanel.browser.devServers.settings.hiddenTab': 'Ocultos',
-  'contextPanel.browser.devServers.settings.namesTab': 'Nomes',
-  'contextPanel.browser.devServers.settings.filtersHint': 'Uma regra por linha; um ! inicial oculta as correspondências. Termos: campo=valor, campo~parte, campo!=valor ou um campo sozinho para presença. Campos: port, command, url, announced, docker, docker.name, docker.image, docker.id, docker.label.<key>, forward, forward.host, forward.port, source, project, commandLine, cwd.',
-  'contextPanel.browser.devServers.settings.invalidCount': '{count} regras inválidas',
-  'contextPanel.browser.devServers.settings.matchCount': '{visible} de {total} exibidos',
-  'contextPanel.browser.devServers.settings.hiddenCount': '{count} ocultos',
-  'contextPanel.browser.devServers.settings.noHidden': 'Sem portas ocultas',
-  'contextPanel.browser.devServers.settings.noNames': 'Sem portas nomeadas',
-  'contextPanel.browser.devServers.settings.show': 'Mostrar',
-  'contextPanel.browser.devServers.settings.showPort': 'Mostrar a porta {port}',
-  'contextPanel.browser.devServers.settings.showAll': 'Mostrar tudo',
-  'contextPanel.browser.devServers.settings.clearName': 'Remover nome da porta {port}',
-  'contextPanel.browser.devServers.settings.rulesLabel': 'Regras',
-  'contextPanel.browser.devServers.settings.inspectLabel': 'Inspecionar',
-  'contextPanel.browser.devServers.settings.appendRule': 'Adicionar {field} às regras',
-  'contextPanel.browser.devServers.settings.expandServer': 'Mostrar campos da porta {port}',
-  'contextPanel.browser.devServers.settings.noServers': 'Sem servidores para inspecionar',
-  'contextPanel.browser.devServers.settings.resize': 'Redimensionar diálogo',
-  'contextPanel.browser.devServers.settings.manualHidden': 'Ocultados manualmente',
-  'contextPanel.browser.devServers.settings.hiddenByRules': 'Ocultados por regras',
-  'contextPanel.browser.devServers.settings.byRule': 'oculto pela regra: {rule}',
-  'contextPanel.browser.devServers.settings.noKeepMatch': 'não corresponde a nenhuma regra de inclusão',
-  'contextPanel.browser.devServers.settings.namePlaceholder': 'Nome para esta porta',
-  'contextPanel.browser.devServers.settings.namePort': 'Nomear a porta {port}',
   'sidebarFilesTree.menu.openInDefaultApp': 'Abrir no app padrão',
   'sessions.sidebar.header.displayMode.showChats': 'Mostrar seção de chats',
   'sessions.scheduledTasks.editor.useDefaults.label': 'Usar os padrões de sessão',
@@ -4158,6 +4220,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.editor.worktree.hint': 'Cada execução ganha seu próprio worktree e branch.',
   'sessions.scheduledTasks.editor.check.label': 'Executar só se',
   'sessions.scheduledTasks.editor.check.hint': 'Executa este comando na pasta do projeto antes de cada execução. Se ele não imprimir nada ou sair com código 1, a execução é pulada. Caso contrário, a saída dele é adicionada ao prompt.',
+  'sessions.scheduledTasks.editor.checkOnChange.label': 'Pular se a saída não mudou desde o último prompt enviado',
   'sessions.scheduledTasks.editor.worktree.baseBranch.label': 'Branch de origem',
   'sessions.scheduledTasks.editor.worktree.cleanup.label': 'Limpar o worktree após a execução',
   'sessions.scheduledTasks.editor.worktree.cleanup.hint': 'O worktree e seu branch são removidos quando a execução termina.',
