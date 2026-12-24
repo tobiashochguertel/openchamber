@@ -1,5 +1,5 @@
 diff --git c/packages/web/server/lib/github/provider.ts w/packages/web/server/lib/github/provider.ts
-index 9075355ec2..7c81eec537 100644
+index 97e65f5bef..21c57d88e1 100644
 --- c/packages/web/server/lib/github/provider.ts
 +++ w/packages/web/server/lib/github/provider.ts
 @@ -200,7 +200,8 @@ export function createProvider({

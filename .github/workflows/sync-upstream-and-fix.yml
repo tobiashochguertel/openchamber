@@ -54,7 +54,6 @@ env:
 
     packages/ui/src/lib/browser/hiddenDevServers.ts
     packages/web/server/lib/github/provider.ts
-    packages/web/server/lib/dev-servers/routes.js
     packages/web/server/lib/dev-servers/routes.ts
     packages/web/server/lib/dev-servers/routes.test.js
     bun.lock

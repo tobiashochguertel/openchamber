@@ -1,5 +1,5 @@
 diff --git c/packages/docs/content/docs/preview.mdx w/packages/docs/content/docs/preview.mdx
-index 2b945be5a6..af752bee24 100644
+index 9e94c2b76e..283d9bc7ba 100644
 --- c/packages/docs/content/docs/preview.mdx
 +++ w/packages/docs/content/docs/preview.mdx
 @@ -11,6 +11,8 @@ When you start a dev server, OpenChamber can open it right inside the app instea
@@ -10,7 +10,7 @@ index 2b945be5a6..af752bee24 100644
 +
  A dev server also opens automatically when:
  
- - you press **Open preview** on a local address in the terminal
+ - you press **Preview** on a local address in the terminal
 diff --git c/packages/ui/src/components/browser/BrowserEmptyState.tsx w/packages/ui/src/components/browser/BrowserEmptyState.tsx
 index f11ecc3f9c..b4d8d71dc0 100644
 --- c/packages/ui/src/components/browser/BrowserEmptyState.tsx
@@ -369,10 +369,10 @@ index 4b36f8bd97..b03a4415b3 100644
    listeners.add(listener);
    return () => { listeners.delete(listener); };
 diff --git c/packages/ui/src/lib/i18n/messages/ar.ts w/packages/ui/src/lib/i18n/messages/ar.ts
-index d56a7c6ed0..81fa5e6cdb 100644
+index 4bf3d7df68..a4a9b93d6f 100644
 --- c/packages/ui/src/lib/i18n/messages/ar.ts
 +++ w/packages/ui/src/lib/i18n/messages/ar.ts
-@@ -3985,6 +3985,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4065,6 +4065,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'إخفاء المنفذ {port} من هذه القائمة',
    'contextPanel.browser.devServers.showHiddenSingle': 'إظهار {count} منفذ مخفي',
    'contextPanel.browser.devServers.showHiddenPlural': 'إظهار {count} منافذ مخفية',
@@ -413,10 +413,10 @@ index d56a7c6ed0..81fa5e6cdb 100644
    'sessions.sidebar.header.displayMode.showChats': 'إظهار قسم المحادثات',
    'sessions.scheduledTasks.editor.useDefaults.label': 'استخدام الإعدادات الافتراضية للجلسة',
 diff --git c/packages/ui/src/lib/i18n/messages/de.ts w/packages/ui/src/lib/i18n/messages/de.ts
-index 99bd0602cf..c4e45752bf 100644
+index bb48866fb5..9918fdde3c 100644
 --- c/packages/ui/src/lib/i18n/messages/de.ts
 +++ w/packages/ui/src/lib/i18n/messages/de.ts
-@@ -4115,6 +4115,39 @@ export const dict = {
+@@ -4209,6 +4209,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': 'Port {port} in dieser Liste ausblenden',
    'contextPanel.browser.devServers.showHiddenSingle': '{count} ausgeblendeten Port anzeigen',
    'contextPanel.browser.devServers.showHiddenPlural': '{count} ausgeblendete Ports anzeigen',
@@ -457,10 +457,10 @@ index 99bd0602cf..c4e45752bf 100644
    'sessions.sidebar.header.displayMode.showChats': 'Chat-Bereich anzeigen',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Sitzungsstandards verwenden',
 diff --git c/packages/ui/src/lib/i18n/messages/en.ts w/packages/ui/src/lib/i18n/messages/en.ts
-index 44e8f39f41..a6f3b32b71 100644
+index b8ad084d83..b678a00ac5 100644
 --- c/packages/ui/src/lib/i18n/messages/en.ts
 +++ w/packages/ui/src/lib/i18n/messages/en.ts
-@@ -4117,6 +4117,39 @@ export const dict = {
+@@ -4211,6 +4211,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': 'Hide port {port} from this list',
    'contextPanel.browser.devServers.showHiddenSingle': 'Show {count} hidden port',
    'contextPanel.browser.devServers.showHiddenPlural': 'Show {count} hidden ports',
@@ -501,10 +501,10 @@ index 44e8f39f41..a6f3b32b71 100644
    'sessions.sidebar.header.displayMode.showChats': 'Show chats section',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Use session defaults',
 diff --git c/packages/ui/src/lib/i18n/messages/es.ts w/packages/ui/src/lib/i18n/messages/es.ts
-index 12a3dfb936..bda2097909 100644
+index d7b75e7fed..457ec6ba90 100644
 --- c/packages/ui/src/lib/i18n/messages/es.ts
 +++ w/packages/ui/src/lib/i18n/messages/es.ts
-@@ -4118,6 +4118,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4212,6 +4212,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'Ocultar el puerto {port} de esta lista',
    'contextPanel.browser.devServers.showHiddenSingle': 'Mostrar {count} puerto oculto',
    'contextPanel.browser.devServers.showHiddenPlural': 'Mostrar {count} puertos ocultos',
@@ -545,10 +545,10 @@ index 12a3dfb936..bda2097909 100644
    'sessions.sidebar.header.displayMode.showChats': 'Mostrar sección de chats',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Usar los valores predeterminados de sesión',
 diff --git c/packages/ui/src/lib/i18n/messages/fr.ts w/packages/ui/src/lib/i18n/messages/fr.ts
-index 3d5b4284e6..1cd3069130 100644
+index 10b6c51d97..edd40a44e6 100644
 --- c/packages/ui/src/lib/i18n/messages/fr.ts
 +++ w/packages/ui/src/lib/i18n/messages/fr.ts
-@@ -4117,6 +4117,39 @@ export const dict: LocaleDictionary = {
+@@ -4211,6 +4211,39 @@ export const dict: LocaleDictionary = {
    'contextPanel.browser.devServers.hide': 'Masquer le port {port} de cette liste',
    'contextPanel.browser.devServers.showHiddenSingle': 'Afficher {count} port masqué',
    'contextPanel.browser.devServers.showHiddenPlural': 'Afficher {count} ports masqués',
@@ -589,10 +589,10 @@ index 3d5b4284e6..1cd3069130 100644
    'sessions.sidebar.header.displayMode.showChats': 'Afficher la section des chats',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Utiliser les valeurs par défaut des sessions',
 diff --git c/packages/ui/src/lib/i18n/messages/he.ts w/packages/ui/src/lib/i18n/messages/he.ts
-index 4ddb8eb680..ecf791b596 100644
+index 4139e175a0..af906ee87d 100644
 --- c/packages/ui/src/lib/i18n/messages/he.ts
 +++ w/packages/ui/src/lib/i18n/messages/he.ts
-@@ -3984,6 +3984,39 @@ export const dict = {
+@@ -4064,6 +4064,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': 'הסתר את פורט {port} מהרשימה',
    'contextPanel.browser.devServers.showHiddenSingle': 'הצג פורט מוסתר {count}',
    'contextPanel.browser.devServers.showHiddenPlural': 'הצג {count} פורטים מוסתרים',
@@ -633,10 +633,10 @@ index 4ddb8eb680..ecf791b596 100644
    'sessions.sidebar.header.displayMode.showChats': 'הצג את מקטע הצ\'אטים',
    'sessions.scheduledTasks.editor.useDefaults.label': 'השתמש בברירות המחדל של ההפעלה',
 diff --git c/packages/ui/src/lib/i18n/messages/ja.ts w/packages/ui/src/lib/i18n/messages/ja.ts
-index 555ae3ba23..051254dd4a 100644
+index 971747502f..e98473c18f 100644
 --- c/packages/ui/src/lib/i18n/messages/ja.ts
 +++ w/packages/ui/src/lib/i18n/messages/ja.ts
-@@ -4117,6 +4117,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4211,6 +4211,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'ポート {port} をこの一覧から隠す',
    'contextPanel.browser.devServers.showHiddenSingle': '隠したポート {count} 件を表示',
    'contextPanel.browser.devServers.showHiddenPlural': '隠したポート {count} 件を表示',
@@ -677,10 +677,10 @@ index 555ae3ba23..051254dd4a 100644
    'sessions.sidebar.header.displayMode.showChats': 'チャットセクションを表示',
    'sessions.scheduledTasks.editor.useDefaults.label': 'セッションの既定値を使う',
 diff --git c/packages/ui/src/lib/i18n/messages/ko.ts w/packages/ui/src/lib/i18n/messages/ko.ts
-index 2e3592b1cc..53ff32a97c 100644
+index d6587f455e..dbf5452803 100644
 --- c/packages/ui/src/lib/i18n/messages/ko.ts
 +++ w/packages/ui/src/lib/i18n/messages/ko.ts
-@@ -4117,6 +4117,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4211,6 +4211,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': '이 목록에서 포트 {port} 숨기기',
    'contextPanel.browser.devServers.showHiddenSingle': '숨긴 포트 {count}개 표시',
    'contextPanel.browser.devServers.showHiddenPlural': '숨긴 포트 {count}개 표시',
@@ -721,10 +721,10 @@ index 2e3592b1cc..53ff32a97c 100644
    'sessions.sidebar.header.displayMode.showChats': '채팅 섹션 표시',
    'sessions.scheduledTasks.editor.useDefaults.label': '세션 기본값 사용',
 diff --git c/packages/ui/src/lib/i18n/messages/nl.ts w/packages/ui/src/lib/i18n/messages/nl.ts
-index c9989e16ec..603a240e92 100644
+index 71f95116a6..167d028803 100644
 --- c/packages/ui/src/lib/i18n/messages/nl.ts
 +++ w/packages/ui/src/lib/i18n/messages/nl.ts
-@@ -4117,6 +4117,39 @@ export const dict = {
+@@ -4212,6 +4212,39 @@ export const dict: LocaleDictionary = {
    'contextPanel.browser.devServers.hide': 'Poort {port} in deze lijst verbergen',
    'contextPanel.browser.devServers.showHiddenSingle': '{count} verborgen poort tonen',
    'contextPanel.browser.devServers.showHiddenPlural': '{count} verborgen poorten tonen',
@@ -765,10 +765,10 @@ index c9989e16ec..603a240e92 100644
    'sessions.sidebar.header.displayMode.showChats': 'Chatsectie tonen',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Standaardinstellingen voor sessies gebruiken',
 diff --git c/packages/ui/src/lib/i18n/messages/pl.ts w/packages/ui/src/lib/i18n/messages/pl.ts
-index 45864987f4..67307e4e2c 100644
+index 67ec4a924b..6ea4db8f3d 100644
 --- c/packages/ui/src/lib/i18n/messages/pl.ts
 +++ w/packages/ui/src/lib/i18n/messages/pl.ts
-@@ -4122,6 +4122,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4216,6 +4216,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'Ukryj port {port} na tej liście',
    'contextPanel.browser.devServers.showHiddenSingle': 'Pokaż ukryte porty: {count}',
    'contextPanel.browser.devServers.showHiddenPlural': 'Pokaż ukryte porty: {count}',
@@ -809,10 +809,10 @@ index 45864987f4..67307e4e2c 100644
    'sessions.sidebar.header.displayMode.showChats': 'Pokaż sekcję czatów',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Używaj domyślnych ustawień sesji',
 diff --git c/packages/ui/src/lib/i18n/messages/pt-BR.ts w/packages/ui/src/lib/i18n/messages/pt-BR.ts
-index 5d8b945c40..38acccd3ce 100644
+index 97b9bb07cd..003502442b 100644
 --- c/packages/ui/src/lib/i18n/messages/pt-BR.ts
 +++ w/packages/ui/src/lib/i18n/messages/pt-BR.ts
-@@ -4118,6 +4118,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4212,6 +4212,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'Ocultar a porta {port} desta lista',
    'contextPanel.browser.devServers.showHiddenSingle': 'Mostrar {count} porta oculta',
    'contextPanel.browser.devServers.showHiddenPlural': 'Mostrar {count} portas ocultas',
@@ -853,10 +853,10 @@ index 5d8b945c40..38acccd3ce 100644
    'sessions.sidebar.header.displayMode.showChats': 'Mostrar seção de chats',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Usar os padrões de sessão',
 diff --git c/packages/ui/src/lib/i18n/messages/tr.ts w/packages/ui/src/lib/i18n/messages/tr.ts
-index 4557ab3e2a..4c0161288c 100644
+index 83420390db..d6d59233a6 100644
 --- c/packages/ui/src/lib/i18n/messages/tr.ts
 +++ w/packages/ui/src/lib/i18n/messages/tr.ts
-@@ -4115,6 +4115,39 @@ export const dict = {
+@@ -4209,6 +4209,39 @@ export const dict = {
    'contextPanel.browser.devServers.hide': '{port} bağlantı noktasını bu listede gizle',
    'contextPanel.browser.devServers.showHiddenSingle': '{count} gizli bağlantı noktasını göster',
    'contextPanel.browser.devServers.showHiddenPlural': '{count} gizli bağlantı noktasını göster',
@@ -897,10 +897,10 @@ index 4557ab3e2a..4c0161288c 100644
    'sessions.sidebar.header.displayMode.showChats': 'Sohbetler bölümünü göster',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Oturum varsayılanlarını kullan',
 diff --git c/packages/ui/src/lib/i18n/messages/uk.ts w/packages/ui/src/lib/i18n/messages/uk.ts
-index a2661d4acd..0652fd73e3 100644
+index d65995796e..5c16a3e790 100644
 --- c/packages/ui/src/lib/i18n/messages/uk.ts
 +++ w/packages/ui/src/lib/i18n/messages/uk.ts
-@@ -4118,6 +4118,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4212,6 +4212,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': 'Сховати порт {port} з цього списку',
    'contextPanel.browser.devServers.showHiddenSingle': 'Показати приховані порти: {count}',
    'contextPanel.browser.devServers.showHiddenPlural': 'Показати приховані порти: {count}',
@@ -941,10 +941,10 @@ index a2661d4acd..0652fd73e3 100644
    'sessions.sidebar.header.displayMode.showChats': 'Показувати розділ чатів',
    'sessions.scheduledTasks.editor.useDefaults.label': 'Використовувати типові налаштування сесії',
 diff --git c/packages/ui/src/lib/i18n/messages/zh-CN.ts w/packages/ui/src/lib/i18n/messages/zh-CN.ts
-index 0a0ebfcd21..8a5875fe47 100644
+index 6f00aaad56..03975c094f 100644
 --- c/packages/ui/src/lib/i18n/messages/zh-CN.ts
 +++ w/packages/ui/src/lib/i18n/messages/zh-CN.ts
-@@ -4118,6 +4118,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4212,6 +4212,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': '从此列表中隐藏端口 {port}',
    'contextPanel.browser.devServers.showHiddenSingle': '显示 {count} 个已隐藏端口',
    'contextPanel.browser.devServers.showHiddenPlural': '显示 {count} 个已隐藏端口',
@@ -985,10 +985,10 @@ index 0a0ebfcd21..8a5875fe47 100644
    'sessions.sidebar.header.displayMode.showChats': '显示聊天分区',
    'sessions.scheduledTasks.editor.useDefaults.label': '使用会话默认设置',
 diff --git c/packages/ui/src/lib/i18n/messages/zh-TW.ts w/packages/ui/src/lib/i18n/messages/zh-TW.ts
-index a12e53ee1a..679aea5f3f 100644
+index 485ce48cdf..c2c52ec671 100644
 --- c/packages/ui/src/lib/i18n/messages/zh-TW.ts
 +++ w/packages/ui/src/lib/i18n/messages/zh-TW.ts
-@@ -4117,6 +4117,39 @@ export const dict: Record<I18nKey, string> = {
+@@ -4211,6 +4211,39 @@ export const dict: Record<I18nKey, string> = {
    'contextPanel.browser.devServers.hide': '從此清單隱藏連接埠 {port}',
    'contextPanel.browser.devServers.showHiddenSingle': '顯示 {count} 個已隱藏連接埠',
    'contextPanel.browser.devServers.showHiddenPlural': '顯示 {count} 個已隱藏連接埠',
