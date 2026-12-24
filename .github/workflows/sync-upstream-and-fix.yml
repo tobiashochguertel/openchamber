@@ -41,7 +41,9 @@ env:
     packages/ui/src/lib/i18n/messages/en.ts
     packages/ui/src/lib/i18n/messages/es.ts
     packages/ui/src/lib/i18n/messages/fr.ts
+    packages/ui/src/lib/i18n/messages/gl.ts
     packages/ui/src/lib/i18n/messages/he.ts
+    packages/ui/src/lib/i18n/messages/it.ts
     packages/ui/src/lib/i18n/messages/ja.ts
     packages/ui/src/lib/i18n/messages/ko.ts
     packages/ui/src/lib/i18n/messages/nl.ts
