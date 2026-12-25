@@ -196,7 +196,11 @@ Git panel's header copies the read's value onto its remotes by name and
 address (`withRepositorySshHostNames`).
 Remote recognition compares the separate SSH address only with SSH remotes,
 using normalized hostname and SSH port. SCP, omitted port and explicit port 22
-have the same default-port identity. An HTTP(S) remote on an SSH-only host
+have the same default-port identity. When nothing else matches, an SSH remote
+on the host of exactly one instance without a separate SSH address belongs to
+that instance whatever its SSH port: GitLab serves SSH on
+`gitlab_shell_ssh_port` (`ssh://git@host:2222/...`), and the server matches an
+SSH remote by hostname, ignoring case but keeping a trailing dot. An HTTP(S) remote on an SSH-only host
 produces neither a provider identity nor a repository link.
 SCP detection excludes URLs with a scheme, because an HTTPS URL also has a
 colon-separated form that can otherwise look like SCP.
@@ -307,6 +311,11 @@ an unexecuted server plan, but never starts its Git process. Planning itself doe
 not mutate the repository. No recovery path plans or executes an operation. This
 includes checkout hydration: a restored reference is queried by ID and never
 resumed automatically.
+
+The optional push in Commit and switch carries its original server visit through
+destination choice, planning, and the final pre-execute durability write. An
+execute request already sent can finish on its server. Its recorded reference
+remains available for read-only recovery if the old visit cannot settle it.
 
 The versioned `sessionStorage` record contains at most 64 references. Each holds
 the operation ID and kind, server runtime identity, repository ID, and SHA-256
@@ -471,6 +480,11 @@ Invariants:
   without dropping the provider, and nothing renders the marker yet. VS Code
   has no OpenChamber event stream and an empty provider list, so it never
   shows extension providers.
+- On window focus, the hook rechecks registered service-login hosts that last
+  reported disconnected. If a status read is already pending, focus requests
+  one follow-up only when that read still reports disconnected. The auth store
+  drops the follow-up if the read or runtime was superseded, or the host was
+  removed. The pending read may have sampled the service before sign-in.
 - A refresh that answers the list already held keeps the held `ordered` and
   `byId` objects (and the auth store keeps an unchanged `identities` array), so
   a reconnect or resume does not rebuild every sidebar row's link matcher.

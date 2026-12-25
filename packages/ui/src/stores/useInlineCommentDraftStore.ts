@@ -16,11 +16,16 @@ export type InlineCommentDraftTarget = {
   sessionKey: string;
 };
 
+type InlineCommentDraftOwner = InlineCommentDraftTarget & { runtimeKey: string };
+
+type NewInlineCommentDraft = Omit<InlineCommentDraft, 'id' | 'createdAt' | 'sessionKey'> & { id?: string };
+
 export interface InlineCommentDraft {
   id: string;
   sessionKey: string;
   source: InlineCommentSource;
   fileLabel: string;
+  diffFileKey?: string;
   startLine: number;
   endLine: number;
   side?: 'original' | 'modified';
@@ -48,13 +53,15 @@ interface InlineCommentDraftState {
 }
 
 interface InlineCommentDraftActions {
-  addDraft: (target: InlineCommentDraftTarget, draft: Omit<InlineCommentDraft, 'id' | 'createdAt' | 'sessionKey'> & { id?: string }, options?: { written?: boolean }) => string | null;
+  addDraft: (target: InlineCommentDraftTarget | InlineCommentDraftOwner, draft: NewInlineCommentDraft, options?: { written?: boolean }) => string | null;
+  restoreWrittenDraft: (owner: InlineCommentDraftOwner, draft: NewInlineCommentDraft) => string | null;
   updateDraft: (target: InlineCommentDraftTarget, draftId: string, updates: Partial<Omit<InlineCommentDraft, 'id' | 'createdAt' | 'sessionKey'>>) => boolean;
+  migrateCommitDraftLabels: (target: InlineCommentDraftOwner, hash: string, legacyPaths: ReadonlyMap<string, string>) => void;
   removeDraft: (target: InlineCommentDraftTarget, draftId: string) => void;
   clearDrafts: (target: InlineCommentDraftTarget) => void;
   getDrafts: (target: InlineCommentDraftTarget) => InlineCommentDraft[];
   consumeDrafts: (target: InlineCommentDraftTarget) => InlineCommentDraft[];
-  restoreDrafts: (target: InlineCommentDraftTarget, drafts: InlineCommentDraft[]) => void;
+  restoreDrafts: (target: InlineCommentDraftTarget | InlineCommentDraftOwner, drafts: InlineCommentDraft[]) => void;
   getDraftCount: (target: InlineCommentDraftTarget) => number;
   hasDrafts: (target: InlineCommentDraftTarget) => boolean;
   clearSessionDrafts: (runtimeKey: string, directory: string, sessionId: string) => void;
@@ -82,6 +89,15 @@ export const getInlineCommentDraftKey = (runtimeKey: string, directory: string, 
 
 const getCurrentKey = (target: InlineCommentDraftTarget): string | null =>
   getInlineCommentDraftKey(getRuntimeKey(), target.directory, target.sessionKey);
+
+const getOwnerKey = (target: InlineCommentDraftTarget | InlineCommentDraftOwner): string | null =>
+  'runtimeKey' in target ? getInlineCommentDraftKey(target.runtimeKey, target.directory, target.sessionKey) : getCurrentKey(target);
+
+export const diffDraftFileKey = (directory: string, path: string, readable = true) =>
+  JSON.stringify([directory, readable, path]);
+
+export const isUnresolvedDiffDraft = (draft: Pick<InlineCommentDraft, 'source' | 'fileLabel' | 'diffFileKey'>) =>
+  draft.source === 'diff' && draft.diffFileKey === undefined && draft.fileLabel.includes('\\');
 
 const serializedEntryBytes = (key: string, value: unknown): number =>
   encoder.encode(`${JSON.stringify(key)}:${JSON.stringify(value)}`).byteLength;
@@ -140,6 +156,7 @@ const persistedDraftSchema = z.object({
   sessionKey: z.string(),
   source: z.enum(['diff', 'plan', 'file', 'preview-annotation', 'terminal', 'pr-comment', 'pr-check', 'chat-quote', 'file-quote']),
   fileLabel: z.string(),
+  diffFileKey: z.string().optional(),
   startLine: z.number(),
   endLine: z.number(),
   side: z.enum(['original', 'modified']).optional(),
@@ -256,7 +273,7 @@ export const useInlineCommentDraftStore = create<InlineCommentDraftStore>()(
       (set, get) => ({
         drafts: {},
         addDraft: (target, draft, options) => {
-          const key = getCurrentKey(target);
+          const key = getOwnerKey(target);
           if (!key || (draft.source === 'terminal' && !draft.code.trim())) return null;
           const requestedId = draft.id?.trim();
           const idIsTaken = Boolean(requestedId) && (get().drafts[key] ?? []).some((item) => item.id === requestedId);
@@ -285,6 +302,7 @@ export const useInlineCommentDraftStore = create<InlineCommentDraftStore>()(
           });
           return storedId;
         },
+        restoreWrittenDraft: (owner, draft) => get().addDraft(owner, draft, { written: true }),
         updateDraft: (target, draftId, updates) => {
           const key = getCurrentKey(target);
           if (!key) return false;
@@ -302,6 +320,32 @@ export const useInlineCommentDraftStore = create<InlineCommentDraftStore>()(
             return bounded;
           });
           return accepted;
+        },
+        migrateCommitDraftLabels: (target, hash, legacyPaths) => {
+          const key = getOwnerKey(target);
+          if (!key || target.runtimeKey !== getRuntimeKey() || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash) || !legacyPaths.size) return;
+          set((state) => {
+            const current = state.drafts[key] ?? [];
+            const matchesCommit = (draft: InlineCommentDraft): draft is InlineCommentDraft & { origin: Extract<DiffCommentOrigin, { kind: 'commit' }> } => draft.source === 'diff'
+              && draft.origin?.kind === 'commit' && draft.origin.hash === hash
+              && (draft.origin.directory === undefined || draft.origin.directory === target.directory);
+            const occupied = new Set(current.filter(matchesCommit).map((draft) => draft.fileLabel));
+            let changed = false;
+            const migrated = current.map((draft) => {
+              if (!matchesCommit(draft) || draft.diffFileKey !== undefined) return draft;
+              const path = legacyPaths.get(draft.fileLabel);
+              if (!path || occupied.has(path)) return draft;
+              changed = true;
+              return {
+                ...draft,
+                fileLabel: path,
+                diffFileKey: diffDraftFileKey(target.directory, path),
+                origin: { ...draft.origin, directory: target.directory },
+              };
+            });
+            if (!changed) return state;
+            return boundState(state, { ...state.drafts, [key]: migrated }, key) ?? state;
+          });
         },
         removeDraft: (target, draftId) => {
           const key = getCurrentKey(target);
@@ -332,7 +376,7 @@ export const useInlineCommentDraftStore = create<InlineCommentDraftStore>()(
           return drafts;
         },
         restoreDrafts: (target, draftsToRestore) => {
-          const key = getCurrentKey(target);
+          const key = getOwnerKey(target);
           if (!key || draftsToRestore.length === 0) return;
           set((state) => {
             const current = state.drafts[key] ?? [];

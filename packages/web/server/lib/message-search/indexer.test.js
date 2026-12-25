@@ -661,6 +661,56 @@ describe.skipIf(!open)('message search index', () => {
     expect(new Set(ids).size).toBe(6);
     expect(search('shared', { sessionId: 'a', order: 'asc', limit: 1 })[0].id).toBe('a0');
   });
+
+  it('optimizes FTS once after dropping deleted sessions during backfill', async () => {
+    fake.session('keep');
+    fake.session('drop');
+    fake.user('keep', 'uk', 'kept term');
+    fake.user('drop', 'ud', 'dropped term');
+    await backfill();
+
+    const optimizeSpy = vi.spyOn(store, 'optimizeFts');
+    fake.removeSession('drop');
+    await backfill();
+    expect(optimizeSpy).toHaveBeenCalledTimes(1);
+
+    await backfill();
+    expect(optimizeSpy).toHaveBeenCalledTimes(1);
+    optimizeSpy.mockRestore();
+  });
+
+  it('warns and continues indexing remaining sessions if optimizeFts fails', async () => {
+    fake.session('keep');
+    fake.session('drop');
+    fake.user('keep', 'uk', 'initial kept term');
+    fake.user('drop', 'ud', 'dropped term');
+    await backfill();
+
+    fake.removeSession('drop');
+    fake.user('keep', 'uk2', 'freshly indexed term');
+    fake.touch('keep');
+
+    const warnings = [];
+    indexer.stop();
+    indexer = createMessageSearchIndexer({
+      store: {
+        ...store,
+        optimizeFts: () => {
+          throw new Error('corrupt FTS segment');
+        },
+      },
+      createClient: () => fake.client,
+      pageSize: 2,
+      liveDebounceMs: 0,
+      backfillPauseMs: 0,
+      logger: { warn: (...args) => warnings.push(args.join(' ')) },
+    });
+
+    await backfill();
+
+    expect(warnings.some((line) => line.includes('FTS optimize failed'))).toBe(true);
+    expect(search('freshly')).toHaveLength(1);
+  });
 });
 
 describe('snippets', () => {
@@ -686,6 +736,22 @@ describe('snippets', () => {
   it('centres on the longest word of the query', () => {
     const text = `see github first ${'filler '.repeat(40)} then git rebase later`;
     expect(mark(buildSnippet(text, ['git', 'rebase'], 20))).toContain('[rebase]');
+  });
+
+  it('keeps leading context before the anchor and extends the left edge to a whole word', () => {
+    const text = 'We investigated the root cause of the production outage in detail over several hours and finally found the exact regression in the parser module yesterday afternoon.';
+    expect(mark(buildSnippet(text, ['regression'], 90))).toBe(
+      '…root cause of the production outage in detail over several hours and finally found the exact [regression] in the parser module yesterday afternoon.',
+    );
+
+    const multiTerm = `see github first ${'filler '.repeat(40)} then git rebase later`;
+    expect(mark(buildSnippet(multiTerm, ['git', 'rebase'], 20))).toBe('…filler filler then [git] [rebase] later');
+
+    const leadingWord = 'supercalifragilistic middle words before target here';
+    expect(mark(buildSnippet(leadingWord, ['target'], 25))).toBe('supercalifragilistic middle words before [target] here');
+
+    const longUnspaced = `${'a'.repeat(40)} target`;
+    expect(mark(buildSnippet(longUnspaced, ['target'], 10))).toBe(`…${'a'.repeat(9)} [target]`);
   });
 });
 

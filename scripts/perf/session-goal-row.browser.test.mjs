@@ -10,7 +10,7 @@ import { CdpClient, createPageTarget, launchChrome, reservePort, resolveChrome, 
 import { createFixtureDir, serveFixture } from './fixture-page.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const LOCALES = ['en', 'ar', 'de', 'es', 'fr', 'he', 'ja', 'ko', 'nl', 'pl', 'pt-BR', 'tr', 'uk', 'zh-CN', 'zh-TW'];
+const LOCALES = ['en', 'ar', 'de', 'es', 'fr', 'gl', 'he', 'it', 'ja', 'ko', 'nl', 'pl', 'pt-BR', 'tr', 'uk', 'zh-CN', 'zh-TW'];
 // The app draws in the system font, so the same row measures differently on
 // every host: CI's Ubuntu falls back to DejaVu Sans, a much wider face than the
 // Noto Sans of a developer's Linux. The fixture draws in fonts pdfjs-dist already
@@ -63,6 +63,7 @@ async function createGoalRowFixture() {
     export const setSessionGoalStatus = async () => {};
     export const hasActiveSubagent = () => false;
     export const useGlobalSessionStatusStore = (select) => select({ activeSessionIds: new Set() });
+    export const useGlobalSessionsStore = (select) => select({ entityById: new Map() });
   `);
   const imports = LOCALES.map((locale, index) => `import { dict as d${index} } from '@/lib/i18n/messages/${locale}';`).join('\n');
   writeFileSync(path.join(fixture, 'fixture.tsx'), `
@@ -127,6 +128,7 @@ async function createGoalRowFixture() {
     { find: /^@\/sync\/sync-context$/, replacement: stub },
     { find: /^@\/lib\/sessionGoalActions$/, replacement: stub },
     { find: /^@\/sync\/global-session-status$/, replacement: stub },
+    { find: /^@\/stores\/useGlobalSessionsStore$/, replacement: stub },
   ] }) };
 }
 

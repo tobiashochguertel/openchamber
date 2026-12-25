@@ -1,7 +1,7 @@
 import type { Session } from '@/lib/opencode/model';
 import { sameMultiRunIdentity } from '@/lib/multirun/identity';
 import { streamPerfCount } from '@/stores/utils/streamDebug';
-import type { SessionNode } from '../types';
+import type { SessionNode, WorktreePin } from '../types';
 import { normalizePath } from '../utils';
 import { nodeContainsSessionId, nodeHasPinnedMembershipChange } from './sessionNodeItemUtils';
 import type { SecondaryMeta, SessionNodeItemProps } from './sessionNodeItemProps';
@@ -11,6 +11,10 @@ const areNodeWorktreeRenderSemanticsEqual = (prev: SessionNode, next: SessionNod
   && prev.worktree?.branch === next.worktree?.branch
 );
 
+export const isSameWorktreePin = (prev?: WorktreePin, next?: WorktreePin): boolean => (
+  prev?.directory === next?.directory && prev?.list === next?.list
+);
+
 const getNodeSessionDirectory = (node: SessionNode): string | null => {
   return normalizePath(node.session.directory ?? null);
 };
@@ -18,7 +22,8 @@ const getNodeSessionDirectory = (node: SessionNode): string | null => {
 const isSecondaryMetaEqual = (prev?: SecondaryMeta | null, next?: SecondaryMeta | null): boolean => {
   return (prev?.projectLabel ?? null) === (next?.projectLabel ?? null)
     && (prev?.branchLabel ?? null) === (next?.branchLabel ?? null)
-    && (prev?.inSpace ?? false) === (next?.inSpace ?? false);
+    && (prev?.machineName ?? null) === (next?.machineName ?? null)
+    && (prev?.place ?? null) === (next?.place ?? null);
 };
 
 const getMenuSessionIdFromKey = (props: SessionNodeItemProps): string | null => {
@@ -104,6 +109,7 @@ const sessionNodeItemPropsChange = (prev: SessionNodeItemProps, next: SessionNod
   if (!areNodeWorktreeRenderSemanticsEqual(prev.node, next.node)) return 'node';
   if (prev.depth !== next.depth) return 'depth';
   if (prev.ownsWork !== next.ownsWork) return 'ownsWork';
+  if (!isSameWorktreePin(prev.worktreePin, next.worktreePin)) return 'worktreePin';
   if (prev.groupDirectory !== next.groupDirectory) return 'groupDirectory';
   if (prev.projectId !== next.projectId) return 'projectId';
   if (prev.ownerProjectId !== next.ownerProjectId) return 'ownerProjectId';

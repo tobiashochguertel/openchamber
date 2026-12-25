@@ -11,9 +11,11 @@ height estimates.
 ## Invariants
 
 - Ordered messages establish turn ownership because assistant records have no
-  parent ID. Replies before an opening message stay ungrouped. Windowed
-  projection follows the full projection's opening rules so turn IDs agree;
-  a skipped notice that opens an earlier turn requires the full pass.
+  parent ID. Replies before an opening message stay ungrouped, while a skipped
+  wake notice after a finished reply still opens its turn even before the first
+  user prompt in a partial window. Windowed projection follows the full
+  projection's opening rules so turn IDs agree; a skipped notice that opens an
+  earlier turn requires the full pass.
 - Re-projecting a single turn preserves its first non-assistant record as its
   opener, even when that record is a notice whose preceding answer lies outside
   the input. Full ordered records retain hidden user prompts merged into the
@@ -60,6 +62,18 @@ height estimates.
   live parts, the error and the footer belong to it. A notice or report row
   after the last group does not end it (`liveSegmentOf`): the group keeps its
   live rows until the next group or the answer replaces them.
+- A preview step carries its group key so the engine can match outgoing
+  steps to a group that still shows a preview. Once calls overflow, the
+  incoming steps and their parts replace the outgoing calls in one frame.
+- The running group has three views (`groupView`): the preview of its latest 7
+  rows (the default, header open), every row, and closed. When the preview
+  leaves rows out, a muted control at the end of the group's header line
+  (`more` on the `turn-group` row) says "Show N earlier" and opens every row;
+  with every row shown it says "Show less" and returns to the preview. That choice is the group's
+  `groupAllKey` entry; the group's own key is the header: `false` closes it,
+  also while it runs, and opening it again keeps the `groupAllKey` choice. Once
+  the turn stops running the group reads its own key alone, as every finished
+  group does (no entry: closed, `true`: every row).
 - A turn still running, or the last turn left without an answer, shows its
   latest six items (a group line with its rows, or a standalone row); a turn
   with an answer or a later turn shows none. What is hidden sits
@@ -105,10 +119,14 @@ height estimates.
   `NestedRow` draws its indent and lines. The turn's fold adds no depth: the
   rows it shows stay at the turn's indent, with no side line. Turn rows keep
   that wrapper at depth 0, so a live call joining a group is not remounted.
+  `lineKeys` names those enclosing folds from outside in, so clicking a line
+  closes the corresponding group or reply.
 - `keepEarlierReplies` folds nothing: replaced turns stay whole, with their
   wake rows.
 - A line is unread when its answer finished after `readVisitBaseline`, the view
   watermark from before this visit; the visit's own views do not move it.
+  A tool step's completion time never counts as an answer, even when a new
+  prompt starts another turn while the agent is still working.
   The watermark outlives a remount of the list: leaving ends the visit a task
   later (`endSessionVisitSoon`), and a list that mounts again for the same
   session before that keeps it (`beginSessionVisit`). Ended at once, a session
@@ -122,7 +140,8 @@ height estimates.
   A session result or workflow report the agent picks up while it works is a
   row inside that turn's work (`../attachSyntheticContext.ts`), so the turn
   folds once, at its answer, with the report rows among the folded items. A
-  subagent run report stays with its call.
+  subagent report stays with its launch until the first explicit follow-up.
+  Later reports follow the session result rule.
 - Text is drawn only in the row of the message that wrote it, text holding a
   UI block included, so a message's quote roots are that message's own rows.
   A quote root's stream leaves out the quote roots nested in it
@@ -152,8 +171,16 @@ height estimates.
   MessageBody actually renders, including pages shown in place, so
   estimates describe the content the list measures. Only visible user prompts
   supply sticky headers; notice-opened turns have no prompt to pin.
+- A settled answer is cut once per text part. Its offsets are kept in a `WeakMap` keyed by the part object, with the text they were cut from, so a row build parses only the answers it has not cut before, a part that holds another text is cut again, and the entry goes away with its part.
 
 ## Decisions
+
+### Why reasoning starts at the first visible character
+
+A provider can open and close a reasoning part without sending any text.
+The message bodies, row estimates and group preview all skip invisible
+reasoning before splitting a message into rows. Otherwise an empty trace
+briefly lifts the transcript and pushes a real call out of a full preview.
 
 ### Why turn details are lazy and not eager
 
@@ -161,6 +188,12 @@ Summary, activity and changed files are derived on first read because a long
 transcript mounts only a few rows. Hydrated turn inputs stay fixed and changed
 messages produce another record, so cached getters remain valid; patch parsing
 waits for a finished answer because changed-file details appear only there.
+
+### Why answer cuts are kept per part and not in a bounded cache keyed by text
+
+Every row build asks for the cuts of every settled long answer, in transcript order. A 64-entry map keyed by the text dropped its oldest entry when full, so once the chat held 65 long answers each lookup evicted the entry the next one needed, and every build parsed every answer again: 9.1 ms per build at 65 answers in V8 against 1.3 ms at 64.
+
+A `WeakMap` keyed by the part has no count to outgrow and drops an entry with its part: a build at 200 answers takes 1.6 ms in V8. It relies on a live update keeping the objects of the parts it does not touch (`sync/DOCUMENTATION.md`); a part that comes back as a new object, after a reload or a refetch that changed any part of its message, is parsed once more. The length check runs before the lookup, so short texts take no entry, and the check for footnote and link definitions runs only when a text is cut, so a build that hits the cache scans none of the texts.
 
 ### Why file pills open the turn diff and not a tool-only diff
 
@@ -225,9 +258,25 @@ turns are one line (a report with no reply) or end in one (a report, then
 after some lines and not others: 8, 0, 8 down a run of rows that look alike.
 `turnRows` leaves the gap out when the turn's last row is a line (a notice
 head, a group header, a fold header, or the row of a final message that shows
-nothing) and the next entry opens with a notice.
+nothing) and the next entry opens with a notice, a prompt another session sent
+included, since it is drawn as the same "From session" line.
 The gap stays after an answer's text and before the user's own prompt, where it
 separates something.
+
+### Why a turn a prompt cut into keeps its work in view
+
+A prompt sent while the agent works is admitted between two steps and opens a
+turn, so the turn before it stops being the last one. Its live group then
+closed and its work folded at once: several rows left above the new prompt, the
+chat moved by their height, and a moment later the new turn's first rows pushed
+it back. `buildHistoryEntries` marks that turn `carriesOn` while the session
+works, its last step ended in tool calls, and the turn after it has no finished
+answer; `timelineRows` then treats it like the last turn for the live group and
+the six-item window. It folds when the next turn's answer is complete, a moment
+after that turn's own work folds at the answer's first block: the timeline
+entries read the turn record, which does not carry the text being streamed.
+Folding it at delivery was the old
+behavior; never folding it would leave an answerless turn open for good.
 
 ### Why a record waiting in the inbox is not the last turn
 
@@ -278,6 +327,19 @@ that keeps its key, so comparing it between two builds names that moment
 without reading message state. A stopped turn turns `live` false too, but it
 keeps its window, no row leaves, and nothing plays.
 
+### Why a running group keeps its preview behind a header control and not behind header clicks
+
+The header once cycled the running group through its views: a click opened
+every row, the next closed it, the next opened every row again, so the preview
+never came back, and a close was ignored while the turn ran because the live
+rows drew whatever the header said. A proposal to drop the preview and start
+running groups closed was declined: the preview is how the reader follows the
+work without a click. The header now only closes and reopens, and the peek at
+earlier rows and the way back sit in one control at the end of the header, so
+the reader clicks the same spot to go and to return. It sat in its own row at
+the top of the group first, but that row was a live row: each new call slid
+the group's rows up and the row slid with them and appeared again.
+
 ### Why a summary has five fixed words and not a count per tool
 
 A fold or group line says what the calls did in at most five words, in this
@@ -290,6 +352,32 @@ tool and per MCP name ran past the row and ended in an ellipsis at every
 width, and failures stay inside the steps. A run of only uncounted calls says
 how many steps it took, so a line is never empty.
 
+### Why a fold label moves by its parts and is not replaced whole
+
+A live group or turn line changes with every call ("Ran 1 command" to "Ran 2
+commands · Explored codebase", "Working…" to "Worked · …"), and swapping the
+text made the line flicker and the control after it jump. The maintainer's
+decision is that clauses come and go smoothly but a number changes at once:
+the digits used to roll in masked wheels with a gliding width, written about
+44 frames a second for a value that changes once per call, and the maintainer
+never asked for counters to move. The views describe
+the label as clauses built from the summary's tokens (`ActivityPhrase`: its
+i18n key and count), not from the English text, and `diffFoldLabel`
+(`engine/native/rows/foldLabel.ts`) compares two updates: a count whose
+template keeps its text before the number is the same clause and is swapped
+in place with no motion; a translation that moves the number (`Виконано 1 команду` to
+`Виконано команд: 2`) is a change of words. A new clause is revealed toward the
+line's end behind a 16 px feather with its separator, a clause that leaves
+fades and closes, and new words at the head of the label cross-fade the whole
+label while its width glides. `FoldLabelMotion` draws this in the native DOM on
+one shared frame loop (geometry read once per update, then springs written),
+retargets a running motion when the next update lands instead of queuing it,
+and puts the label's plain markup back when the motion settles, so a resting
+line keeps the parity markup and costs nothing. Reduced motion, a locale
+switch, a first paint and a line outside the document replace the text at once.
+Parsing the English sentence was the alternative and was rejected: it breaks
+in every other locale and in right-to-left text.
+
 ### Why a replaced turn reads like the event that woke it
 
 A line that showed only the reply hid that background work caused the turn and
@@ -299,6 +387,21 @@ answer to the message that opened the exchange is no event: it has a bubble and
 its muted text only. Every fold shows its kind at rest (a stacked sheet with
 what the calls did for a group, the bubble for a reply) and its chevron on hover or when open: chevrons at
 rest on every row filled the transcript.
+
+### Why a wake reply takes the footer and does not join the turn
+
+A lead woken many times wrote a column of short replies, each closing with the
+same model, agent and duration line. A turn whose answer is followed by a wake
+turn (opened by a background event or a prompt another session sent, not the
+user's own prompt, a compaction or the user's reply; in a session that takes its
+prompts from its lead, as `planExchanges` reads it, a prompt from there is the user's) that the same agent, model and variant answer hands its footer on
+(`footerMovesOn` on the entry, `buildHistoryEntries`), so the line shows once at
+the end of the chain. It hands it on only once the wake reply draws a footer of
+its own (a final answer with text, or an error), so a running reply or one that
+ends without text never leaves the chain with none. A different replier keeps both footers: the change is the
+news. The turns themselves stay split: joining them would rewrite the fold,
+the pinned answer, unread landing and the wake lines, all of which assume one
+answer per turn.
 
 ### Why one answer stays whole and not the direct answer too
 

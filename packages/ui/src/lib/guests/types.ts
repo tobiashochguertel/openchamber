@@ -5,9 +5,14 @@ import type {
   GuestBlockContribution,
   GuestCapability,
   GuestCommandContribution,
+  GuestIconPack,
+  GuestInlineWidget,
   GuestLinkAction,
+  GuestSettingsSection,
   GuestSurfaceDock,
+  GuestToolAccent,
   GuestToolContribution,
+  OpenCodePluginOptionField,
   PublicService,
   PublicGuestCapabilities,
   PublicIntegration,
@@ -45,8 +50,10 @@ export type InstalledGuest = {
   statusDefaultExpanded?: boolean;
   statusRequiresProject?: boolean;
   integration?: PublicIntegration;
+  settings?: GuestSettingsSection[];
   filesystem?: string[];
   origins?: string[];
+  urlSchemes?: string[];
   service?: PublicService;
   sourceControl?: PublicSourceControl;
   sessionEvents?: PublicSessionEvents;
@@ -59,14 +66,18 @@ export type InstalledGuest = {
   marks?: true;
   skills?: true;
   opencodePlugin?: true;
+  opencodePluginOptions?: OpenCodePluginOptionField[];
   providerLogos?: Record<string, string>;
+  iconPacks?: GuestIconPack[];
   mentions?: { label: string };
   links?: PublicGuestLinks;
+  inlineWidgets?: PublicGuestInlineWidget[];
   needsConfiguration?: string;
   blocks?: GuestBlockContribution[];
   actions?: GuestActionContribution[];
   commands?: GuestCommandContribution[];
   tools?: GuestToolContribution[];
+  toolAccents?: GuestToolAccent[];
   toolLinkSettings?: Record<string, string>;
   fileEditors?: FileEditorContribution[];
   capabilities: PublicGuestCapabilities;
@@ -74,6 +85,7 @@ export type InstalledGuest = {
   source?: GuestSource;
   path?: string | null;
   enabled?: boolean;
+  notifyEnabled?: boolean;
   folders?: string[];
   origin?: GuestGitOrigin;
   update?: GuestUpdate;
@@ -100,8 +112,22 @@ export type PublicGuestLinks = {
   } | null;
 };
 
+export type PublicGuestInlineWidget = {
+  name: string;
+  args: string[];
+  urls: {
+    origin: string;
+    identifierPattern: string;
+    patterns: Array<{ path: string; query?: { name: string } }>;
+  } | null;
+  widget: GuestInlineWidget | null;
+  content: boolean;
+};
+
 export type GuestCatalog = { guests: InstalledGuest[]; unreadable: UnreadableGuest[]; opencodePlugins: OpenCodePlugins | null };
 
 export type GuestGitOrigin = { url: string; ref?: string };
 
 export type GuestUpdate = { version: string };
+
+export type GuestInstallation = Pick<InstalledGuest, 'storageId' | 'version' | 'revision'>;

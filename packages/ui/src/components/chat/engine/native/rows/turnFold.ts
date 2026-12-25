@@ -1,4 +1,5 @@
 import { shallow } from 'zustand/shallow';
+import { createShimmerSlot } from '@/components/ui/shimmer';
 import { isSessionNoticePart } from '@/lib/opencode/session-notices';
 import { isActivityDescribed, activityDescription } from '../../../components/activityDescription';
 import type { TurnRecord } from '../../../lib/turns/types';
@@ -6,7 +7,16 @@ import { shownPageIdsOf } from '../assistant/assistantRowInput';
 import { el, syncAttribute } from '../dom';
 import type { NativeContext } from '../types';
 import { FoldLineView } from './foldLine';
-import { activityDescriptionNodes } from './lines';
+import type { FoldClauseDom, FoldLabelDom } from './foldLabelMotion';
+import { activityLabel, textClause } from './lines';
+
+const titleClause = (id: string, text: string): FoldClauseDom & { readonly body: HTMLElement } => {
+    const label = el('span', 'shrink-0 text-[var(--tools-title)]');
+    label.textContent = text;
+    return { clause: { id, lead: '', text, frame: '', counts: [] }, lead: null, body: label, counts: [] };
+};
+
+const single = (clause: FoldClauseDom): FoldLabelDom => ({ nodes: [clause.body], clauses: [clause] });
 
 export type TurnFoldInput = {
     turn: TurnRecord;
@@ -21,7 +31,9 @@ export class TurnFoldView {
     private readonly line: FoldLineView;
     private input: TurnFoldInput;
     private context: NativeContext;
-    private label: readonly (string | number | boolean)[] = [];
+    private label: readonly unknown[] = [];
+    private liveHead: HTMLElement | undefined;
+    private readonly shimmer = createShimmerSlot();
 
     constructor(input: TurnFoldInput, context: NativeContext) {
         this.input = input;
@@ -45,31 +57,32 @@ export class TurnFoldView {
         const { i18n } = this.context;
         const description = activityDescription(turn.assistantMessages, calls, i18n.t);
         const hidden = this.input.hiddenItems ?? 0;
-        const title = (text: string) => {
-            const label = el('span', 'shrink-0 text-[var(--tools-title)]');
-            label.textContent = text;
-            return label;
-        };
-        if (!settled || isActivityDescribed(description)) {
-            const { files, countsComplete, labels, summary } = description;
-            const signature = [i18n.locale, settled, hidden, files, countsComplete, summary.additions, summary.deletions, ...labels];
-            if (shallow(this.label, settled ? signature : signature.slice(0, 3))) return;
-            this.label = settled ? signature : signature.slice(0, 3);
-            const nodes = settled
-                ? [title(`${i18n.t('chat.exchange.worked')} ·`), ...activityDescriptionNodes(description, this.context)]
-                : [title(i18n.t('chat.liveActivity.working'))];
-            if (hidden > 0) {
-                const more = el('span', 'shrink-0 opacity-70');
-                more.textContent = `· ${i18n.t('chat.exchange.hiddenSteps', { count: hidden })}`;
-                nodes.push(more);
-            }
-            this.line.replaceContent(...nodes);
-        } else {
-            const text = i18n.t('chat.reasoningTrace.thinking');
-            if (shallow(this.label, [text])) return;
-            this.label = [text];
-            this.line.replaceContent(title(text));
+        const described = !settled || isActivityDescribed(description);
+        const { files, countsComplete, phrases, summary } = description;
+        const signature = described
+            ? [i18n.locale, settled, hidden, ...(settled ? [files, countsComplete, summary.additions, summary.deletions, ...phrases.map((phrase) => phrase.text)] : [])]
+            : [i18n.locale, 'thinking'];
+        if (shallow(this.label, signature)) return;
+        const animate = this.label[0] === i18n.locale;
+        this.label = signature;
+        if (!described) {
+            this.line.showLabel(single(titleClause('thinking', i18n.t('chat.reasoningTrace.thinking'))), animate);
+            this.liveHead = undefined;
+            return;
         }
+        const head = settled ? titleClause('worked', `${i18n.t('chat.exchange.worked')} ·`) : titleClause('working', i18n.t('chat.liveActivity.working'));
+        this.liveHead = settled ? undefined : head.body;
+        const activity = settled ? activityLabel(description, this.context) : { nodes: [], clauses: [] };
+        const nodes: Node[] = [head.body, ...activity.nodes];
+        const clauses: FoldClauseDom[] = [head, ...activity.clauses];
+        if (hidden > 0) {
+            const more = el('span', 'shrink-0 opacity-70');
+            const text = textClause('hidden', null, document.createTextNode(`· ${i18n.t('chat.exchange.hiddenSteps', { count: hidden })}`), `· ${i18n.t('chat.exchange.hiddenSteps')}`, hidden);
+            more.appendChild(text.body);
+            nodes.push(more);
+            clauses.push({ ...text, body: more });
+        }
+        this.line.showLabel({ nodes, clauses }, animate);
     }
 
     private paint(): void {
@@ -77,9 +90,11 @@ export class TurnFoldView {
         syncAttribute(this.element, 'data-live-turn-activity', turn.turnId);
         this.line.sync({ icon: 'stack', failed: false, open: expanded });
         this.syncLabel(turn, shownPageIdsOf(turn), !live);
+        this.shimmer(this.context.toolRows?.clockPaused ? undefined : this.liveHead);
     }
 
     dispose(): void {
+        this.shimmer(undefined);
         this.line.dispose();
     }
 }

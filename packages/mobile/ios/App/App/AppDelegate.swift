@@ -1,5 +1,6 @@
 import UIKit
 import Capacitor
+import CryptoKit
 import GameController
 import UserNotifications
 import WebKit
@@ -98,6 +99,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 /// production. Exposed to the web layer so the server can deliver each device token to
 /// the APNs endpoint that actually knows it (sandbox vs production).
 let apnsEnvironment: String = {
+    #if targetEnvironment(simulator)
+    return "development"
+    #else
     guard let path = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision"),
           let data = FileManager.default.contents(atPath: path),
           // isoLatin1, not ascii/utf8: the profile is a binary CMS envelope around the XML
@@ -107,6 +111,7 @@ let apnsEnvironment: String = {
     }
     let pattern = "<key>aps-environment</key>\\s*<string>development</string>"
     return profile.range(of: pattern, options: .regularExpression) != nil ? "development" : "production"
+    #endif
 }()
 
 /// The key this phone opens end-to-end sealed push text with (base64, 32 bytes).
@@ -130,6 +135,44 @@ let pushSealKey: String = {
     return key
 }()
 
+/// The P-256 key this phone opens `v2.` sealed pushes with, which a server seals to an
+/// OpenChamber account device without ever holding a shared secret. Made once and kept in the
+/// App Group next to the v1 key, where the notification service extension reads it. Nil when
+/// the App Group is unavailable, since the extension could not open anything sealed to it.
+let pushSealPrivateKeyV2: P256.KeyAgreement.PrivateKey? = {
+    let storageKey = "pushSealKeyV2"
+    guard let defaults = UserDefaults(suiteName: "group.com.openchamber.app") else { return nil }
+    if let stored = defaults.string(forKey: storageKey),
+       let raw = Data(base64Encoded: stored),
+       let key = try? P256.KeyAgreement.PrivateKey(rawRepresentation: raw) {
+        return key
+    }
+    let key = P256.KeyAgreement.PrivateKey()
+    defaults.set(key.rawRepresentation.base64EncodedString(), forKey: storageKey)
+    return key
+}()
+
+/// The public half of `pushSealPrivateKeyV2` as JWK JSON (`__OPENCHAMBER_PUSH_SEAL_JWK__`,
+/// mobilePushSealKey.ts), or "" when there is no key.
+let pushSealPublicJwkV2: String = {
+    guard let point = pushSealPrivateKeyV2?.publicKey.x963Representation, point.count == 65 else { return "" }
+    let base64url = { (bytes: Data) -> String in
+        bytes.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+    let jwk = [
+        "kty": "EC",
+        "crv": "P-256",
+        "x": base64url(point.subdata(in: 1..<33)),
+        "y": base64url(point.subdata(in: 33..<65)),
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: jwk, options: [.sortedKeys]),
+          let text = String(data: data, encoding: .utf8) else { return "" }
+    return text
+}()
+
 /// Bridge subclass (referenced from Main.storyboard) whose job is to expose native-only
 /// facts to the web layer as document-start user scripts. These run before any page JS,
 /// so consumers always see them — injecting later from the scene lifecycle raced the
@@ -141,6 +184,8 @@ let pushSealKey: String = {
 /// capacitorDidLoad() runs after that swap but before loadWebView() starts the initial page load.
 class BridgeViewController: CAPBridgeViewController {
     private var keyboardObservers: [NSObjectProtocol] = []
+    private var pageLoadObserver: NSKeyValueObservation?
+    private var windowControlsInsets = UIEdgeInsets.zero
 
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
@@ -157,12 +202,14 @@ class BridgeViewController: CAPBridgeViewController {
         let source = """
         window.__OPENCHAMBER_APNS_ENV__ = '\(apnsEnvironment)';
         window.__OPENCHAMBER_PUSH_KEY__ = '\(pushSealKey)';
+        window.__OPENCHAMBER_PUSH_SEAL_JWK__ = '\(pushSealPublicJwkV2)';
         window.__OPENCHAMBER_HARDWARE_KEYBOARD__ = \(attached ? "true" : "false");
         """
         webView?.configuration.userContentController.addUserScript(
             WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
         observeHardwareKeyboard()
+        observeWindowControls()
         // App-local plugin: iOS Shortcuts / Siri new-session requests (ShortcutRequests.swift).
         bridge?.registerPluginInstance(ShortcutRequestsPlugin())
         bridge?.registerPluginInstance(RuntimeWebSocketPlugin())
@@ -170,6 +217,10 @@ class BridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(KeepAwakePlugin())
         bridge?.registerPluginInstance(SharedFilesPlugin())
         bridge?.registerPluginInstance(PushBannersPlugin())
+        bridge?.registerPluginInstance(PushSealDevicesPlugin())
+        bridge?.registerPluginInstance(AccountKeyPlugin())
+        bridge?.registerPluginInstance(PictureSavePlugin())
+        bridge?.registerPluginInstance(VoiceConversationPlugin())
         restrictBridgeToMainFrame()
     }
 
@@ -203,6 +254,15 @@ class BridgeViewController: CAPBridgeViewController {
         }
     }
 
+    /// The status bar plugin lowers the web view by the status bar's height minus its own top
+    /// inset after every resize. A windowed iPad app lies below the status bar, so that left
+    /// an empty strip above the page.
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard traitCollection.userInterfaceIdiom == .pad, let bounds = view.superview?.bounds, view.frame != bounds else { return }
+        view.frame = bounds
+    }
+
     /// Re-read GameController and push the current answer to the web layer.
     /// Also called when the app returns to the foreground — a keyboard can be
     /// attached or detached while backgrounded, with no notification delivered.
@@ -231,10 +291,78 @@ class BridgeViewController: CAPBridgeViewController {
         """)
     }
 
+    /// iPadOS draws the window buttons of a windowed app over its top corner and reports them
+    /// only through the corner-adapted safe area, which CSS cannot read. The page gets the
+    /// room they take on each side as `--oc-window-controls-left/right`; its top rows step
+    /// aside by it. Both are 0 in full screen and on iPhone.
+    private func observeWindowControls() {
+        guard #available(iOS 26.0, *), traitCollection.userInterfaceIdiom == .pad, let webView else { return }
+        let probe = WindowControlsProbe { [weak self] in self?.updateWindowControlsInsets() }
+        probe.isHidden = true
+        probe.translatesAutoresizingMaskIntoConstraints = false
+        webView.addSubview(probe)
+        let region = webView.layoutGuide(for: .safeArea(cornerAdaptation: .horizontal))
+        NSLayoutConstraint.activate([
+            probe.leadingAnchor.constraint(equalTo: region.leadingAnchor),
+            probe.trailingAnchor.constraint(equalTo: region.trailingAnchor),
+            probe.topAnchor.constraint(equalTo: region.topAnchor),
+            probe.bottomAnchor.constraint(equalTo: region.bottomAnchor),
+        ])
+        // A loaded or reloaded page starts without the values.
+        pageLoadObserver = webView.observe(\.isLoading) { [weak self] webView, _ in
+            if !webView.isLoading { self?.publishWindowControlsInsets() }
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func updateWindowControlsInsets() {
+        guard let webView else { return }
+        let adapted = webView.edgeInsets(for: .safeArea(cornerAdaptation: .horizontal))
+        let plain = webView.safeAreaInsets
+        // The horizontal region also avoids the rounded corners of the window and the screen.
+        // Only the buttons lower the top of the vertical one, and they take the wider side.
+        let vertical = webView.edgeInsets(for: .safeArea(cornerAdaptation: .vertical))
+        let left = adapted.left - plain.left
+        let right = adapted.right - plain.right
+        var insets = UIEdgeInsets.zero
+        if vertical.top > plain.top {
+            if left >= right { insets.left = left } else { insets.right = right }
+        }
+        guard insets != windowControlsInsets else { return }
+        windowControlsInsets = insets
+        publishWindowControlsInsets()
+    }
+
+    private func publishWindowControlsInsets() {
+        webView?.evaluateJavaScript("""
+        document.documentElement.style.setProperty('--oc-window-controls-left', '\(windowControlsInsets.left)px');
+        document.documentElement.style.setProperty('--oc-window-controls-right', '\(windowControlsInsets.right)px');
+        """)
+    }
+
     deinit {
         for observer in keyboardObservers {
             NotificationCenter.default.removeObserver(observer)
         }
+    }
+}
+
+/// Follows a layout region through constraints, so it lays out whenever the region changes,
+/// also when the window buttons come or go without the window changing size.
+private final class WindowControlsProbe: UIView {
+    private let onLayout: () -> Void
+
+    init(onLayout: @escaping () -> Void) {
+        self.onLayout = onLayout
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout()
     }
 }
 

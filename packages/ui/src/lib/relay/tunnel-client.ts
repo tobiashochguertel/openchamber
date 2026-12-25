@@ -10,7 +10,6 @@ import {
   type TunnelWsOpenPayload,
 } from './protocol';
 import {
-  chunkPayload,
   createFragmentAssembler,
   createOutboundFrameBatcher,
   createStreamIdAllocator,
@@ -30,9 +29,12 @@ import {
   isStreamAbortPayload,
   isWsClosePayload,
   normalizeTunnelRequest,
+  sendTunnelRequestBody,
+  type TunnelRequestInit,
 } from './tunnel-payloads';
 import { markAmbiguousTransportFailure } from './transport-error';
 import { getClientPlatform } from '../platform';
+import { delay } from '../timing/delay';
 import { version as appVersion } from '../../../package.json';
 
 const EMPTY_PAYLOAD = new Uint8Array(0);
@@ -60,6 +62,7 @@ const abortError = (): DOMException => new DOMException('The operation was abort
 
 export interface TunnelWireSocket {
   readonly readyState: number;
+  readonly bufferedAmount?: number;
   send(data: string | ArrayBuffer | Uint8Array): void;
   close(code?: number, reason?: string): void;
   onopen: (() => void) | null;
@@ -73,6 +76,9 @@ const wrapNativeWebSocket = (ws: WebSocket): TunnelWireSocket => {
   const wire: TunnelWireSocket = {
     get readyState() {
       return ws.readyState;
+    },
+    get bufferedAmount() {
+      return ws.bufferedAmount;
     },
     send(data) {
       ws.send(toSendableFrame(data));
@@ -177,7 +183,7 @@ interface RelayTunnelClientOptions {
 }
 
 export interface RelayTunnelClient {
-  fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+  fetch(input: string | URL | Request, init?: TunnelRequestInit): Promise<Response>;
   openWebSocket(pathWithQuery: string, protocols?: string[]): RelayTunnelWebSocket;
   getStatus(): RelayTunnelStatus;
   subscribeStatus(listener: (status: RelayTunnelStatus) => void): () => void;
@@ -212,6 +218,7 @@ type ActiveChannel = {
   assembler: ReturnType<typeof createFragmentAssembler>;
   nextStreamId(): number;
   send(frame: Uint8Array): void;
+  waitForUploadCapacity(stopped: () => boolean): Promise<void>;
   dead: boolean;
 };
 
@@ -306,7 +313,6 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     if (reconnectTimer !== null) {
       if (isOfflineOrHidden()) return;
       clearReconnectTimer();
-      removeWakeListeners();
       void connect();
       return;
     }
@@ -315,13 +321,14 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
 
   const retryTerminal = (): void => {
     if (closed || terminalError === null) return;
-    removeWakeListeners();
     terminalError = null;
     void connect();
   };
 
   const onVisibilityWake = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') onWake();
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+    consecutiveFailures = 0;
+    onWake();
   };
 
   const addWakeListeners = (): void => {
@@ -347,7 +354,6 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     addWakeListeners();
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      removeWakeListeners();
       void connect();
     }, delay);
   };
@@ -511,10 +517,17 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
           if (localBatcher) localBatcher.enqueue(frame);
           else sendEncryptedPlaintext(frame);
         },
+        async waitForUploadCapacity(stopped) {
+          await sendChain;
+          while (!stopped() && (wire.bufferedAmount ?? 0) > 512 * 1024) {
+            await delay(16);
+          }
+        },
       };
       channel = channelObj;
       activeChannel = channelObj;
       consecutiveFailures = 0;
+      removeWakeListeners();
       lastReceivedAt = Date.now();
       setStatus({ state: 'connected' });
       resolveWaiters(channelObj);
@@ -616,7 +629,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
             if (settled || generation !== attemptGeneration) return;
             const action = await handshake.handleText(data);
             if (action.type === 'established') {
-              if (cryptoChannel) return;
+              if (cryptoChannel || settled || generation !== attemptGeneration) return;
               establish(action.channel, action.batch, action.flowControl);
             } else if (action.type === 'fail') {
               failAttemptLocal(new Error(`relay handshake failed: ${action.reason}`));
@@ -711,7 +724,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     });
   };
 
-  const tunnelFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  const tunnelFetch = async (input: string | URL | Request, init?: TunnelRequestInit): Promise<Response> => {
     const request = await normalizeTunnelRequest(input, init);
     const signal = request.signal;
     if (signal?.aborted) throw abortError();
@@ -845,29 +858,10 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
         hasBody: request.body !== null,
       };
       channel.send(encodeTunnelFrame(TunnelFrameType.HttpRequest, streamId, encodeJsonPayload(head)));
-      void (async () => {
-        try {
-          let sentBodyFrame = false;
-          if (request.body) {
-            for await (const chunk of request.body) {
-              if (finished || channel.dead) return;
-              for (const piece of chunkPayload(chunk)) {
-                channel.send(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, piece));
-                sentBodyFrame = true;
-              }
-            }
-          }
-          if (!finished && !channel.dead) {
-            if (request.body && !sentBodyFrame) {
-              channel.send(encodeTunnelFrame(TunnelFrameType.HttpBody, streamId, EMPTY_PAYLOAD));
-            }
-            channel.send(encodeTunnelFrame(TunnelFrameType.StreamEnd, streamId, EMPTY_PAYLOAD));
-          }
-        } catch (error) {
-          sendAbort('request body failed');
-          finishError(dispatchedFailure(toError(error).message));
-        }
-      })();
+      void sendTunnelRequestBody(request, streamId, channel, () => finished || channel.dead || signal?.aborted === true).catch((error) => {
+        sendAbort('request body failed');
+        finishError(dispatchedFailure(toError(error).message));
+      });
     });
   };
 

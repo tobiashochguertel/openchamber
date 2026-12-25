@@ -21,12 +21,13 @@ const npmPermissionResponse = errorResponse.extend({
 type UpdateTarget = { owner: 'electron'; version: string } | { owner: 'package-manager' };
 type InstallResult =
   | { success: true; autoRestart: boolean; target: UpdateTarget }
-  | { success: false; error?: string; unwritableDirectory?: string };
+  | { success: false; error?: string; unwritableDirectory?: string; refusedInContainer?: true };
 type AppliedResult =
   | { status: 'applied' }
   | { status: 'timeout' }
   | { status: 'failed'; error: string }
-  | { status: 'install-failed'; currentVersion?: string };
+  | { status: 'install-failed'; currentVersion?: string }
+  | { status: 'unchanged'; currentVersion: string };
 
 export async function installWebUpdate(fetchUpdate = runtimeFetch): Promise<InstallResult> {
   try {
@@ -41,6 +42,9 @@ export async function installWebUpdate(fetchUpdate = runtimeFetch): Promise<Inst
         return { success: false, error: denied.data.error, unwritableDirectory: denied.data.directory };
       }
       const error = errorResponse.safeParse(payload);
+      if (error.success && error.data.code === 'CONTAINER_UPDATE_MANUAL') {
+        return { success: false, error: error.data.error, refusedInContainer: true };
+      }
       return { success: false, error: error.success ? error.data.error : undefined };
     }
     const parsed = installResponse.safeParse(payload);
@@ -56,13 +60,21 @@ export async function installWebUpdate(fetchUpdate = runtimeFetch): Promise<Inst
   }
 }
 
+type PollFailure = { code: string | undefined } | { thrown: unknown };
+
+const wasRefused = (failure: PollFailure) => 'thrown' in failure
+  && !(failure.thrown instanceof DOMException && (failure.thrown.name === 'TimeoutError' || failure.thrown.name === 'AbortError'));
+
+export const reportedUnreachable = (code: string) => (failure: PollFailure) => 'code' in failure && failure.code === code;
+
 export async function waitForUpdateApplied(
   target: UpdateTarget,
   previousVersion?: string,
-  { fetchUpdate = runtimeFetch, maxWaitMs = 10 * 60 * 1000, intervalMs = 2000 } = {},
+  { fetchUpdate = runtimeFetch, maxWaitMs = 10 * 60 * 1000, intervalMs = 2000, wentDownWhen = wasRefused, signal: cancel }: { fetchUpdate?: typeof runtimeFetch; maxWaitMs?: number; intervalMs?: number; wentDownWhen?: (failure: PollFailure) => boolean; signal?: AbortSignal } = {},
 ): Promise<AppliedResult> {
   const deadline = Date.now() + maxWaitMs;
-  while (Date.now() < deadline) {
+  let wentDown = false;
+  while (Date.now() < deadline && !cancel?.aborted) {
     const signal = AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - Date.now())));
     try {
       const response = await fetchUpdate('/api/openchamber/update-check?appType=web&reportUsage=false&updateStatus=true', {
@@ -76,10 +88,14 @@ export async function waitForUpdateApplied(
             ? data.currentVersion === target.version
             : data.available === false || (previousVersion !== undefined && data.currentVersion !== undefined && data.currentVersion !== previousVersion);
           if (applied) return { status: 'applied' };
+          if (wentDown && data.currentVersion !== undefined && data.currentVersion === previousVersion) {
+            return { status: 'unchanged', currentVersion: data.currentVersion };
+          }
         }
       } else {
         const parsed = errorResponse.safeParse(await response.json().catch(() => null));
-        if (parsed.success && parsed.data.code === 'DESKTOP_UPDATE_RESTART_FAILED') {
+        if (wentDownWhen({ code: parsed.success ? parsed.data.code : undefined })) wentDown = true;
+        if (parsed.success && (parsed.data.code === 'DESKTOP_UPDATE_RESTART_FAILED' || parsed.data.code === 'UPDATE_RESTART_FAILED')) {
           return { status: 'failed', error: parsed.data.error };
         }
         if (parsed.success && parsed.data.code === 'UPDATE_INSTALL_FAILED') {
@@ -90,8 +106,9 @@ export async function waitForUpdateApplied(
           if (health.ok) return { status: 'applied' };
         }
       }
-    } catch {
+    } catch (error) {
       // A restarting host can disconnect or time out; retry within the deadline.
+      if (wentDownWhen({ thrown: error })) wentDown = true;
     }
     const remaining = deadline - Date.now();
     if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(intervalMs, remaining)));

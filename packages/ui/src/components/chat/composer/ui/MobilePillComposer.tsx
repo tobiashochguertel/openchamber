@@ -1,5 +1,7 @@
 
 import React, { useState } from 'react';
+import { useChatActionUnavailable } from '@/components/connection/connectionRecovery';
+import { mobileSendTarget } from './ComposerActionButtons';
 import type { SourceControlProvider } from '@/lib/api/types';
 import { Icon } from '@/components/icon/Icon';
 import { StopIcon } from '@/components/icons/StopIcon';
@@ -72,8 +74,10 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
         onAbort,
     } = props;
     const canPrimaryAction = hasContent && Boolean(currentSessionId || newSessionDraftOpen);
+    const offline = useChatActionUnavailable();
+    const stopLabel = t(offline ? 'connection.unavailable.reconnectToStop' : 'chat.chatInput.actions.stopGeneratingAria');
     const queuesFollowUp = useMessageQueueStore((state) => state.followUpBehavior) === 'queue';
-    const sendLabel = t(canAbort && queuesFollowUp ? 'chat.chatInput.actions.queueMessageAria' : 'chat.chatInput.actions.sendMessageAria');
+    const sendLabel = t(offline ? 'connection.unavailable.reconnectToSend' : canAbort && queuesFollowUp ? 'chat.chatInput.actions.queueMessageAria' : 'chat.chatInput.actions.sendMessageAria');
     const dictationEnabled = useConfigStore((state) => state.dictationEnabled);
     const [dictationSupported] = useState(() => !isVSCodeRuntime() && isDictationCaptureSupported());
     const showDictation = dictationEnabled && dictationSupported;
@@ -130,6 +134,7 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
                     </span>
                 </button>
                 <div className="flex flex-shrink-0 items-center gap-x-1">
+                {offline && (canPrimaryAction || canAbort) ? <span className="max-w-24 typography-micro text-muted-foreground">{canPrimaryAction ? sendLabel : t('connection.unavailable.reconnectToStop')}</span> : null}
                 {showDictation ? (
                     <Tooltip>
                     <TooltipTrigger asChild>
@@ -149,6 +154,7 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
                     <button
                         type="button"
                         className={cn(footerIconButtonClass, !hasContent && 'justify-end')}
+                        disabled={offline}
                         onMouseDown={(event) => event.preventDefault()}
                         onPointerDownCapture={(event) => {
                             if (event.pointerType === 'touch') {
@@ -159,8 +165,8 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
                             event.stopPropagation();
                             onAbort();
                         }}
-                        title={t('chat.chatInput.actions.stopGeneratingAria')}
-                        aria-label={t('chat.chatInput.actions.stopGeneratingAria')}
+                        title={stopLabel}
+                        aria-label={stopLabel}
                     >
                         {hasContent ? (
                             <StopIcon className={cn(stopIconSizeClass, 'text-[var(--status-error)]')} />
@@ -174,13 +180,14 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
                 {canPrimaryAction ? (
                     <button
                         type="button"
-                        className={cn(footerIconButtonClass, 'justify-end')}
+                        className={cn(footerIconButtonClass, mobileSendTarget)}
+                        disabled={offline}
                         onClick={onPrimaryAction}
                         title={sendLabel}
                         aria-label={sendLabel}
                     >
-                        <span className="oc-action-disc size-7">
-                            <Icon name={canQueueFollowUp && queuesFollowUp ? 'time' : 'arrow-up'} className={cn(sendIconSizeClass)} />
+                        <span className="oc-action-disc size-7" data-idle={offline ? '' : undefined}>
+                            <Icon name={!offline && canQueueFollowUp && queuesFollowUp ? 'time' : 'arrow-up'} className={cn(sendIconSizeClass)} />
                         </span>
                     </button>
                 ) : null}

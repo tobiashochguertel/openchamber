@@ -1,10 +1,13 @@
 import React from 'react';
 import { ensureLineageLoaded } from '@/sync/session-children-window';
 import { areChildSessionsWindowed } from '@/stores/childSessionsWindow';
-import { collectSessionSubtreeIds } from '../sessions/sessionSubtreeActions';
+import { collectSessionSubtreeIds, deleteSessionsAfterUndo } from '../sessions/sessionSubtreeActions';
 import { toast } from '@/components/ui';
 import { useI18n } from '@/lib/i18n';
 import { useKeybinds } from '@/hooks/useKeybind';
+import { nodeIdOfLocation } from '@/lib/locations/location';
+import { useNodesStore } from '@/lib/locations/nodes-store';
+import { useMachineActionUnavailable } from '../works/useMachineActionUnavailable';
 import type { Session } from '@/lib/opencode/model';
 import { isSessionInWork } from '@/lib/sessionWorkMetadata';
 import { takeSessionActionFailure } from '@/sync/session-action-failures';
@@ -15,6 +18,7 @@ import { deriveSessionRowBulkSelectAll, deriveSessionRowSelectionArchived, useSe
 import { bulkDoneWorkLabel, selectFinishedWorks, type FinishWorktreeWorkOutcome } from '../works/workActions';
 import { toastFinishWorkOutcome } from '../works/useWorktreeWork';
 import type { BulkDeleteSessionsConfirmState } from '../shell/ConfirmDialogs';
+import type { SessionUIState } from '@/sync/session-ui-store';
 
 const EMPTY_SESSIONS_BY_ID: ReadonlyMap<string, Session> = new Map();
 const EMPTY_LIFECYCLE_BY_ID: ReadonlyMap<string, SessionRowLifecycle> = new Map();
@@ -30,7 +34,7 @@ type Args = {
   createFolderAndStartRename: (scopeKey: string, parentId?: string | null) => { id: string } | null;
   archiveSessions: (ids: string[]) => Promise<{ archivedIds: string[]; failedIds: string[] }>;
   unarchiveSessions: (ids: string[]) => Promise<{ restoredIds: string[]; failedIds: string[] }>;
-  deleteSessions: (ids: string[]) => Promise<{ deletedIds: string[]; failedIds: string[] }>;
+  deleteSessions: SessionUIState['deleteSessions'];
   markSessionsDone: (sessions: Session[]) => Promise<{ doneIds: string[]; failedIds: string[] } | null>;
   finishWork: (work: SessionRowOrderWork, doneIds: ReadonlySet<string>) => Promise<FinishWorktreeWorkOutcome> | null;
   sessionWorkEnabled: boolean;
@@ -119,10 +123,20 @@ export const useSidebarBulkActions = (args: Args) => {
 
   const selectionModeEnabled = useSessionMultiSelectStore((state) => state.enabled);
   const selectedIdsSize = useSessionMultiSelectStore((state) => state.selectedIds.size);
-  const hasSelection = selectedIdsSize > 0;
   const selectedIds = useSessionMultiSelectStore((state) => state.selectedIds);
   const selectionScopeKey = useSessionMultiSelectStore((state) => state.scopeKey);
   const rowOrderRegistry = useSessionRowOrderRegistry();
+  const offlineDirectory = useNodesStore((state) => {
+    const sessions = rowOrderRegistry?.getSessionsById();
+    for (const id of selectedIds) {
+      const directory = sessions?.get(id)?.directory;
+      const machine = nodeIdOfLocation(directory);
+      if (machine && state.nodes.get(machine)?.reach !== 'online') return directory;
+    }
+    return null;
+  });
+  const unavailable = useMachineActionUnavailable(offlineDirectory);
+  const hasSelection = selectedIdsSize > 0 && !unavailable;
 
   const handleToggleSelectionMode = React.useCallback(() => {
     useSessionMultiSelectStore.getState().toggleMode();
@@ -131,7 +145,7 @@ export const useSidebarBulkActions = (args: Args) => {
     useSessionMultiSelectStore.getState().disable();
   }, []);
 
-  const bulkScopeIsArchived = hasSelection && deriveSessionRowSelectionArchived(
+  const bulkScopeIsArchived = selectedIdsSize > 0 && deriveSessionRowSelectionArchived(
     selectedIds,
     rowOrderRegistry?.getLifecycleById() ?? EMPTY_LIFECYCLE_BY_ID,
   );
@@ -215,18 +229,20 @@ export const useSidebarBulkActions = (args: Args) => {
   const executeBulkDelete = React.useCallback(async (ids: string[], archivedBucket: boolean) => {
     if (ids.length === 0) return;
     if (archivedBucket) {
-      const { deletedIds, failedIds } = await deleteSessions(ids);
-      if (deletedIds.length > 0) {
-        toast.success(deletedIds.length === 1
-          ? t('sessions.sidebar.bulkActions.deletedSingle', { count: deletedIds.length })
-          : t('sessions.sidebar.bulkActions.deletedPlural', { count: deletedIds.length }));
-      }
+      useSessionMultiSelectStore.getState().removeMany(ids);
+      const result = await deleteSessionsAfterUndo({
+        ids,
+        message: ids.length === 1
+          ? t('sessions.sidebar.bulkActions.deletedSingle', { count: ids.length })
+          : t('sessions.sidebar.bulkActions.deletedPlural', { count: ids.length }),
+        remove: deleteSessions,
+      }, t);
+      const failedIds = result?.failedIds ?? [];
       if (failedIds.length > 0) {
         toast.error(failedIds.length === 1
           ? t('sessions.sidebar.bulkActions.failedDeleteSingle', { count: failedIds.length })
           : t('sessions.sidebar.bulkActions.failedDeletePlural', { count: failedIds.length }), failureDescription(failedIds));
       }
-      useSessionMultiSelectStore.getState().removeMany(deletedIds);
     } else {
       const { archivedIds, failedIds } = await archiveSessions(ids);
       if (archivedIds.length > 0) {
@@ -288,7 +304,7 @@ export const useSidebarBulkActions = (args: Args) => {
 
   const markDoneRunningRef = React.useRef(false);
   const handleBulkMarkDone = React.useCallback(async () => {
-    if (markDoneRunningRef.current) return;
+    if (markDoneRunningRef.current || unavailable) return;
     const batchIds = Array.from(selectedIds);
     const sessions = selectSessionsToMarkDone(batchIds, rowOrderRegistry?.getSessionsById() ?? EMPTY_SESSIONS_BY_ID);
     if (sessions.length === 0) return;
@@ -318,7 +334,7 @@ export const useSidebarBulkActions = (args: Args) => {
     } finally {
       markDoneRunningRef.current = false;
     }
-  }, [failureDescription, finishWork, markSessionsDone, rowOrderRegistry, selectedIds, t]);
+  }, [failureDescription, finishWork, markSessionsDone, rowOrderRegistry, selectedIds, t, unavailable]);
 
   const confirmBulkDelete = React.useCallback(async () => {
     if (!bulkDeleteConfirm) return;
@@ -377,6 +393,7 @@ export const useSidebarBulkActions = (args: Args) => {
     bulkCanRemoveFromFolder,
     bulkShowsMarkDone,
     bulkCanMarkDone,
+    unavailable,
     handleToggleSelectionMode,
     handleExitSelectionMode,
     handleBulkMoveToFolder,

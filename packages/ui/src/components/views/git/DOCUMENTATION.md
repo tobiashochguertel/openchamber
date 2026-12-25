@@ -13,8 +13,10 @@ operation contracts belong to the runtime APIs and source-control modules.
 
 ### Comparison references
 
-- A comparison base must resolve to an existing ref and must differ from both
-  the current branch and its remote copy. A guessed `main` cannot make a
+- A comparison base must resolve to an existing ref and must never be the
+  current branch itself. Automatic detection also skips the current branch's
+  remote-tracking copy; an explicit choice may name that copy, which compares
+  the local branch with what was pushed. A guessed `main` cannot make a
   comparison available by itself.
 - Remote branch matching compares the whole branch name after the remote
   prefix. A suffix match would mistake `origin/feature/main` for `main`.
@@ -31,6 +33,7 @@ operation contracts belong to the runtime APIs and source-control modules.
   checkout, so local work cannot silently follow the switch or be lost. Cancel
   leaves the working tree untouched; an empty commit message uses the commit
   panel's generation pipeline.
+- Revert all, the dirty-branch choices, and the branch, merge, commit, History, Stash and retry, and stash create, apply, pop and drop actions on the desktop and the phone belong to the server visit in which they start. After a switch an action sends no later request and shows no result. Returning to the server does not restart the queue, dispatch an unsent push, start checkout, or publish the old dialog result. A change of transport within the same server keeps the visit. If the client is already back when a stopped write other than a checkout finishes, it refreshes that server's status to show the writes that landed. Losing a relay reply can leave a write running. Its runtime and repository keep a status refresh due until a read can wait for the accepted writes on that server.
 - A dirty-switch push preserves the tracked destination branch even when its
   name differs from the local branch. An upstream outside the available
   remotes has no automatic fallback because another destination could expose
@@ -96,6 +99,8 @@ operation contracts belong to the runtime APIs and source-control modules.
 - Conflict resolution uses prompts from the repository's project even for a
   temporary worktree. Failure to read those prompts leaves the dialog open
   without opening a session or filling its input.
+- Cherry-pick conflict prompts name the machine's own filesystem paths.
+  The prompt lookup and draft directory retain the machine's routing keys.
 
 ### Interaction and layout
 
@@ -134,7 +139,12 @@ operation contracts belong to the runtime APIs and source-control modules.
   already there, and the tab is rewritten only when its scope changes, so a
   pending changed-file chip cannot loop through tab updates.
 - A changed-file chip settles once the turn snapshot does: a listed file is
-  revealed and scrolled to. On a miss, a fresh Git status in the file's
+  revealed and scrolled to, even while the search for repositories is out. A
+  miss inside the project keeps the request pending until that search ends;
+  when it finds no repository for the file, the file opens in the editor and
+  the panel stays on the turn. The turn view renders in a folder that is no
+  repository, since its diff comes from the session, and a repository becoming
+  active leaves its open and selected files alone. Otherwise a fresh Git status in the file's
   repository decides whether to reveal a working change or open the file in
   the editor. A chip with a renamed file's previous path reveals its current
   row. Staged entries and collapsed untracked folders count as working
@@ -152,8 +162,11 @@ operation contracts belong to the runtime APIs and source-control modules.
   the match, so neither the match nor a later narrowing is pulled to a header.
 - The wide layout fetches only the selected file, even when no row is
   expanded; the narrow expansion set waits until the panel narrows again.
-- The wide layout's sidebar always shows files as a tree, folders expanded
-  until the user collapses one; the flat list is only the narrow layout's.
+- The wide layout's sidebar follows the Changes view setting: Tree view, the
+  default, shows the tree, folders expanded until the user collapses one, and Flat list shows
+  flat rows. The narrow layout shows its file accordions in both modes. The
+  phone's Changes list is flat until the user picks a view
+  (`stores/ui/changesViewMode.ts`), then follows the same pick.
   A newly selected file opens its collapsed group and folders, so the selected
   row is never hidden; the user can collapse them again afterwards.
   Every wide scope (working changes, commits, turn, branch, PR) shares one
@@ -165,14 +178,17 @@ operation contracts belong to the runtime APIs and source-control modules.
 - New Git panels open on the last manually chosen scope (`lastGitPanelScope` in
   `useUIStore`, defaulting to `working`). Programmatic jumps (`pendingDiffScope`,
   `pendingTurnDiffFile`) and automatic scope coercion (for example, `branch`
-  falling back to `working` when a repository has no base branch) switch the
+  falling back to `working` when there is no other branch to compare) switch the
   active view without overwriting the saved default.
 - The sidebar's change tree uses the file tree's rows (`ChangesTreeRows`): whole
   names, sideways scroll, the status letter before the file icon and the revert
   stage and review buttons in an end lane that takes no width and fades in on
   hover. A reviewed file shows its check at rest at the row's very end, where
   the review button sits on hover. It shows no line counts; the open diff's
-  header has them.
+  header has them. With the Changes view setting on Flat list the wide
+  sidebar uses the flat change rows instead: full paths with line counts,
+  no directory rows, and no sideways scroll. The review button closes the row
+  there too, with the same review-and-advance action.
 - A diff header's stage button is its last control, after the "Reviewed" mark.
   In the sidebar tree the review button is last, so the reviewed check needs no
   empty column after it to stay where the button appears. The expand chevron and the click area that opens a diff
@@ -245,8 +261,10 @@ operation contracts belong to the runtime APIs and source-control modules.
   size was an inherited custom property) and 584 after, the same as a small
   surface; no main-thread task over 8 ms runs during the animation. The click
   itself costs 45 to 50 ms, the price of rendering the new layout up front.
-- Commits pages through the branch-scoped history (`useCommitComparison`'s
-  `maxCount`), the same source the list and its loading state read.
+- Commits pages through the current branch in List and Git's topological
+  history across all refs in Graph. Both use the same selection and actions.
+  The view mode is a local preference. The header collapses both labels with
+  the review labels and keeps the two icons visible.
 - Find in changes and Alt+Up/Down file stepping run on the standalone diff
   view's hooks (`useDiffViewFind`, `useDiffFindSurface`, `useChangedFileStepping`)
   in both bodies: working changes (`useWorkingDiffNavigation`) and the review
@@ -317,6 +335,7 @@ operation contracts belong to the runtime APIs and source-control modules.
   scope at the press, so the push and the refresh after it go to that
   repository whichever one is open when the commit returns. The header's
   sync state is per repository for the same reason.
+  Only the commit box reads the draft as it changes (`useCommitDraft` in `CommitSection`). The panels that call `useCommitBox` read it from the store when a commit, a generation or an insert runs, so a key in the message renders the commit box alone.
 - A sync, publish or push prepared in one repository stays valid when another
   repository is opened (`useGitPublishChooser`): only a change of that
   repository's branch, a runtime change or the panel closing makes it stale.
@@ -349,8 +368,9 @@ operation contracts belong to the runtime APIs and source-control modules.
 - A folder that is no repository with exactly one repository listed looks
   as a project with one repository does: no repository row.
 - A folder that is no repository can list repositories and have none active:
-  every repository sits in a dot-folder, which the automatic pick skips on
-  purpose (#5357), or the picked one was dropped as stale. The panel then
+  the automatic pick has no candidate left once it skips repositories in a
+  dot-folder (on purpose, #5357), ones dropped as stale, and ones whose last
+  probe failed (`useAutoNestedRepoExclusions`, #8674). The panel then
   shows the repositories alone (`RepositoryPickList`): no header, no commit
   box, nothing bound to the folder. A click on a row makes that repository
   active and the panel is the usual one from there. This also lists a single
@@ -363,6 +383,10 @@ operation contracts belong to the runtime APIs and source-control modules.
   for with their files, operation and branch. The conflict dialog shows that
   repository's conflict, and its abort, the stash, the retried merge or rebase
   and the refresh afterwards go to it, whichever repository is active by then.
+- Update branch identifies its stash by the unique retry message and the single new commit hash in the shared stash list (`retryStash.ts`). It applies that hash once after the retried merge or rebase succeeds or throws, then tries safe Drop. Refused cleanup shows that the changes were restored and why Drop failed. A failed Apply keeps the stash and refreshes the index; the toast shows the error without suggesting a second Apply because Git may have restored some files.
+- Apply and Pop invalidate cached Git status on HTTP errors, transport errors, and unreadable success bodies. Git may have changed files before the error reached the client, so neither path retries the mutation.
+- A conflict stops before restoration. An unreadable or ambiguous list after stashing or a merge/rebase conflict leaves the stash for manual restoration. An unreadable list before the push stops the retry. A failed stash push can still have saved changes, so the retry compares with the original list and warns when the stash may exist. With automatic restoration off, the retry only reads the list after a failed push.
+- The Stashes dialog applies any stash by commit hash and enables Pop and Drop only when `hashActions.available` is true: one stash is listed and Git is 2.33.1 or later. Otherwise the dialog shows a translated reason above the list (several stashes, an old Git version with its version, or an unreadable version) and disables Pop and Drop while Apply stays available; a refused action refreshes the list and its availability.
 - The header renders an interactive repository picker (`NestedRepoPicker`)
   across every Git panel scope (Changed, Branch, Commit, PR, Turn) whenever
   more than one repository is listed, and names the active repository as plain
@@ -457,6 +481,13 @@ copy before a local branch. Explicit `refs/heads/` choices stay local, and refs
 on other remotes are rejected because matching names can belong to different
 projects. The shared base-selection precedence remains documented in the parent.
 
+### Why an explicit choice of the branch's own remote copy and not hiding it
+
+The picker lists every branch except the local branch itself, and comparing a
+branch with what was pushed is a real comparison. Automatic detection still
+skips the copy so a fresh tab never defaults to comparing a branch with itself,
+while a person choosing it asks for the unpushed range.
+
 ### Why a create form after closure and not a read-only preview
 
 A closed or merged request remains visible as branch history while the form
@@ -466,15 +497,37 @@ offers the next request. Closure releases the branch for new work.
 
 The initiating control already shows a running transfer. The card reserves its
 space for saved operations, failures and unknown outcomes, retaining the
-operation ID so the person can investigate outside the app.
+operation ID so the person can investigate outside the app. A running transfer
+the view did not start, as after a reload, has no such control, so the card
+shows it with Check again. Check again reads every transfer the view still
+holds unresolved, since a view can hold several that other views started. In
+the Git panel and the phone's Changes screen, Check again then reads the
+repository status fresh, past the status cache: after a reload the client no
+longer tracks the transfer, so its end clears nothing on its own. That refresh
+is skipped when the server changed while the reads ran, so no request for the
+old folder reaches the new server.
 
 ### Why one unified Git & Changes surface and not two rail icons
 
 Git operations and inline diffs share the same working-tree loop: staging files or hunks, reviewing edits, and committing. Merging them into the retained `git` surface removes the tab-switch ping-pong, adapts automatically between narrow inline accordions and wide master-detail without a manual tree toggle, and keeps `DiffViewOptionsMenu` (`equalizer-2`) separate from repository operations in `···`.
 
-### Why inline Commits scope with right-click actions and not History/Graph dialogs
+### Why the diff layout comes from one shared hook
 
-The History modal duplicated the `commit` comparison scope, and the commit-graph canvas added maintenance without matching how people inspect history in the panel. Moving commit list browsing directly into the `commit` scope (with right-click context menu and header `···` actions for checkout, branch creation, cherry-pick, revert, and reset) removes both modals and the lane-assignment canvas.
+`useDiffLayout` (`../diffView/diffLayout.ts`) applies the Diff layout setting for
+this panel and for `DiffView`. Each used to read the setting itself, and here
+Dynamic fell through to inline. Dynamic shows new files inline and modified files
+side by side in a window at least 1100 px wide. The options menu shows what a
+modified file gets. Chat previews and the walkthrough keep Dynamic inline on
+purpose; see their own documents.
+
+### Why the graph shares the commit list
+
+Each commit owns its section of the graph so wrapped refs and changes in row
+height keep the links aligned. A track has its own identity because unrelated
+branches can reuse a column. Hovering anywhere on a commit emphasizes its
+track and labels, even on a single branch. A line passing through the row
+takes precedence under the pointer. Graph search dims misses in place: sorting or
+removing rows would change the ancestry shown by the lines.
 
 ### Why a collapsible desktop commit dock
 
@@ -510,6 +563,10 @@ Measured on the production build with 60 changed files beside a 120-turn chat
 (2026-11-28, three alternating runs a side), the rows' memo took JavaScript per
 open from 62 to 72 ms down to 50 to 56 ms and the click's task from about 31 to
 26 ms.
+
+### Why the commit box reads its own draft and not the panel
+
+`useCommitBox` subscribed the panel that called it, `GitViewBody` or the phone's `MobileChangesPane`, to the draft store, so each key in the commit message rendered the whole panel. In the wide layout every changed-file and folder row of the tree rendered with it, because the panel hands the commit box to the changes body as a slot and `ChangesPanel` and its rows get new props on every render. The panels show nothing of the draft, and their handlers read it from the store when they run, so `CommitSection` subscribes itself (`useCommitDraft`). Memoizing `ChangesPanel` and its rows would have spared the rows and still rendered the panel body on every key. Measured on 2026-12-21, before and after back to back: on the diagnostic build a key rendered 1,014 components with 100 changed files and 3,663 with 500 in the wide layout, and 70 in the narrow one; it now renders 2 in each. On the production build with 500 changed files in the wide layout, the median input task of a key went from 39.9 to 7.2 ms and the median time to the next frame from 90.1 to 57.4 ms (90 keys a side).
 
 ### Why windowed narrow rows and not content-visibility
 
@@ -592,3 +649,7 @@ uses the same panel with its own 44px rows (`apps/MobileRepositoryRows.tsx`),
 so the phone keeps one scroller too. A section carries its repository's
 `diffStats` for the same reason it carries `reverting`: a row's line counts
 belong to its repository, and two repositories can change the same path.
+
+### Why a step answered after a server switch never settles and does not throw
+
+`inVisit` in `gitActionRuntime.ts` answers a step that returns after its server visit ended with a promise that never settles, so nothing after that `await` runs. A thrown error would run the action's `catch` and `finally`, and those show errors, refresh and send restores on the server the window switched to. What stays undone is state of the Git view and the phone's Changes pane, which the switch remounts below the runtime epoch key of `SyncProvider`, and the Git store resets for the new server. The saved conflict record, owned with its dialog state by `hooks/useGitConflict.ts`, outlives that remount, so merge, continue and abort update it inside the guarded step. Its key names the server, the session and the repository: two servers can share session IDs and paths, and a late answer from one would otherwise overwrite or clear the other's record. A dialog reopened from a record closes once a status read after it shows no merge, rebase or conflicted file, because a late abort lands after the dialog reopened. A Git surface that stays mounted across a switch would need its steps to settle instead.

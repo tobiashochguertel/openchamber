@@ -3,7 +3,7 @@ import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { registerSessionDraftRoutes } from './routes.js';
+import { createSessionDraftsStore, registerSessionDraftRoutes } from './routes.js';
 
 const createApp = () => {
   const routes = new Map();
@@ -42,6 +42,32 @@ const setup = () => {
 const png = `data:image/png;base64,${Buffer.from('png-bytes').toString('base64')}`;
 
 describe('session drafts', () => {
+  it('imports draft ids and times under the same queue as route saves', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-drafts-'));
+    directories.push(dataDir);
+    const store = createSessionDraftsStore({ fsPromises, path, openchamberDataDir: dataDir, now: () => 1000 });
+    const onChanged = vi.fn();
+    const stop = store.subscribe(onChanged);
+    const { app, call } = createApp();
+    registerSessionDraftRoutes(app, { store });
+    try {
+      const saved = call('PUT', '/api/session-drafts/:id', {
+        params: { id: 'draft-1' }, body: { directory: '/repo', text: 'Written through HTTP' },
+      });
+      await store.importItem('draft-1', async (current) => {
+        expect(current).toMatchObject({ text: 'Written through HTTP' });
+        return {
+          type: 'draft', value: null,
+          draft: { ...current, id: 'draft-1', text: 'Imported', createdAt: 12, updatedAt: 13 },
+        };
+      });
+      await saved;
+      const list = await call('GET', '/api/session-drafts');
+      expect(list.body.drafts).toMatchObject([{ id: 'draft-1', text: 'Imported', createdAt: 12, updatedAt: 13 }]);
+      expect(onChanged.mock.calls).toEqual([['user'], [undefined]]);
+    } finally { stop(); }
+  });
+
   it('round trips a folder target and the lead kind, and accepts older drafts without them', async () => {
     const { call } = setup();
     const saved = await call('PUT', '/api/session-drafts/:id', {
@@ -135,6 +161,21 @@ describe('session drafts', () => {
     });
     expect(saved.statusCode).toBe(200);
     expect(saved.body.draft.text).toBe('after');
+  });
+
+  it('keeps a note about a file too large to upload until the client that holds it removes it', async () => {
+    const { call } = setup();
+    const save = (body) => call('PUT', '/api/session-drafts/:id', { params: { id: 'd1' }, body: { directory: '/repo', text: 'Watch [clip.mp4]', ...body } });
+    const notes = async () => (await call('GET', '/api/session-drafts')).body.drafts[0].attachmentNotes;
+    const note = { id: 'aclip', reason: 'too-large', filename: 'clip.mp4', size: 15_000_000 };
+    expect((await save({ attachmentNotes: [note] })).body.draft).toMatchObject({ attachments: [], attachmentNotes: [note] });
+    await save({ attachmentNotes: [note] });
+    expect(await notes()).toEqual([note]);
+    // A client without the file saves text and its own upload.
+    await save({ text: 'Edited elsewhere', attachmentNotes: [{ ...note, id: 'aother', filename: 'map.bin' }] });
+    expect(await notes()).toEqual([note, { ...note, id: 'aother', filename: 'map.bin' }]);
+    await save({ removedAttachmentNotes: ['aclip', 'aother'] });
+    expect(await notes()).toBeUndefined();
   });
 
   it('leaves no attachment bytes behind when a later attachment is invalid', async () => {

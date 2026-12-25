@@ -1,10 +1,13 @@
+import { z } from 'zod';
 import { type ConfigSlice, type DirectoryScopedConfig, type ConfigStore } from './types';
 import { captureConfigRuntimeContext, isConfigRuntimeContextCurrent } from './runtime';
 import { fromDirectoryKey, normalizeConfigPath as resolveConfigDirectory, toDirectoryKey } from './directories';
 import { getProjectDefaultsForConfigDirectory } from './projectDefaults';
 import { markStartupTrace, measureStartupTrace } from '@/lib/startupTrace';
 import { opencodeClient, OpencodeApiError } from '@/lib/opencode/client';
-import { adoptFailedWorktreeBootstrap } from '@/lib/worktrees/worktreeBootstrap';
+import { isBuiltinAgentName } from '@/lib/agentLabel';
+import { runtimeFetch } from '@/lib/runtime-fetch';
+import { adoptFailedWorktreeBootstrap, reconcileFailedWorktreeBootstrap } from '@/lib/worktrees/worktreeBootstrap';
 import {
     catalogLifecycle,
     markCatalogLoaded,
@@ -27,17 +30,49 @@ import { useSessionUIStore } from '@/sync/session-ui-store';
 import { hasLiveCatalog } from './directorySnapshots';
 import { readProjectConfigError, isSameProjectConfigError } from '@/lib/opencode/configError';
 import { isLocationNotFoundError } from '@/lib/opencode/location-errors';
+import type { Agent } from '@/lib/opencode/model';
+
+const AgentSourceSchema = z.object({ isBuiltIn: z.boolean() });
+
+async function readBuiltInFlag(name: string, directory: string | null): Promise<boolean | undefined> {
+    const headers: [string, string][] = [['Cache-Control', 'no-cache']];
+    if (directory) headers.push(['x-opencode-directory', directory]);
+    try {
+        const response = await runtimeFetch(`/api/config/agents/${encodeURIComponent(name)}`, {
+            query: { directory },
+            headers,
+        });
+        return response.ok ? AgentSourceSchema.safeParse(await response.json()).data?.isBuiltIn : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+async function withAgentBuiltInFlags(agents: Agent[], previousAgents: Agent[], directory: string | null): Promise<Agent[]> {
+    const flags = new Map<string, boolean>();
+    for (const { name, native } of previousAgents) {
+        if (native !== undefined) flags.set(name, native);
+    }
+    await Promise.all(agents.filter((agent) => isBuiltinAgentName(agent.name)).map(async ({ name }) => {
+        const isBuiltIn = await readBuiltInFlag(name, directory);
+        if (isBuiltIn !== undefined) flags.set(name, isBuiltIn);
+    }));
+    return agents.map((agent) => {
+        const native = flags.get(agent.name);
+        return native === undefined ? agent : { ...agent, native };
+    });
+}
 
 export const createAgentCatalog: ConfigSlice<'loadAgents'> = (set, get) => ({
     loadAgents: async (options) => {
         const runtimeContext = captureConfigRuntimeContext();
-        const requestedDirectory = options?.directory ?? fromDirectoryKey(get().activeDirectoryKey);
+        const requestedDirectory = options?.directory === undefined ? fromDirectoryKey(get().activeDirectoryKey) : options.directory;
         const configDirectory = resolveConfigDirectory(requestedDirectory);
-        if (!configDirectory) {
+        if (!configDirectory && options?.directory !== null) {
             markStartupTrace('loadAgents:skippedUnknownDirectory', { requestedDirectory, source: options?.source ?? 'unknown' });
             return false;
         }
-        const effectiveDirectory = configDirectory ?? opencodeClient.getDirectory() ?? null;
+        const effectiveDirectory = configDirectory;
         const directoryKey = toDirectoryKey(configDirectory);
         const inFlightKey = getConfigLoadKey(runtimeContext, directoryKey);
         const source = options?.source ?? 'unknown';
@@ -80,8 +115,8 @@ export const createAgentCatalog: ConfigSlice<'loadAgents'> = (set, get) => ({
         for (let attempt = 0; attempt < 3; attempt++) {
             try {
                 const configDirectoryPath = fromDirectoryKey(directoryKey);
-                const initialSyncedOpencodeConfig = getSyncConfig(requestedDirectory ?? undefined)
-                    ?? getSyncConfig(configDirectoryPath ?? undefined);
+                const readScopedConfig = () => configDirectoryPath ? getSyncConfig(configDirectoryPath) : undefined;
+                const initialSyncedOpencodeConfig = readScopedConfig();
                 if (initialSyncedOpencodeConfig) {
                     markStartupTrace('loadAgents:syncConfigHit', { directoryKey, source });
                 }
@@ -95,12 +130,13 @@ export const createAgentCatalog: ConfigSlice<'loadAgents'> = (set, get) => ({
                 ]);
 
                 if (!isCurrentAgentLoad()) return false;
+                if (configDirectory) void reconcileFailedWorktreeBootstrap(configDirectory, () => isConfigRuntimeContextCurrent(runtimeContext));
                 if (!defaultsLoaded && !get().settingsDefaultsLoaded) {
                     throw new Error('Session defaults are not available yet');
                 }
-                const safeAgents = Array.isArray(agents) ? agents : [];
-                const latestSyncedOpencodeConfig = getSyncConfig(requestedDirectory ?? undefined)
-                    ?? getSyncConfig(configDirectoryPath ?? undefined);
+                const safeAgents = await withAgentBuiltInFlags(Array.isArray(agents) ? agents : [], previousAgents, configDirectoryPath);
+                if (!isCurrentAgentLoad()) return false;
+                const latestSyncedOpencodeConfig = readScopedConfig();
                 const hasLatestSyncedOpencodeConfig = latestSyncedOpencodeConfig !== undefined;
                 const latestSyncedOpencodeDefaultAgent = hasLatestSyncedOpencodeConfig
                     ? normalizeOptionalString(latestSyncedOpencodeConfig.default_agent)
@@ -228,6 +264,7 @@ export const createAgentCatalog: ConfigSlice<'loadAgents'> = (set, get) => ({
                 }
 
                 const resolvedDefault = resolveDefaultAgentModelSelection({
+                    directory: configDirectoryPath,
                     agents: safeAgents,
                     providers,
                     catalogLoaded: hasLiveCatalog(get(), directoryKey),
@@ -238,7 +275,7 @@ export const createAgentCatalog: ConfigSlice<'loadAgents'> = (set, get) => ({
                     opencodeDefaultAgent,
                     opencodeDefaultModel,
                     allowFallback: get().settingsDefaultsLoaded,
-                    fallbackPrefs: readFallbackModelPrefs(get().settingsDefaultsLoaded),
+                    fallbackPrefs: readFallbackModelPrefs(get().settingsDefaultsLoaded, configDirectoryPath),
                 });
                 const resolvedAgentName = resolvedDefault.agentName ?? safeAgents[0].name;
                 const resolvedProviderId = resolvedDefault.providerId;
@@ -347,7 +384,7 @@ export const createAgentCatalog: ConfigSlice<'loadAgents'> = (set, get) => ({
                     error: error instanceof Error ? error.message : String(error),
                 });
                 if (readProjectConfigError(error) || (error instanceof Error && isLocationNotFoundError(error))) break;
-                if (error instanceof OpencodeApiError && error.status === 503
+                if (configDirectory && error instanceof OpencodeApiError && error.status === 503
                     && await adoptFailedWorktreeBootstrap(configDirectory, isCurrentAgentLoad)) break;
                 const waitMs = 200 * (attempt + 1);
                 await new Promise((resolve) => setTimeout(resolve, waitMs));

@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 
-import { HostRequestError, OPENCHAMBER_SDK_CHANNEL, type GuestMessage, type GuestStatusControl, type ResolveResultPayload, type StartSessionRequest, type ToastRequest } from '@openchamber/sdk';
+import { HostRequestError, OPENCHAMBER_SDK_CHANNEL, type GuestMessage, type GuestStatusControl, type GuestTrackerRequest, type ResolveResultPayload, type StartSessionRequest, type ToastRequest } from '@openchamber/sdk';
 import type { GuestFileProxyResult, GuestFileRequest } from './files.ts';
 import type { GuestGenerateProxyResult } from './generate.ts';
+import type { GuestTrackerProxyResult } from './tracker-reads.ts';
 
 import {
   answerGuestMessage,
@@ -29,12 +30,26 @@ const effects = (overrides: Partial<BridgeEffects> = {}): BridgeEffects => ({
   shellsUnsubscribe: overrides.shellsUnsubscribe ?? (() => {}),
   shellOutput: overrides.shellOutput ?? (async () => ({ output: '', cursor: 0, skipped: false })),
   shellStop: overrides.shellStop ?? (async () => ({ stopped: true })),
+  knowledgeList: overrides.knowledgeList ?? (async ({ projectId }) => ({
+    kind: 'knowledge', projectId, state: 'loading', complete: false, plansTotal: 0, todosTotal: 0, plans: [], todos: [],
+  })),
+  knowledgeSubscribe: overrides.knowledgeSubscribe ?? (() => {}),
+  knowledgeUnsubscribe: overrides.knowledgeUnsubscribe ?? (() => {}),
+  knowledgeReadPlan: overrides.knowledgeReadPlan ?? (async ({ planId }) => ({ id: planId, title: '', body: '' })),
+  knowledgeOpenPlan: overrides.knowledgeOpenPlan ?? (async () => {}),
+  workflowRunsList: overrides.workflowRunsList ?? (async ({ sessionId }) => ({ kind: 'workflow-runs', sessionId, state: 'loading', runs: [], runsTotal: 0, complete: false })),
+  workflowRunsSubscribe: overrides.workflowRunsSubscribe ?? (() => {}),
+  workflowRunsUnsubscribe: overrides.workflowRunsUnsubscribe ?? (() => {}),
+  workflowRunOpen: overrides.workflowRunOpen ?? (async () => {}),
   microphoneOpen: overrides.microphoneOpen ?? (async () => {}),
   microphoneClose: overrides.microphoneClose ?? (() => {}),
+  pickModel: overrides.pickModel ?? (async () => null),
   storage: overrides.storage ?? (async () => ({ storage: true, op: 'keys', keys: [] })),
   setStatusControls: overrides.setStatusControls ?? (() => {}),
+  setStatusSummary: overrides.setStatusSummary,
   openSession: overrides.openSession ?? (() => {}),
   toast: overrides.toast ?? (() => {}),
+  notify: overrides.notify ?? (async () => ({ ok: true, result: { delivered: true } })),
   openUrl: overrides.openUrl ?? (async () => true),
   openSurface: overrides.openSurface ?? (() => ({ ok: true })),
   writeClipboard: overrides.writeClipboard ?? (async () => true),
@@ -50,6 +65,7 @@ const effects = (overrides: Partial<BridgeEffects> = {}): BridgeEffects => ({
   request: overrides.request ?? (async () => ({ ok: true, result: { status: 200, body: '{}' } })),
   serviceRequest: overrides.serviceRequest ?? (async () => ({ ok: true, result: { status: 200, body: '{}' } })),
   serviceStatus: overrides.serviceStatus ?? (async () => ({ ok: true, result: { status: 'ready' as const } })),
+  trackerRead: overrides.trackerRead ?? (async () => ({ ok: false, code: 'NOT_GRANTED', message: 'This extension has no tracker.' })),
   file: overrides.file ?? (async () => ({ ok: true, result: { written: true as const } })),
   generate: overrides.generate ?? (async () => ({ ok: true, result: { text: '' } })),
   setBadge: overrides.setBadge ?? (() => {}),
@@ -64,6 +80,30 @@ const effects = (overrides: Partial<BridgeEffects> = {}): BridgeEffects => ({
 });
 
 describe('answerGuestMessage', () => {
+  test('answers a model pick with what the user chose, or null when they cancelled', async () => {
+    const message: GuestMessage = {
+      channel: OPENCHAMBER_SDK_CHANNEL, v: 1, type: 'pick-model', id: 'pick-1',
+      payload: { current: { providerID: 'anthropic', modelID: 'claude-sonnet' } },
+    };
+    const shown: Array<{ providerID: string; modelID: string } | null> = [];
+    const chosen = await answerGuestMessage(message, effects({
+      pickModel: async (current) => { shown.push(current); return { providerID: 'openai', modelID: 'gpt' }; },
+    }));
+    expect(shown).toEqual([{ providerID: 'anthropic', modelID: 'claude-sonnet' }]);
+    expect(chosen).toMatchObject({ id: 'pick-1', ok: true, payload: { model: { providerID: 'openai', modelID: 'gpt' } } });
+
+    const cancelled = await answerGuestMessage({ ...message, payload: {} }, effects({
+      pickModel: async (current) => { shown.push(current); return null; },
+    }));
+    expect(shown.at(-1)).toBeNull();
+    expect(cancelled).toMatchObject({ id: 'pick-1', ok: true, payload: { model: null } });
+
+    const refused = await answerGuestMessage(message, effects({
+      pickModel: () => Promise.reject(new HostRequestError('HOST_REJECTED', 'A model picker is already open.')),
+    }));
+    expect(refused).toMatchObject({ ok: false, code: 'HOST_REJECTED', error: 'A model picker is already open.' });
+  });
+
   test('returns the project icon the host resolved and reports a refusal', async () => {
     const message: GuestMessage = {
       channel: OPENCHAMBER_SDK_CHANNEL, v: 1, type: 'project-icon', id: 'icon-1', payload: { projectId: 'proj-1' },
@@ -81,6 +121,66 @@ describe('answerGuestMessage', () => {
     }));
     expect(refused).toMatchObject({ type: 'result', id: 'icon-1', ok: false, code: 'NOT_FOUND', error: 'No such project.' });
   });
+
+  test('answers a tracker read through the proxy and keeps its failure code', async () => {
+    const message: GuestMessage = { channel: OPENCHAMBER_SDK_CHANNEL, v: 1, type: 'tracker', id: 'tracker-1', payload: { op: 'list', options: { state: 'open' } } };
+    const seen: GuestTrackerRequest[] = [];
+    const result = await answerGuestMessage(message, effects({
+      trackerRead: async (request) => {
+        seen.push(request);
+        return { ok: true, result: { op: 'list', result: { connected: false } } };
+      },
+    }));
+    expect(seen).toEqual([{ op: 'list', options: { state: 'open' } }]);
+    expect(result).toMatchObject({ type: 'result', id: 'tracker-1', ok: true, payload: { op: 'list', result: { connected: false } } });
+    const refused = await answerGuestMessage(message, effects({
+      trackerRead: async () => ({ ok: false, code: 'NOT_GRANTED', message: 'This extension has no tracker.' }),
+    }));
+    expect(refused).toMatchObject({ type: 'result', id: 'tracker-1', ok: false, code: 'NOT_GRANTED', error: 'This extension has no tracker.' });
+  });
+
+  test('refuses a tracker request that does not match its schema', async () => {
+    // SAFETY: a panel can send any payload; the extra field is exactly what the bridge must refuse.
+    const message = {
+      channel: OPENCHAMBER_SDK_CHANNEL, v: 1, type: 'tracker', id: 'tracker-bad',
+      payload: { op: 'list', options: { state: 'open', provider: 'linear' } },
+    } as GuestMessage;
+    let called = false;
+    const result = await answerGuestMessage(message, effects({
+      trackerRead: async () => {
+        called = true;
+        return { ok: false, code: 'NOT_GRANTED', message: 'This extension has no tracker.' };
+      },
+    }));
+    expect(called).toBe(false);
+    expect(result).toMatchObject({ type: 'result', id: 'tracker-bad', ok: false, code: 'HOST_REJECTED' });
+  });
+
+  test('keeps valid tracker replies and rejects an incomplete one', async () => {
+    const message: GuestMessage = { channel: OPENCHAMBER_SDK_CHANNEL, v: 1, type: 'tracker', id: 'tracker-2', payload: { op: 'get', id: '10001' } };
+    const item = {
+      provider: 'ext-jira-tracker', id: '10001', identifier: 'PROJ-1', title: 'Login fails', url: 'https://jira.example/browse/PROJ-1',
+      state: { id: '3', name: 'In Progress', category: 'in-progress' as const },
+    };
+    const valid = await answerGuestMessage(message, effects({
+      trackerRead: async () => ({ ok: true, result: { op: 'get', result: { connected: true, item } } }),
+    }));
+    expect(valid).toMatchObject({ type: 'result', id: 'tracker-2', ok: true, payload: { op: 'get', result: { connected: true, item } } });
+    const disconnected = await answerGuestMessage(message, effects({
+      trackerRead: async () => ({ ok: true, result: { op: 'get', result: { connected: false } } }),
+    }));
+    expect(disconnected).toMatchObject({ type: 'result', id: 'tracker-2', ok: true, payload: { op: 'get', result: { connected: false } } });
+    const incomplete = await answerGuestMessage(message, effects({
+      // SAFETY: a host may break the contract; this is the invalid reply the bridge must refuse.
+      trackerRead: async () => ({ ok: true, result: { op: 'get', result: { connected: true } } } as GuestTrackerProxyResult),
+    }));
+    expect(incomplete).toMatchObject({ type: 'result', id: 'tracker-2', ok: false, code: 'HOST_REJECTED' });
+    const mismatched = await answerGuestMessage(message, effects({
+      trackerRead: async () => ({ ok: true, result: { op: 'list', result: { connected: false } } }),
+    }));
+    expect(mismatched).toMatchObject({ type: 'result', id: 'tracker-2', ok: false, code: 'HOST_REJECTED' });
+  });
+
   test('publishes status controls through the frame owner and reports unsupported owners', async () => {
     const controls: GuestStatusControl[] = [{ kind: 'button', id: 'refresh', label: 'Refresh' }];
     const seen: GuestStatusControl[][] = [];
@@ -92,6 +192,23 @@ describe('answerGuestMessage', () => {
       throw new HostRequestError('UNSUPPORTED', 'Only mounted status frames own header controls.');
     } }));
     expect(unsupported).toMatchObject({ type: 'result', ok: false, code: 'UNSUPPORTED' });
+  });
+
+  test('publishes status summary through the frame owner and reports unsupported owners', async () => {
+    const seen: Array<[string | null, number]> = [];
+    const set: GuestMessage = { channel: OPENCHAMBER_SDK_CHANNEL, v: 1, type: 'status-summary', id: 'summary-1', payload: { summary: 'UTC 10:15', scope: 3 } };
+    const clear: GuestMessage = { channel: OPENCHAMBER_SDK_CHANNEL, v: 1, type: 'status-summary', id: 'summary-2', payload: { summary: null, scope: 3 } };
+    const first = await answerGuestMessage(set, effects({ setStatusSummary: (next, scope) => { seen.push([next, scope]); } }));
+    const second = await answerGuestMessage(clear, effects({ setStatusSummary: (next, scope) => { seen.push([next, scope]); } }));
+    expect(seen).toEqual([['UTC 10:15', 3], [null, 3]]);
+    expect(first).toMatchObject({ type: 'result', id: 'summary-1', ok: true });
+    expect(second).toMatchObject({ type: 'result', id: 'summary-2', ok: true });
+    const missingHandler = await answerGuestMessage(set, effects());
+    expect(missingHandler).toMatchObject({ type: 'result', id: 'summary-1', ok: false, code: 'UNSUPPORTED' });
+    const refused = await answerGuestMessage(set, effects({ setStatusSummary: () => {
+      throw new HostRequestError('UNSUPPORTED', 'This frame has no status header.');
+    } }));
+    expect(refused).toMatchObject({ type: 'result', id: 'summary-1', ok: false, code: 'UNSUPPORTED' });
   });
 
   test('forwards toast buttons and persistence to the host without awaiting a click', async () => {
@@ -131,6 +248,18 @@ describe('answerGuestMessage', () => {
     }, effects());
     expect(reply?.type).toBe('result');
     expect(reply && reply.type === 'result' && reply.ok).toBe(false);
+  });
+
+  test('passes an app scheme URL on and still refuses a reserved scheme', async () => {
+    const opened: string[] = [];
+    const open = (id: string, url: string) => answerGuestMessage({
+      channel: OPENCHAMBER_SDK_CHANNEL, v: 1, type: 'open-url', id, payload: { url },
+    }, effects({ openUrl: async (target) => { opened.push(target); return true; } }));
+    expect(await open('oc-a', 'slack://channel?team=T1&id=C1')).toMatchObject({ ok: true });
+    for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,x', 'intent://x#Intent;end']) {
+      expect(await open('oc-b', url)).toMatchObject({ ok: false });
+    }
+    expect(opened).toEqual(['slack://channel?team=T1&id=C1']);
   });
 
   test('rejects an unknown surface', async () => {
@@ -207,6 +336,45 @@ describe('answerGuestMessage', () => {
     expect(reply && reply.type === 'result' && reply.ok).toBe(false);
   });
 
+  test('forwards notify calls and maps delivery status and host errors', async () => {
+    const delivered = await answerGuestMessage({
+      channel: OPENCHAMBER_SDK_CHANNEL,
+      v: 1,
+      type: 'notify',
+      id: 'oc-n1',
+      payload: { title: 'Reset in 24h', body: '12% left', tag: 'codex-reset' },
+    }, effects({
+      notify: async () => ({ ok: true, result: { delivered: true } }),
+    }));
+    expect(delivered).toEqual({
+      channel: OPENCHAMBER_SDK_CHANNEL,
+      v: 1,
+      type: 'result',
+      id: 'oc-n1',
+      ok: true,
+      payload: { delivered: true },
+    });
+
+    const limited = await answerGuestMessage({
+      channel: OPENCHAMBER_SDK_CHANNEL,
+      v: 1,
+      type: 'notify',
+      id: 'oc-n2',
+      payload: { title: 'Too fast' },
+    }, effects({
+      notify: async () => ({ ok: false, code: 'TOO_MANY_NOTIFICATIONS', message: 'Slow down.' }),
+    }));
+    expect(limited).toEqual({
+      channel: OPENCHAMBER_SDK_CHANNEL,
+      v: 1,
+      type: 'result',
+      id: 'oc-n2',
+      ok: false,
+      code: 'TOO_MANY_NOTIFICATIONS',
+      error: 'Slow down.',
+    });
+  });
+
   test('composes with append when the guest omits mode', async () => {
     const seen: Array<{ text: string; mode: 'replace' | 'append' }> = [];
     const reply = await answerGuestMessage({
@@ -281,6 +449,42 @@ describe('answerGuestMessage', () => {
       },
     }, effects());
     expect(bad && bad.type === 'result' && bad.ok).toBe(false);
+
+    const script = await answerGuestMessage({
+      channel: OPENCHAMBER_SDK_CHANNEL,
+      v: 1,
+      type: 'attach',
+      id: 'oc-8b',
+      payload: {
+        providerId: 'hello',
+        id: 'HELLO-1',
+        title: 'Sample ticket',
+        url: 'javascript:alert(1)',
+      },
+    }, effects());
+    expect(script && script.type === 'result' && script.ok).toBe(false);
+  });
+
+  test('attaches an obsidian:// deep link', async () => {
+    const seen: string[] = [];
+    const ok = await answerGuestMessage({
+      channel: OPENCHAMBER_SDK_CHANNEL,
+      v: 1,
+      type: 'attach',
+      id: 'oc-7c',
+      payload: {
+        providerId: 'tasknotes',
+        id: 'note-1',
+        title: 'Meeting note',
+        url: 'obsidian://open?vault=V&file=P',
+      },
+    }, effects({
+      attach: (issue) => {
+        seen.push(issue.url);
+      },
+    }));
+    expect(seen).toEqual(['obsidian://open?vault=V&file=P']);
+    expect(ok && ok.type === 'result' && ok.ok).toBe(true);
   });
 
   test('starts a session and rejects a file url', async () => {
@@ -327,6 +531,29 @@ describe('answerGuestMessage', () => {
       },
     }, effects());
     expect(bad && bad.type === 'result' && bad.ok).toBe(false);
+  });
+
+  test('starts a session from an obsidian:// deep link', async () => {
+    const seen: string[] = [];
+    const ok = await answerGuestMessage({
+      channel: OPENCHAMBER_SDK_CHANNEL,
+      v: 1,
+      type: 'start-session',
+      id: 'oc-13b',
+      payload: {
+        providerId: 'tasknotes',
+        id: 'note-1',
+        title: 'Meeting note',
+        url: 'obsidian://open?vault=V&file=P',
+      },
+    }, effects({
+      startSession: async (request) => {
+        seen.push(request.url);
+        return { sessionId: 'ses-9', sent: 'skipped' };
+      },
+    }));
+    expect(seen).toEqual(['obsidian://open?vault=V&file=P']);
+    expect(ok).toMatchObject({ type: 'result', id: 'oc-13b', ok: true });
   });
 
   test('prompts and forwards a busy refusal', async () => {
@@ -431,6 +658,48 @@ describe('answerGuestMessage', () => {
       },
     }, effects());
     expect(bad && bad.type === 'result' && bad.ok).toBe(false);
+  });
+
+  test('links the current session from an obsidian:// deep link', async () => {
+    const seen: string[] = [];
+    const ok = await answerGuestMessage({
+      channel: OPENCHAMBER_SDK_CHANNEL,
+      v: 1,
+      type: 'session-link',
+      id: 'oc-18b',
+      payload: {
+        providerId: 'tasknotes',
+        id: 'note-1',
+        title: 'Meeting note',
+        url: 'obsidian://open?vault=V&file=P',
+      },
+    }, effects({
+      sessionLink: async (issue) => {
+        seen.push(issue.url);
+      },
+    }));
+    expect(seen).toEqual(['obsidian://open?vault=V&file=P']);
+    expect(ok && ok.type === 'result' && ok.ok).toBe(true);
+  });
+
+  test('unlinks an obsidian:// deep link and refuses a file url', async () => {
+    const seen: string[] = [];
+    const unlink = (id: string, url: string) => answerGuestMessage({
+      channel: OPENCHAMBER_SDK_CHANNEL,
+      v: 1,
+      type: 'session-unlink',
+      id,
+      payload: { url },
+    }, effects({
+      sessionUnlink: async (request) => {
+        seen.push(request.url);
+      },
+    }));
+    const ok = await unlink('oc-18c', 'obsidian://open?vault=V&file=P');
+    expect(ok && ok.type === 'result' && ok.ok).toBe(true);
+    const bad = await unlink('oc-18d', 'file:///etc/passwd');
+    expect(bad && bad.type === 'result' && bad.ok).toBe(false);
+    expect(seen).toEqual(['obsidian://open?vault=V&file=P']);
   });
 
   test('closes the host chrome', async () => {

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 
 import { useUIStore } from '@/stores/useUIStore';
+import { DEFAULT_SELECTION_QUICK_REPLIES } from '@/lib/selectionQuickReplies';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { installHookTestDom } from '@/components/session/sidebar/test-utils/testDom';
 import {
@@ -26,36 +27,67 @@ import { renderSettingsRegistrySnapshot, SETTINGS_REGISTRY_SNAPSHOT_PATHS } from
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..');
 
 describe('settings registry', () => {
-  test('round-trips custom selection approval text and clearing it without resetting omitted preferences', async () => {
+  test('round-trips selection quick replies and migrates the old approval text', async () => {
     const options = useUIStore.persist.getOptions();
     const original = useUIStore.getState();
     let saved: Parameters<NonNullable<typeof options.storage>['setItem']>[1] = { state: original, version: options.version };
     try {
       useUIStore.persist.setOptions({ storage: { getItem: () => saved, setItem: (_name, value) => { saved = value; }, removeItem: () => undefined } });
-      for (const text of ['  认可此方案 👍  ', '']) {
-        const parsed = parseSettingsDocument(JSON.parse(JSON.stringify({ selectionApprovalText: text })));
-        expect(parsed).toEqual({ selectionApprovalText: text });
+      const lists = [
+        [{ icon: 'thumb-up', prompt: '认可此方案 👍' }, { icon: 'question-mark', prompt: 'What changed?' }],
+        [],
+      ] as const;
+      for (const replies of lists) {
+        const parsed = parseSettingsDocument(JSON.parse(JSON.stringify({ selectionQuickReplies: replies })));
+        expect(parsed).toEqual({ selectionQuickReplies: replies });
         if (!parsed) throw new Error('Expected valid settings');
         applySettingsToStores(parsed);
-        expect(readAutoSaveSnapshot().selectionApprovalText).toBe(text);
+        expect(readAutoSaveSnapshot().selectionQuickReplies).toEqual(replies);
         const persisted = saved;
         useUIStore.persist.setOptions({ storage: { getItem: () => persisted, setItem: () => undefined, removeItem: () => undefined } });
-        useUIStore.getState().setSelectionApprovalText('other');
+        useUIStore.getState().setSelectionQuickReplies([{ icon: 'bug', prompt: 'other' }]);
         await useUIStore.persist.rehydrate();
-        expect(useUIStore.getState().selectionApprovalText).toBe(text);
+        expect(useUIStore.getState().selectionQuickReplies).toEqual(replies);
         useUIStore.persist.setOptions({ storage: { getItem: () => saved, setItem: (_name, value) => { saved = value; }, removeItem: () => undefined } });
       }
-      useUIStore.getState().setSelectionApprovalText('Keep this');
-      applySettingsToStores({});
-      expect(useUIStore.getState().selectionApprovalText).toBe('Keep this');
-      expect(parseSettingsDocument({ selectionApprovalText: null })).toEqual({});
-      expect(parseSettingsDocument({ selectionApprovalText: 42 })).toEqual({});
-      expect(parseSettingsDocument({ selectionApprovalText: 'x'.repeat(1001) })).toEqual({});
+      expect(parseSettingsDocument({ selectionApprovalText: '  Keep this  ' })?.selectionQuickReplies).toEqual([
+        { icon: 'thumb-up', prompt: 'Keep this' },
+      ]);
+      expect(parseSettingsDocument({ selectionApprovalText: 'Keep this', selectionQuickReplies: [] })?.selectionQuickReplies).toEqual([]);
+      expect(parseSettingsDocument({ selectionApprovalText: 'x'.repeat(1500) })?.selectionQuickReplies?.[0].prompt).toHaveLength(1000);
+      expect(parseSettingsDocument({ selectionQuickReplies: [{ icon: 'unknown', prompt: 'x' }, { icon: 'bug', prompt: 42 }] })).toEqual({});
+      expect(parseSettingsDocument({ selectionQuickReplies: 42, selectionApprovalText: '' })).toEqual({ selectionApprovalText: '' });
+      expect(parseSettingsDocument({ selectionQuickReplies: 'thumb-up' })).toEqual({});
+
+      useUIStore.persist.setOptions({
+        storage: {
+          getItem: () => ({ state: { selectionApprovalText: '  Keep this offline  ' }, version: 33 }),
+          setItem: () => undefined,
+          removeItem: () => undefined,
+        },
+      });
+      await useUIStore.persist.rehydrate();
+      expect(useUIStore.getState().selectionQuickReplies).toEqual([{ icon: 'thumb-up', prompt: 'Keep this offline' }]);
     } finally {
       useUIStore.persist.setOptions(options);
       useUIStore.setState(original, true);
     }
   });
+  test('keeps mobile push suppression off until the active server sets it', () => {
+    const original = useUIStore.getState();
+    try {
+      expect(useUIStore.getInitialState().suppressMobilePushWhileDesktopActive).toBe(false);
+      expect(parseSettingsDocument({ suppressMobilePushWhileDesktopActive: 'true' })).toEqual({});
+      applySettingsToStores({ suppressMobilePushWhileDesktopActive: true });
+      expect(readAutoSaveSnapshot().suppressMobilePushWhileDesktopActive).toBe(true);
+      expect(useUIStore.persist.getOptions().partialize?.(useUIStore.getState())).toMatchObject({ suppressMobilePushWhileDesktopActive: true });
+      applySettingsToStores({});
+      expect(readAutoSaveSnapshot().suppressMobilePushWhileDesktopActive).toBe(false);
+    } finally {
+      useUIStore.setState(original, true);
+    }
+  });
+
   test('dictation auto-send is opt-in and adopts only explicit boolean preferences', () => {
     const dom = installHookTestDom();
     window.__zustand_config_store__ = useConfigStore;
@@ -126,6 +158,108 @@ describe('settings registry', () => {
       useUIStore.setState(original, true);
     }
   });
+  test('round-trips attachment save modes and migrates the pasted-image preference', async () => {
+    const options = useUIStore.persist.getOptions();
+    const original = useUIStore.getState();
+    try {
+      expect(useUIStore.getInitialState().attachmentSaveMode).toBe('none');
+      expect(parseSettingsDocument({ attachmentSaveMode: true })).toEqual({});
+      for (const mode of ['none', 'pasted-images', 'all'] as const) {
+        expect(parseSettingsDocument({ attachmentSaveMode: mode, savePastedImagesAsFiles: true }))
+          .toEqual({ attachmentSaveMode: mode });
+        applySettingsToStores({ attachmentSaveMode: mode });
+        expect(readAutoSaveSnapshot().attachmentSaveMode).toBe(mode);
+      }
+      for (const legacy of [true, false]) {
+        const expected = legacy ? 'pasted-images' : 'none';
+        expect(parseSettingsDocument({ savePastedImagesAsFiles: legacy })).toEqual({ attachmentSaveMode: expected });
+        useUIStore.persist.setOptions({
+          storage: {
+            getItem: () => ({ version: 33, state: { savePastedImagesAsFiles: legacy } }),
+            setItem: () => undefined,
+            removeItem: () => undefined,
+          },
+        });
+        await useUIStore.persist.rehydrate();
+        expect(useUIStore.getState().attachmentSaveMode).toBe(expected);
+        expect(useUIStore.getState()).not.toHaveProperty('savePastedImagesAsFiles');
+      }
+    } finally {
+      useUIStore.persist.setOptions(options);
+      useUIStore.setState(original, true);
+    }
+  });
+  test('edge peek stays on by default and a saved false reaches a fresh client and survives a reload', async () => {
+    const options = useUIStore.persist.getOptions();
+    const original = useUIStore.getState();
+    let saved: Parameters<NonNullable<typeof options.storage>['setItem']>[1] = { state: original, version: options.version };
+    try {
+      expect(useUIStore.getInitialState().sidebarEdgePeekEnabled).toBe(true);
+      expect(SETTINGS_REGISTRY.sidebarEdgePeekEnabled.scope).toBe('profile');
+      useUIStore.persist.setOptions({ storage: { getItem: () => saved, setItem: (_name, value) => { saved = value; }, removeItem: () => undefined } });
+      for (const enabled of [false, true]) {
+        const parsed = parseSettingsDocument(JSON.parse(JSON.stringify({ sidebarEdgePeekEnabled: enabled })));
+        expect(parsed).toEqual({ sidebarEdgePeekEnabled: enabled });
+        if (!parsed) throw new Error('Expected valid settings');
+        applySettingsToStores(parsed);
+        expect(useUIStore.getState().sidebarEdgePeekEnabled).toBe(enabled);
+        expect(readAutoSaveSnapshot().sidebarEdgePeekEnabled).toBe(enabled);
+        const persisted = saved;
+        useUIStore.persist.setOptions({ storage: { getItem: () => persisted, setItem: () => undefined, removeItem: () => undefined } });
+        useUIStore.getState().setSidebarEdgePeekEnabled(!enabled);
+        await useUIStore.persist.rehydrate();
+        expect(useUIStore.getState().sidebarEdgePeekEnabled).toBe(enabled);
+        useUIStore.persist.setOptions({ storage: { getItem: () => saved, setItem: (_name, value) => { saved = value; }, removeItem: () => undefined } });
+      }
+      useUIStore.getState().setSidebarEdgePeekEnabled(false);
+      applySettingsToStores({});
+      expect(useUIStore.getState().sidebarEdgePeekEnabled).toBe(false);
+      expect(parseSettingsDocument({ sidebarEdgePeekEnabled: 'false' })).toEqual({});
+    } finally {
+      useUIStore.persist.setOptions(options);
+      useUIStore.setState(original, true);
+    }
+  });
+
+  test('subagent error notifications default off, persist across reload, and stay independent of completions and agent errors', async () => {
+    const options = useUIStore.persist.getOptions();
+    const original = useUIStore.getState();
+    let saved: Parameters<NonNullable<typeof options.storage>['setItem']>[1] = { state: original, version: options.version };
+    try {
+      expect(useUIStore.getInitialState().notifyOnSubagentErrors).toBe(false);
+      expect(SETTINGS_REGISTRY.notifyOnSubagentErrors.scope).toBe('profile');
+      expect(parseSettingsDocument({ notifyOnSubagentErrors: 'false' })).toEqual({});
+      useUIStore.persist.setOptions({ storage: { getItem: () => saved, setItem: (_name, value) => { saved = value; }, removeItem: () => undefined } });
+
+      useUIStore.getState().setNotifyOnSubagentErrors(true);
+      applySettingsToStores({ notifyOnSubtasks: false });
+      expect(useUIStore.getState().notifyOnSubagentErrors).toBe(true);
+
+      const parsed = parseSettingsDocument(JSON.parse(JSON.stringify({ notifyOnSubagentErrors: false })));
+      expect(parsed).toEqual({ notifyOnSubagentErrors: false });
+      if (!parsed) throw new Error('Expected valid subagent error preference');
+      applySettingsToStores(parsed);
+      expect(useUIStore.getState().notifyOnSubagentErrors).toBe(false);
+      expect(useUIStore.getState().notifyOnError).toBe(true);
+      expect(useUIStore.getState().notifyOnSubtasks).toBe(false);
+      expect(readAutoSaveSnapshot().notifyOnSubagentErrors).toBe(false);
+
+      const persisted = saved;
+      useUIStore.persist.setOptions({ storage: { getItem: () => persisted, setItem: () => undefined, removeItem: () => undefined } });
+      useUIStore.getState().setNotifyOnSubagentErrors(true);
+      await useUIStore.persist.rehydrate();
+      expect(useUIStore.getState().notifyOnSubagentErrors).toBe(false);
+
+      useUIStore.getState().setNotifyOnError(false);
+      expect(useUIStore.getState().notifyOnSubagentErrors).toBe(false);
+      useUIStore.getState().setNotifyOnSubagentErrors(true);
+      expect(useUIStore.getState().notifyOnError).toBe(false);
+    } finally {
+      useUIStore.persist.setOptions(options);
+      useUIStore.setState(original, true);
+    }
+  });
+
   test('round-trips the small model thinking variant', () => {
     expect(parseSettingsDocument({ smallModelVariant: 'high' })).toEqual({ smallModelVariant: 'high' });
     expect(parseSettingsDocument({ smallModelVariant: '' })).toEqual({});
@@ -348,14 +482,14 @@ describe('settings registry', () => {
       .toEqual({ chatRenderMode: 'sorted', activityRenderMode: 'text' });
   });
 
-  test('reads the old Wide chat layout switch and the retired Full width as Wider', () => {
+  test('reads the old Wide chat layout switch as the Full chat width until a width is picked', () => {
     expect(parseSettingsDocument({ wideChatLayoutEnabled: true }))
-      .toEqual({ wideChatLayoutEnabled: true, chatWidth: 'wider' });
+      .toEqual({ wideChatLayoutEnabled: true, chatWidth: 'full' });
     expect(parseSettingsDocument({ wideChatLayoutEnabled: false }))
       .toEqual({ wideChatLayoutEnabled: false, chatWidth: 'default' });
     expect(parseSettingsDocument({ wideChatLayoutEnabled: true, chatWidth: 'wider' }))
       .toEqual({ wideChatLayoutEnabled: true, chatWidth: 'wider' });
-    expect(parseSettingsDocument({ chatWidth: 'full' })).toEqual({ chatWidth: 'wider' });
+    expect(parseSettingsDocument({ chatWidth: 'full' })).toEqual({ chatWidth: 'full' });
     expect(parseSettingsDocument({ chatWidth: 'wide' })).toEqual({});
   });
 
@@ -364,15 +498,15 @@ describe('settings registry', () => {
     useUIStore.getState().setAgentMemoryToolEnabled(true);
     useUIStore.getState().setAgentKnowledgeToolEnabled(false);
     useUIStore.getState().setTerminalShell('fish');
-    useUIStore.getState().setSelectionApprovalText('Keep this');
+    useUIStore.getState().setSelectionQuickReplies([{ icon: 'bug', prompt: 'Keep this' }]);
     useUIStore.getState().setShowReasoningTraces(true);
     applySettingsToStores({ showReasoningTraces: false, terminalShell: 'zsh' });
     expect(useUIStore.getState().showReasoningTraces).toBe(false);
     expect(useUIStore.getState().terminalShell).toBe('zsh');
     expect(useUIStore.getState().agentMemoryToolEnabled).toBe(false);
     expect(useUIStore.getState().agentKnowledgeToolEnabled).toBe(true);
-    expect(useUIStore.getState().selectionApprovalText).toBe('Keep this');
-    useUIStore.getState().setSelectionApprovalText('');
+    expect(useUIStore.getState().selectionQuickReplies).toEqual([{ icon: 'bug', prompt: 'Keep this' }]);
+    useUIStore.getState().setSelectionQuickReplies([...DEFAULT_SELECTION_QUICK_REPLIES]);
   });
 
   test('persists archived-only retention as an opt-in boolean and enforces its delete action', () => {
@@ -426,6 +560,27 @@ describe('settings registry', () => {
     for (const key of LOCAL_DEVICE_KEYS) expect(snapshot.fields[key]).toEqual({ scope: 'device', local: true });
     for (const key of DESKTOP_SHELL_KEYS) expect(snapshot.fields[key].owner).toBe('desktop-shell');
   });
+
+  test('lead model approval resets on a fresh profile read but survives unrelated patches', () => {
+    const initial = useUIStore.getState().leadModelApprovalEnabled;
+    try {
+      applySettingsToStores({ leadModelApprovalEnabled: false }, 'read');
+      applySettingsToStores({});
+      expect(useUIStore.getState().leadModelApprovalEnabled).toBe(false);
+      applySettingsToStores({}, 'read');
+      expect(useUIStore.getState().leadModelApprovalEnabled).toBe(true);
+    } finally {
+      useUIStore.setState({ leadModelApprovalEnabled: initial });
+    }
+  });
+
+  test('scopes session assistance metadata to server-backed surfaces', () => {
+    const snapshot = buildSettingsRegistrySnapshot();
+    for (const key of ['leadModelApprovalEnabled', 'sessionRecapEnabled', 'sessionSuggestionEnabled', 'sessionReviewOfferEnabled'] as const) {
+      expect(SETTINGS_REGISTRY[key].surfaces).toEqual(['web', 'desktop', 'mobile']);
+      expect(snapshot.fields[key]?.surfaces).toEqual(['web', 'desktop', 'mobile']);
+    }
+  });
 });
 
 describe('custom stt endpoint path setting', () => {
@@ -439,6 +594,7 @@ describe('custom stt endpoint path setting', () => {
 describe('stt key provider setting', () => {
   test('is an instance setting that keeps none as an empty choice and caps the id', () => {
     expect(SETTINGS_REGISTRY.sttKeyProvider.scope).toBe('instance');
+    expect(parseSettingsDocument({ sttProvider: 'opencode', sttOpencodeModel: ' openai/whisper-1 ' })).toEqual({ sttProvider: 'opencode', sttOpencodeModel: 'openai/whisper-1' });
     expect(parseSettingsDocument({ sttKeyProvider: ' gateway ' })).toEqual({ sttKeyProvider: 'gateway' });
     expect(parseSettingsDocument({ sttKeyProvider: '' })).toEqual({ sttKeyProvider: '' });
     expect(parseSettingsDocument({ sttKeyProvider: 'a'.repeat(257) })).toEqual({});

@@ -1,5 +1,5 @@
 import { BLOCK_PATH_TOKEN_RE, localPathFromFileUrl, normalizeReferencePath, parseFileReference } from '../fileReferenceParser';
-import { fileReferenceExists, findUniqueFileByName } from '../fileReferenceStat';
+import { fileReferenceExists, findUniqueFileByName, isLookupableFilePath } from '../fileReferenceStat';
 import { isFilePathWithinDirectory, toAbsoluteFilePath } from '@/lib/path-utils';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { ConfirmedCodePath } from './streamdownCode';
@@ -8,6 +8,8 @@ import { useMobileAppActions } from '@/apps/mobileAppContext';
 import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { isBrowserClientRuntime, isDesktopLocalOriginActive, openDesktopPath } from '@/lib/desktop';
 import { useI18n } from '@/lib/i18n';
+import { directoryKeyOn, locationOf } from '@/lib/locations/location';
+import { traitsOf } from '@/lib/locations/traits';
 import { toast } from '@/components/ui';
 import { useUIStore } from '@/stores/useUIStore';
 import { useMarkdownPresentation, type FileReferenceSource } from './MarkdownPresentationContext';
@@ -16,6 +18,11 @@ import { hasTextSelectionInside } from '@/lib/textSelection';
 import { runNextTask } from '@/lib/timing/runNextTask';
 
 const DRAG_START_DISTANCE_PX = 4;
+
+const onUpstreamOf = (directory: string, path: string): string => {
+  const place = locationOf(directory);
+  return place.kind === 'node' && locationOf(path).kind === 'local' ? directoryKeyOn(place, path) : path;
+};
 let press: { reference: HTMLElement; tabIndex: string; x: number; y: number; dragged: boolean } | null = null;
 
 export function activateMarkdownFile(event: React.MouseEvent | React.KeyboardEvent | MouseEvent | KeyboardEvent, open: (external: boolean) => void): void {
@@ -75,7 +82,7 @@ export function useOpenMarkdownFile() {
     const reference = resolveMarkdownFile(raw, directory, 'click', inputKind);
     if (!reference) return;
     const target = path ?? reference.resolvedPath;
-    if (external && isDesktopLocalOriginActive() && await openDesktopPath(target)) return;
+    if (external && !traitsOf(directory).foreignDisk && isDesktopLocalOriginActive() && await openDesktopPath(target)) return;
     if (isVSCode && editor) { void editor.openFile(target, reference.line, reference.column); return; }
     const ui = useUIStore.getState();
     if (reference.line) ui.openContextFileAtLine(directory, target, reference.line, reference.column ?? 1);
@@ -135,7 +142,7 @@ export function resolveMarkdownFile(raw: string, directory: string, purpose: Fil
   }
   if (!reference || !directory || !isLikelyFilePath(reference.path, purpose, explicitHref)) return null;
   const path = toAbsoluteFilePath(directory, reference.path, { preserveWhitespace: explicitHref });
-  return path ? { ...reference, resolvedPath: path } : null;
+  return path ? { ...reference, resolvedPath: onUpstreamOf(directory, path) } : null;
 }
 
 async function confirmMarkdownFile(raw: string, directory: string, inputKind: FileReferenceSource = 'path'): Promise<string | null> {
@@ -143,7 +150,8 @@ async function confirmMarkdownFile(raw: string, directory: string, inputKind: Fi
   if (!reference) return null;
   if (!isFilePathWithinDirectory(reference.resolvedPath, directory)) return reference.resolvedPath;
   if (await fileReferenceExists(reference.resolvedPath, directory)) return reference.resolvedPath;
-  return !/[\\/]/.test(reference.path) ? findUniqueFileByName(reference.path, directory) : null;
+  if (!isLookupableFilePath(reference.path)) return null;
+  return findUniqueFileByName(reference.path, directory);
 }
 
 export function createMarkdownFileConfirmer(directory: string, runtimeKey: string, isVSCode: boolean, enabled: boolean) {

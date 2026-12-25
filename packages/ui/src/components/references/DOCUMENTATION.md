@@ -15,7 +15,7 @@ every source, the repository's provider, each tracker and each extension, as its
 
 - A close, reopen or merge through the app ends the item's label hold immediately, so the changed state can remove it from the list. A label hold restores a dropped item only in a label-filtered list; a drop from an unfiltered list is authoritative.
 - Repository cache keys include the binding revision and resolved read context. An in-flight answer for an earlier binding fills only its earlier key.
-- A forced value read waits for any read already running before asking again, so an answer from before a write cannot replace its follow-up.
+- A forced value read starts a new request at once instead of waiting for one already running; the older request's answer is dropped because it is no longer the key's running request, so it cannot replace the follow-up. The same holds after `forget` or `clear`, and a settled key keeps no record of its requests.
 - A batch read supplies an outcome for every requested key. An omitted key becomes an error, so it cannot remain pending indefinitely.
 - The label panel reads once per opening even when the binding changes its reader's identity. Treating each new reader as another opening can loop reads.
 - Comment edits preserve leading whitespace because Markdown uses it for indented code blocks.
@@ -24,7 +24,11 @@ every source, the repository's provider, each tracker and each extension, as its
 - List-backed change-request size is available only with changed-file diffs, and pipeline totals only with CI jobs. A detail read without those inputs leaves the totals unknown.
 - A followed tracker state can retain its existing id when its name changes. A transition to another state does not supply that state's id here.
 - Unsaved comment drafts include the writing account's provider, instance and account id in their scope, with an empty account marker while unknown. Switching that scope closes the current editor. Comment and item draft stores each retain at most 20 drafts, dropping the oldest.
+- A tracker reply draft includes the runtime, tracker, item identifier and writing account, so it follows that account across mount and disconnect and never appears for another account. A refused or disconnected post keeps it; a posted comment drops it. The reply draft store retains at most 20 drafts.
 - Closing or unmounting the image viewer restores application shortcuts, including when its preview disappears while the viewer is open.
+- A picture in a preview's Markdown that is not inside a link opens the chat's picture viewer on a click, Enter or Space (`useReferenceImagePreview`; `usePreviewableImageTargets` gives each such picture a focus stop once it has loaded). A picture inside a link keeps opening its link. The gallery is the preview's loaded pictures at the moment it opens, and on the phone a sideways swipe at fit steps through them.
+- While the viewer is open it is the only owner of Escape and Back: on a zoomed picture the first press returns to fit, the next closes the viewer, and neither reaches the picker. The picker's own keys (Up and Down in its search) never pan the picture. On mobile the viewer sits above the picker's sheet, and the picker keeps its selection, search and scroll when the viewer closes.
+- A picture served by the app's own server (`/api/` on the same origin, or any address with `oc_url_token`) opens through a loader (`pictureSourceOf` in `chat/message/imagePreviewSource.ts`): the token is dropped from the address, the bytes are read with `runtimeFetch`, and only those bytes reach the viewer. A PR upload, an outside-project file or a relay-served picture therefore never hands its key to the system's long-press menu, Download or Share. Pictures from outside sites keep their public address.
 - A replacement scroll element owns a separate saved offset. Crossing the phone layout threshold or retrying a boundary must not restore an earlier element's offset into it.
 
 ## Decisions
@@ -39,7 +43,7 @@ Host text is Markdown source, where mentions name host users and file paths rema
 
 ### Why host text editors take the body's type and one shared line count
 
-The editor writes what the description and comments render as: `typography-markdown`, the same 14 px the rendered body uses, instead of the 16 px browser default the composer host would otherwise inherit. The description and a comment edit are one component with one 12-line scroll cap (`REFERENCE_EDITOR_MAX_LINES`), because per-call-site caps (a body at 8, a comment at 4) had left them too short to read the text being written. The cap is not a prop: a call site that sets its own can silently shrink the window again.
+The editor writes what the description and comments render as: `typography-markdown`, the same 14 px the rendered body uses, instead of the 16 px browser default the composer host would otherwise inherit. The description and a comment edit are one component with one 12-line scroll cap (`REFERENCE_EDITOR_MAX_LINES`), because per-call-site caps (a body at 8, a comment at 4) had left them too short to read the text being written. The cap is not a prop: a call site that sets its own can silently shrink the window again. A thread reply uses the same editor, so a reply is written at the type and the shortcuts it is read at, and Escape closes the reply wherever the caret is; the text stays in the reply's own state and comes back when the reply opens again. That Escape is marked handled, so a surface that dismisses itself on Escape checks `defaultPrevented` first (`MobileFullscreenSurface`) and the phone board page does not close with the reply. The editor offers the emoji list on `:` like every other text area; an open list takes Escape first, so the reply stays. It is borderless where it opens inside a thread or a comment, like the editing it replaces; the board's always-visible comment box passes `field` and keeps a text field's edge and fill, because nothing else marks it as a place to type.
 
 ### Why PR statuses subscribe through the store and not an effect
 
@@ -213,10 +217,10 @@ the list-backed reads have none and refuse the kind.
 
 ## Lists and the cache
 
-- A list is cached per key `[runtime, account or tracker and its account, project, kind, filter, search text]`. Switching tabs or filters, or reopening the picker, shows the cached list at once; one older than 60 s stays on screen while it refreshes in the background. `revalidateReferences` makes every mounted list, preview and PR status check its age again.
+- A list is cached per key `[runtime, account or tracker and its account, project, kind, filter, search text]`. Tracker item details are cached per `[runtime, tracker, site account, normalized site origin, itemId]` using the connected account on that site from `trackerAccountIdOn`. When `useTrackerAuthStore` reports an authoritative disconnect for a tracker, site, or account on the active runtime, `referenceSources.ts` forgets the affected entries from the tracker detail, list, and saved-filter caches while keeping entries for connected sites intact. Switching tabs or filters, or reopening the picker, shows the cached list at once; one older than 60 s stays on screen while it refreshes in the background. `revalidateReferences` makes every mounted list, preview and PR status check its age again.
 - A background refresh reads page one again. A list still on its first page is replaced by the answer. A list with more pages loaded keeps them: the fresh page one comes first, then every shown item it does not hold, in the order they were shown, each with the read stamp of the page it came from, and the next page is asked from where the last loaded page ended. Every page is merged by item key (the reference's URL, with the folder in a list across repositories; a tracker item's id), so an item that moved onto page one, or that a later page repeats after new items pushed the rest down, is shown once. A forced read (Retry, the board's refresh button, the read after a change made through the app) starts the list over from page one.
 - A failed first load is an `error` state with Retry. A failed refresh keeps the shown items and shows the error above them. Failure never becomes an empty list.
-- A read that starts the list over bumps the key's generation; an answer or a later page from an older generation is dropped. A background refresh that keeps the loaded pages leaves the generation alone, so a page already on its way still lands.
+- A read that starts the list over takes a generation no earlier read of the cache had, so a key forgotten and loaded again never accepts an answer from before; an answer or a later page from an older generation is dropped. A background refresh that keeps the loaded pages leaves the generation alone, so a page already on its way still lands.
 - Keys someone is subscribed to are never evicted; the 40-entry bound is a soft target.
 - After a label write through the app, the written set holds over every list showing the item for two minutes (`labelWrites.ts`): a host whose lists come from a search index (GitHub) can answer the old set for a while after the write succeeded, and a re-read must not bring it back. The written set also decides whether the item belongs to a label-filtered list: it leaves one it no longer matches, and comes back at its place in the list it was edited in when that list's answer dropped it while it still matches. The held set is the labels the list showed with the user's ticks and unticks applied; a label someone else added on the host meanwhile stays there and shows once the hold ends; colours come from the item's labels and the repository's list the picker read.
 - The end of the list asks for the next page each time a page lands while it is still in view, not only when a row is added: a host that narrows on its own side after reading (Gitea's labelled pull list, the review-requested search) can answer a page that keeps no row. The empty text waits until there is no next page. A failed page waits for Retry.
@@ -708,3 +712,21 @@ capped at 12 rem. A `labels` section (the pull request pickers, see
 loaded and reads nothing. It starts as one collapsed row with the chosen labels
 as chips, because those pickers are small, and opens a list capped at seven
 rows (14 rem, 19.25 rem on touch).
+
+## A remembered saved filter waits for the list
+
+The filter menu narrows a tracker board by a saved filter the provider declares.
+The choice is remembered per runtime, tracker and signed-in account in
+`trackerFilterMemory`, apart from the read that lists the filters; Status, People
+and Priority stay remembered per tracker only, shared across runtimes and
+accounts. `useTrackerSavedFilters` therefore reports whether that
+read has settled: while it is loading or has failed, `normalizedTrackerFilter`
+keeps the remembered id instead of reading the empty list as "no such filter".
+The first `items.list` already carries the id, so a remembered choice never
+starts with an unfiltered read after an account or runtime switch, and only a
+settled list drops an id the provider no longer offers. Until the name is read,
+the trigger and the menu group fall back to the group label, so an applied
+scope is never drawn as no filter at all. Refresh clears the cached lists, and
+a read started before it answers only its own caller: the value cache writes an
+answer only while that read is still the key's current one, so a stale empty
+list cannot drop the remembered id.

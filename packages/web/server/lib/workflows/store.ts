@@ -3,12 +3,33 @@ import type fs from 'node:fs/promises';
 import type pathModule from 'node:path';
 
 import { isString } from '../shared/guards.js';
+import { roundSchema } from './engine/round.js';
 
 const DIRECTORY_NAME = 'workflow-runs';
 const FILE_VERSION = 2;
 const MAX_FINISHED_PER_WORKFLOW = 500;
 
 const RUN_ID_PATTERN = /^wf_[A-Za-z0-9]{8,40}$/;
+
+const usageSchema = z.object({
+  cost: z.number(),
+  input: z.number(),
+  output: z.number(),
+  reasoning: z.number(),
+  cacheRead: z.number(),
+  cacheWrite: z.number(),
+});
+
+const deliveredTurnSchema = z.object({
+  turn: z.string().min(1),
+  outcome: z.object({
+    state: z.enum(['completed', 'error', 'cancelled']),
+    text: z.string(),
+    errorMessage: z.string(),
+    answer: z.object({ value: z.unknown() }).optional(),
+  }),
+  usage: z.object({ model: z.string().nullable(), usage: usageSchema }).nullable(),
+});
 
 const agentSchema = z.object({
   key: z.string().min(1),
@@ -21,16 +42,13 @@ const agentSchema = z.object({
   callName: z.string().optional(),
   sessionId: z.string().optional(),
   afterIdleId: z.string().nullable().optional(),
+  turnAttempt: z.number().int().min(1).optional(),
   submitted: z.object({ value: z.unknown() }).optional(),
+  node: z.object({ nodeId: z.string().min(1), name: z.string(), directory: z.string().min(1) }).optional(),
+  chosenByAuto: z.literal(true).optional(),
+  delivered: deliveredTurnSchema.optional(),
   modelUsed: z.string().optional(),
-  usage: z.object({
-    cost: z.number(),
-    input: z.number(),
-    output: z.number(),
-    reasoning: z.number(),
-    cacheRead: z.number(),
-    cacheWrite: z.number(),
-  }).optional(),
+  usage: usageSchema.optional(),
   state: z.enum(['queued', 'running', 'completed', 'failed', 'stopped']),
   replayed: z.boolean().optional(),
   startedAt: z.number().optional(),
@@ -96,6 +114,7 @@ const carriedSchema = z.object({
 });
 
 const currentRunSchema = z.object({
+  round: roundSchema.optional(),
   version: z.union([z.literal(1), z.literal(FILE_VERSION)]),
   ...runFields,
   state: z.enum(RUN_STATES),
@@ -125,7 +144,7 @@ const runSchema = z.union([
 export interface WorkflowRunStore {
   version: typeof FILE_VERSION;
   load: () => Promise<void>;
-  save: (run: WorkflowRun) => Promise<void>;
+  save: (run: WorkflowRun) => Promise<Array<Pick<WorkflowRun, 'id' | 'parentSessionId'>>>;
   get: (id: string) => Promise<WorkflowRun | null>;
   list: () => Promise<WorkflowRun[]>;
   remove: (id: string) => Promise<boolean>;
@@ -209,18 +228,26 @@ export const createWorkflowRunStore = ({ fsPromises, path, dataDir, now = Date.n
   };
 
   const prune = async (saved: WorkflowRun) => {
+    const removed: Array<Pick<WorkflowRun, 'id' | 'parentSessionId'>> = [];
     const workflow = workflowOfRun(saved);
     const finished = [...runs.values()].filter((run) => isFinished(run) && workflowOfRun(run) === workflow);
     const excess = finished.length - finishedPerWorkflow;
-    if (excess <= 0) return;
+    if (excess <= 0) return removed;
     const droppable = finished
       .filter((run) => run.id !== saved.id && (!run.report || run.report.delivered))
       .sort((left, right) => (left.endedAt ?? left.createdAt) - (right.endedAt ?? right.createdAt));
     for (const run of droppable.slice(0, excess)) {
+      try {
+        await fsPromises.rm(fileFor(run.id), { force: true });
+      } catch (error) {
+        console.warn(`[workflows] failed to prune run ${run.id}:`, error);
+        continue;
+      }
       runs.delete(run.id);
-      await fsPromises.rm(fileFor(run.id), { force: true }).catch(() => undefined);
       await fsPromises.rm(stateFileFor(run.id), { force: true }).catch(() => undefined);
+      removed.push({ id: run.id, parentSessionId: run.parentSessionId });
     }
+    return removed;
   };
 
   const save = async (run: WorkflowRun) => {
@@ -229,11 +256,12 @@ export const createWorkflowRunStore = ({ fsPromises, path, dataDir, now = Date.n
     const writing = writeChain.then(async () => {
       await writeRun(snapshot);
       runs.set(snapshot.id, held(run));
-      await prune(snapshot).catch((error) => {
+      return prune(snapshot).catch((error) => {
         console.warn('[workflows] failed to prune runs:', error?.message ?? error);
+        return [];
       });
     });
-    writeChain = writing.catch((error) => {
+    writeChain = writing.then(() => undefined, (error) => {
       console.warn(`[workflows] failed to save run ${snapshot.id}:`, error?.message ?? error);
     });
     return writing;

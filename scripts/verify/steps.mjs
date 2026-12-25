@@ -63,9 +63,13 @@ const timeoutOf = (step) => step.timeout ? step.timeout * 1000 : DEFAULT_TIMEOUT
 
 const projectPath = (ctx, file) => join(ctx.stand.project, file)
 
-const waitForReady = async (ctx) => {
-  const ready = await ctx.page.poll(ctx.page.phone ? PHONE_READY : READY, READY_TIMEOUT_MS)
-  if (!ready) fail("the app did not show its composer")
+const waitForReady = async (ctx, subsession = false) => {
+  const condition = subsession
+    ? [ "chat.parent", "chat.readOnlyBanner" ].map((on) =>
+      `!!document.querySelector(${JSON.stringify(resolveTarget({ on }, ctx).selector)})`).join(" && ")
+    : ctx.page.phone ? PHONE_READY : READY
+  const ready = await ctx.page.poll(condition, READY_TIMEOUT_MS)
+  if (!ready) fail(subsession ? "the app did not show the subagent's read-only chat" : "the app did not show its composer")
   await ctx.page.moveMouseAway()
 }
 
@@ -111,10 +115,10 @@ const expectText = (actual, step, what) => {
 
 // Files a step hands to the page (a drop from the desktop, a file picker),
 // written next to the scenario's artifacts, outside the project.
-const scratchFiles = (files, ctx) => files.map(({ name, content }) => {
+const scratchFiles = (files, ctx) => files.map(({ name, content, base64 }) => {
   const file = join(ctx.dir, "scratch", name)
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, Array.isArray(content) ? content.join("\n") : content)
+  writeFileSync(file, base64 === undefined ? (Array.isArray(content) ? content.join("\n") : content) : Buffer.from(base64, "base64"))
   return file
 })
 
@@ -159,6 +163,19 @@ const ACTIONS = {
     if (!await ctx.page.selectVisibleTerminal(resolveTarget(step, ctx), timeoutOf(step))) fail("the terminal had no selectable grid")
   },
   async "session.create"(step, ctx) {
+    if (step.parent) {
+      const parentID = sessionId({ session: step.parent }, ctx)
+      const response = await fetch(`${ctx.stand.apiUrl}/api/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ parentID, title: step.title ?? `verify ${step.as}` }),
+        signal: AbortSignal.timeout(timeoutOf(step)),
+      })
+      if (!response.ok) fail(`creating the subagent session answered ${response.status}`)
+      const { data } = await response.json()
+      ctx.vars[step.as] = data.id
+      return
+    }
     const created = ctx.stand.cli(["create", "--title", step.title ?? `verify ${step.as}`])
     ctx.vars[step.as] = created.sessionId
   },
@@ -310,11 +327,12 @@ const ACTIONS = {
   },
   async open(step, ctx) {
     const query = step.session ? `?session=${encodeURIComponent(sessionId(step, ctx))}` : ""
-    if (step.phone) await ctx.page.usePhone()
+    if (step.phone) await ctx.page.usePhone(step.phone)
     await ctx.page.navigate(`${ctx.stand.uiUrl}/${ctx.page.phone ? "mobile.html" : ""}${query}`)
-    await waitForReady(ctx)
-    if (step.session && !ctx.page.phone) {
-      const shown = await ctx.page.poll(`!!document.querySelector('[data-session-row="${sessionId(step, ctx)}"][aria-current="page"]')`, READY_TIMEOUT_MS)
+    await waitForReady(ctx, step.subsession)
+    if (step.session && !ctx.page.phone && !step.subsession) {
+      const selector = `[data-session-row="${sessionId(step, ctx)}"][aria-current="page"]`
+      const shown = await ctx.page.poll(`!!document.querySelector(${JSON.stringify(selector)})`, READY_TIMEOUT_MS)
       if (!shown) fail(`session ${step.session} did not open`)
     }
   },
@@ -371,7 +389,13 @@ const ACTIONS = {
     await ctx.page.endHtmlDrag(point)
   },
   async chooseFiles(step, ctx) {
-    await ctx.page.armFileChooser(scratchFiles(step.files, ctx))
+    await ctx.page.armFileChooser(scratchFiles(step.files, ctx), step.capture)
+  },
+  async fileChooserDone(step, ctx) {
+    const deadline = Date.now() + timeoutOf(step)
+    while (!ctx.page.fileChooserSettled && Date.now() < deadline) await wait(150)
+    if (!ctx.page.fileChooserSettled) fail("the file chooser did not finish")
+    if (ctx.page.fileChooserError) fail(ctx.page.fileChooserError)
   },
   async download(step, ctx) {
     const deadline = Date.now() + timeoutOf(step)
@@ -490,6 +514,41 @@ const ACTIONS = {
     } while (Date.now() < deadline)
     fail(problem)
   },
+  async keyboard(step, ctx) {
+    if (!step.visible) fail("keyboard needs the visible height it leaves")
+    await ctx.page.evaluate(`(() => {
+      for (const [name, value] of Object.entries(${JSON.stringify({ height: step.visible, offsetTop: step.offsetTop ?? 0 })})) {
+        Object.defineProperty(visualViewport, name, { configurable: true, value })
+      }
+      visualViewport.dispatchEvent(new Event("resize"))
+    })()`)
+  },
+  async aboveKeyboard(step, ctx) {
+    const target = resolveTarget(step, ctx)
+    const deadline = Date.now() + timeoutOf(step)
+    let state = null
+    do {
+      state = await ctx.page.evaluate(`(() => {
+        const element = ${ctx.page.query({ ...target, all: true, inView: false })}[${target.index}]
+        if (!element) return null
+        const { top, bottom } = element.getBoundingClientRect()
+        const area = { top: visualViewport.offsetTop, bottom: visualViewport.offsetTop + visualViewport.height }
+        for (let node = element; node && getComputedStyle(node).position !== "fixed"; node = node.parentElement) {
+          const parent = node.parentElement
+          if (!parent || getComputedStyle(parent).overflowY === "visible") continue
+          const clip = parent.getBoundingClientRect()
+          area.top = Math.max(area.top, clip.top)
+          area.bottom = Math.min(area.bottom, clip.bottom)
+        }
+        return { top, bottom, area, fits: bottom > top && top >= area.top - 1 && bottom <= area.bottom + 1 }
+      })()`)
+      if (state?.fits) return
+      await wait(150)
+    } while (Date.now() < deadline)
+    fail(state
+      ? `${describe(step)} is at ${Math.round(state.top)}-${Math.round(state.bottom)} px, outside the visible ${Math.round(state.area.top)}-${Math.round(state.area.bottom)} px`
+      : `${describe(step)} is not in the page`)
+  },
   async field(step, ctx) {
     const target = resolveTarget(step, ctx)
     const deadline = Date.now() + timeoutOf(step)
@@ -514,8 +573,15 @@ const ACTIONS = {
   },
   async remember(step, ctx) {
     const target = resolveTarget(step, ctx)
-    const value = await ctx.page.evaluate(`(${ctx.page.query(target)}[${target.index}] ?? null)?.getAttribute(${JSON.stringify(step.attr)}) ?? null`)
-    if (value === null) fail(`${describe(step)} has no ${step.attr}`)
+    const property = step.property ?? step.attr
+    const read = step.property
+      ? `getComputedStyle(element).getPropertyValue(${JSON.stringify(property)}).trim()`
+      : `element.getAttribute(${JSON.stringify(property)})`
+    const value = await ctx.page.evaluate(`(() => {
+      const element = ${ctx.page.query(target)}[${target.index}]
+      return element ? ${read} : null
+    })()`)
+    if (value === null || (step.property && !value)) fail(`${describe(step)} has no ${property}`)
     ctx.vars[step.as] = value
   },
   async clipboard(step, ctx) {
@@ -558,6 +624,7 @@ const ACTIONS = {
   async style(step, ctx) {
     if (!step.property || step.equals === undefined) fail("style needs a CSS property and an equals value")
     const target = resolveTarget(step, ctx)
+    const expected = fill(step.equals, step, ctx.vars)
     const deadline = Date.now() + timeoutOf(step)
     let actual = null
     do {
@@ -565,11 +632,11 @@ const ACTIONS = {
         const element = ${ctx.page.query(target)}[${target.index}]
         return element ? getComputedStyle(element).getPropertyValue(${JSON.stringify(step.property)}).trim() : null
       })()`)
-      if (actual === step.equals) return
+      if (actual === expected) return
       if (Date.now() >= deadline) break
       await wait(150)
     } while (Date.now() < deadline)
-    fail(`${describe(step)} ${step.property} is ${JSON.stringify(actual)}, expected ${JSON.stringify(step.equals)}`)
+    fail(`${describe(step)} ${step.property} is ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`)
   },
   async pause(step) {
     await wait(step.ms)

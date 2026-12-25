@@ -74,9 +74,10 @@ describe('sourceOwnedLinksPatch', () => {
     expect(sourceOwnedLinksPatch({ openchamber: { goal: { id: 'g', status: 'complete' } } })).toBeNull();
   });
 
-  it('removes the btw and review links but keeps the goal', () => {
-    expect(sourceOwnedLinksPatch({ openchamber: { goal: goal(false), btwSessionID: 'b', reviewSessionID: 'r', lead: { at: 1, digest: { now: ['x'] } } } }))
-      .toEqual({ btwSessionID: null, reviewSessionID: null, lead: null });
+  it('removes source-owned links and the Auto choice but keeps the goal', () => {
+    expect(sourceOwnedLinksPatch({
+      openchamber: { goal: goal(false), btwSessionID: 'b', reviewSessionID: 'r', lead: { at: 1, digest: { now: ['x'] } }, chosenByAuto: true },
+    })).toEqual({ btwSessionID: null, reviewSessionID: null, lead: null, chosenByAuto: null });
   });
 
   it('removes the btw marker of a btw source, keeps a review marker', () => {
@@ -85,8 +86,16 @@ describe('sourceOwnedLinksPatch', () => {
     expect(sourceOwnedLinksPatch({ openchamber: { kind: 'review', originalSessionID: 'p' } })).toBeNull();
     // A fork of a scheduled run is the user's own work again.
     expect(sourceOwnedLinksPatch({ openchamber: { kind: 'scheduled' } })).toEqual({ kind: null });
+    // The sign belongs to a reply the fork may not have.
+    expect(sourceOwnedLinksPatch({ openchamber: { turnSigns: { forMessageID: 'm', at: 1, waits_reader: true } } })).toEqual({ turnSigns: null });
     expect(sourceOwnedLinksPatch(undefined)).toBeNull();
   });
+});
+
+it.each([{}, { sourceSessionId: 'ses_source' }])('clears a copied machine-move pointer from the fork', async (owner) => {
+  const { deps, run } = harness({ openchamber: { movedTo: { ...owner, sessionId: 'ses_remote' } } });
+  await run();
+  expect(deps.writeMetadata).toHaveBeenCalledExactlyOnceWith('ses_fork', { openchamber: { movedTo: null } });
 });
 
 describe('a fork of an agent\'s worker session', () => {

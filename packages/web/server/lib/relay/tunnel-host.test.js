@@ -12,6 +12,7 @@ import {
   createOutboundFrameBatcher,
   decodeFrameBatch,
   decodeTunnelFrame,
+  encodeFrameBatch,
   encodeTunnelFrame,
   encodeJsonPayload,
   MAX_TUNNEL_PAYLOAD_BYTES,
@@ -214,7 +215,7 @@ describe('tunnel-host HTTP body forwarding', () => {
     // Default batcher: a full-size body chunk travels alone, so the client
     // sends [head] [A] [B] [CCCC + StreamEnd] as four encrypted messages.
     const plaintexts = [];
-    const batcher = createOutboundFrameBatcher({ sendBatch: (p) => plaintexts.push(p) });
+    const batcher = createOutboundFrameBatcher({ sendBatch: (frames) => plaintexts.push(encodeFrameBatch(frames)) });
     batcher.enqueue(httpHead({ hasBody: true }));
     const body = Buffer.concat([
       Buffer.alloc(MAX_TUNNEL_PAYLOAD_BYTES, 'A'),
@@ -330,6 +331,90 @@ describe('tunnel-host response compression', () => {
     for (const path of ['/api/event', '/api/small', '/api/binary']) {
       const { head } = await fetchThroughHost(path, accepting);
       expect(head.headers['x-openchamber-tunnel-content-encoding']).toBeUndefined();
+    }
+  });
+});
+
+describe('tunnel-host HTTP path allowlist', () => {
+  test('refuses paths whose normalized form leaves the allowed prefixes', async () => {
+    for (const path of ['/api/../secret', '/api/%2e%2e/secret', '/api/%2e%2e/%2e%2e/secret', '/api/..\\secret', '/auth/%2e%2e/secret']) {
+      const { host, loopback, sentFrames, waitForFrame } = await createHarness();
+      try {
+        await host.handleFrame(encodeTunnelFrame(TunnelFrameType.HttpRequest, 1, encodeJsonPayload({
+          method: 'GET', path, query: '', headers: {},
+        })));
+        await waitForFrame(TunnelFrameType.StreamEnd);
+        const head = JSON.parse(new TextDecoder().decode(sentFrames.find((f) => f.frameType === TunnelFrameType.HttpResponse).payload));
+        expect(head.status).toBe(403);
+        expect(loopback.requests.length).toBe(0);
+      } finally {
+        host.close();
+        await loopback.stop();
+      }
+    }
+  });
+
+  test('still forwards a path that stays under an allowed prefix after normalization', async () => {
+    const { host, loopback, waitForFrame } = await createHarness();
+    try {
+      await host.handleFrame(encodeTunnelFrame(TunnelFrameType.HttpRequest, 1, encodeJsonPayload({
+        method: 'GET', path: '/api/chat/%2e%2e/sessions', query: 'a=1', headers: {},
+      })));
+      await waitForFrame(TunnelFrameType.StreamEnd);
+      expect(loopback.requests.length).toBe(1);
+      expect(loopback.requests[0].url).toBe('/api/sessions?a=1');
+    } finally {
+      host.close();
+      await loopback.stop();
+    }
+  });
+
+  test('forwards an auth request when the server listens on the default HTTP port', async () => {
+    const { host, loopback, waitForFrame } = await createHarness({ getLocalPort: () => 80 });
+    const realFetch = globalThis.fetch;
+    const requested = [];
+    globalThis.fetch = (url, options) => {
+      requested.push(new URL(url).href);
+      const target = new URL(url);
+      target.port = String(loopback.port);
+      return realFetch(target, options);
+    };
+    try {
+      await host.handleFrame(encodeTunnelFrame(TunnelFrameType.HttpRequest, 1, encodeJsonPayload({
+        method: 'GET', path: '/auth/session', query: 'a=1', headers: {},
+      })));
+      await waitForFrame(TunnelFrameType.StreamEnd);
+      expect(requested).toEqual(['http://127.0.0.1/auth/session?a=1']);
+      expect(loopback.requests.map((request) => request.url)).toEqual(['/auth/session?a=1']);
+    } finally {
+      globalThis.fetch = realFetch;
+      host.close();
+      await loopback.stop();
+    }
+  });
+
+  test('refuses request targets that are not an absolute path, even when they name this server', async () => {
+    const { host, loopback, sentFrames } = await createHarness();
+    const authority = `127.0.0.1:${loopback.port}`;
+    const targets = [
+      `http://${authority}/api/sessions`, 'http://example.com/api/sessions', 'http:/api/sessions',
+      `//${authority}/api/sessions`, `/\\${authority}/api/sessions`, `/\t/${authority}/api/sessions`,
+      'api/sessions', ' /api/sessions', `@${authority}/api/sessions`, '',
+    ];
+    try {
+      for (const [index, path] of targets.entries()) {
+        await host.handleFrame(encodeTunnelFrame(TunnelFrameType.HttpRequest, index + 1, encodeJsonPayload({
+          method: 'GET', path, query: '', headers: {},
+        })));
+      }
+      await waitFor(() => sentFrames.filter((f) => f.frameType === TunnelFrameType.StreamEnd).length === targets.length);
+      const statuses = sentFrames.filter((f) => f.frameType === TunnelFrameType.HttpResponse)
+        .map((f) => JSON.parse(new TextDecoder().decode(f.payload)).status);
+      expect(statuses).toEqual(targets.map(() => 403));
+      expect(loopback.requests).toEqual([]);
+    } finally {
+      host.close();
+      await loopback.stop();
     }
   });
 });

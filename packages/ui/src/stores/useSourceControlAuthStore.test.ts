@@ -48,6 +48,48 @@ beforeEach(() => {
 });
 
 describe('source-control auth store', () => {
+  test('each machine reads its own accounts even when the hub is already connected', async () => {
+    const store = useSourceControlAuthStore.getState();
+    store.setStatus(identity, connectedStatus);
+    const machine = { ...identity, directory: '/nodes/a1b2c3d4e5f6/repo' };
+    const authStatus = async (_identity: SourceControlIdentity, directory?: string): Promise<SourceControlAuthStatus> => directory === machine.directory ? {
+      ...identity, status: 'disconnected', connected: false, accounts: [],
+    } : connectedStatus;
+    await store.refreshStatus({ authStatus }, machine);
+    const { entries } = useSourceControlAuthStore.getState();
+    expect(entries[getSourceControlAuthKey(identity)]?.status?.connected).toBe(true);
+    expect(entries[getSourceControlAuthKey({ ...machine, directory: '/nodes/a1b2c3d4e5f6/worktree' })]?.status?.connected).toBe(false);
+  });
+  test('a temporarily-unavailable status is re-read on the next unforced refresh', async () => {
+    const store = useSourceControlAuthStore.getState();
+    let calls = 0;
+    const api = {
+      authStatus: async (): Promise<SourceControlAuthStatus> => {
+        calls += 1;
+        return calls === 1
+          ? { ...identity, status: 'temporarily-unavailable', connected: false, accounts: [] }
+          : connectedStatus;
+      },
+    };
+    expect((await store.refreshStatus(api, identity))?.status).toBe('temporarily-unavailable');
+    // The transient answer is not definitive, so an unforced refresh asks
+    // again instead of serving it from cache until a reload (issue 9005).
+    expect((await store.refreshStatus(api, identity))?.status).toBe('connected');
+    expect(calls).toBe(2);
+  });
+  test('an activation whose status read failed marks the chosen account among the last known ones', () => {
+    const store = useSourceControlAuthStore.getState();
+    const [first] = connectedStatus.accounts ?? [];
+    if (!first) throw new Error('Missing fixture account');
+    const second = { ...first, id: 'account-second', credentialId: 'account-second', current: false };
+    store.setStatus(identity, { ...connectedStatus, accounts: [{ ...first, current: true }, second] });
+
+    store.setStatus(identity, { ...identity, status: 'temporarily-unavailable', connected: false, accounts: [] }, second.id);
+
+    const entry = useSourceControlAuthStore.getState().entries[getSourceControlAuthKey(identity)];
+    expect(entry?.status?.connected).toBe(false);
+    expect(entry?.status?.accounts?.map(({ id, current }) => [id, current])).toEqual([[first.id, false], [second.id, true]]);
+  });
   test('requires the bound account to be valid in the checked inventory', () => {
     const context = {
       provider: 'github' as const,

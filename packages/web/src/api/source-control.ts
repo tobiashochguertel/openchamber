@@ -81,10 +81,12 @@ import type {
   RepositorySelector,
 } from '@openchamber/ui/lib/api/types';
 import { SourceControlInstanceAliasError, SourceControlInstanceOtherProviderError } from '@openchamber/ui/lib/api/types';
-import { runtimeFetch } from '@openchamber/ui/lib/runtime-fetch';
+import { machinePathOf } from '@openchamber/ui/lib/locations/location';
+import { runtimeFetch, type RuntimeFetchOptions } from '@openchamber/ui/lib/runtime-fetch';
+import { boundReadQuery, capabilitiesQuery, machineScopeQuery } from './source-control-queries';
 import { branchWriteFlags, createItemWrites, writeFlags } from './source-control-item-writes';
-import type { RuntimeFetchOptions } from '@openchamber/ui/lib/runtime-fetch';
 import { parseBindingResponse, resolveBindingReadiness } from '../../server/lib/source-control/binding-contract.js';
+import { normalizeOriginIdentity } from './source-control-origin';
 import { isExtensionProviderId, isProviderUserId } from '../../server/lib/source-control/provider-id.js';
 import type { SourceControlProviderDescriptor } from '@openchamber/ui/lib/source-control/providers/descriptor';
 import { fetchChangeRequestListStatuses, fetchChangeRequestReviewState, fetchRepositoryReferenceDetail, fetchRepositoryReferences, fetchRepositoryReferencesAcross, parseReviewSummaries } from './repository-references';
@@ -217,7 +219,7 @@ type PostBody =
   | { disabled: boolean }
   | CreateBody
   | UpdateBody
-  | (MutationBody<SourceControlExistingMutationTarget> & { method: MergeChangeRequestInput['method']; cancel?: boolean })
+  | (MutationBody<SourceControlExistingMutationTarget> & { method: MergeChangeRequestInput['method']; cancel?: boolean; bypassRules?: boolean })
   | (MutationBody<SourceControlExistingMutationTarget> & { body: string })
   | (MutationBody<SourceControlExistingMutationTarget> & { threadId: string; body: string })
   | (MutationBody<SourceControlExistingMutationTarget> & { threadId: string; resolved: boolean })
@@ -259,22 +261,6 @@ rememberProviderInstances(BUILT_IN_SOURCE_CONTROL_PROVIDERS);
 
 const providerLabel = (identity: SourceControlIdentity): string => providerInstances.get(identity.provider)?.label ?? identity.provider;
 
-const normalizeOriginInstance = (identity: SourceControlIdentity): SourceControlIdentity => {
-  const raw = identity.instance.trim();
-  let url: URL;
-  try {
-    url = new URL(raw.includes('://') ? raw : `https://${raw}`);
-  } catch {
-    throw new Error(`Invalid source control instance: ${identity.instance}`);
-  }
-  const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname.toLowerCase());
-  if (url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== '/')
-    || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
-    throw new Error(`Invalid ${providerLabel(identity)} instance: ${identity.instance}`);
-  }
-  return { provider: identity.provider, instance: url.origin };
-};
-
 const normalizeHostInstance = (identity: SourceControlIdentity): SourceControlIdentity => {
   const value = identity.instance.trim().toLowerCase().replace(/\.$/, '');
   let host = value;
@@ -296,7 +282,7 @@ const normalizeHostInstance = (identity: SourceControlIdentity): SourceControlId
 export const normalizeIdentity = (identity: SourceControlIdentity): SourceControlIdentity => {
   const normalized = (providerInstances.get(identity.provider)?.format ?? 'origin') === 'host'
     ? normalizeHostInstance(identity)
-    : normalizeOriginInstance(identity);
+    : normalizeOriginIdentity(identity, providerLabel(identity));
   const result: SourceControlIdentity = identity.instanceSshUrl?.trim()
     ? { ...normalized, instanceSshUrl: identity.instanceSshUrl.trim() }
     : normalized;
@@ -396,6 +382,7 @@ const request = async <TResult extends ErrorResponse | null>(
     ...init,
     query: new URLSearchParams([
       ['instance', normalized.instance],
+      ...(identity.insecureHttpConfirmed ? [['allowInsecureHttp', '1']] : []),
       ...(query ? Array.from(query.entries()) : []),
     ]),
     headers: { Accept: 'application/json', ...init.headers },
@@ -409,18 +396,6 @@ const request = async <TResult extends ErrorResponse | null>(
     throw new SourceControlRequestError(message, payload?.code);
   }
   return payload;
-};
-
-const boundReadQuery = (context: SourceControlReadContext): URLSearchParams => {
-  const query = new URLSearchParams({
-    directory: context.directory,
-    repositoryId: context.repositoryId,
-    accountId: context.accountId,
-    bindingRevision: String(context.bindingRevision),
-    primaryRemote: context.primaryRemote,
-  });
-  if (context.linked) query.set('linked', '1');
-  return query;
 };
 
 
@@ -437,11 +412,15 @@ export const post = <TResult extends ErrorResponse>(
   identity: SourceControlIdentity,
   path: string,
   body: PostBody,
-): Promise<TResult> => request<TResult>(fetch, identity, path, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(body),
-});
+  query?: URLSearchParams,
+): Promise<TResult> => {
+  const directory = 'directory' in body ? body.directory : undefined;
+  return request<TResult>(fetch, identity, path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(directory ? { ...body, directory: machinePathOf(directory) } : body),
+  }, query ?? machineScopeQuery(directory));
+};
 
 export function mutationBody(
   payload: SourceControlMutationContext<SourceControlCreateMutationTarget>,
@@ -1222,8 +1201,8 @@ export const createWebSourceControlAPI = (options: WebSourceControlAPIOptions = 
       if (!response.ok) throw new Error(payload.error || response.statusText || 'Failed to list source control instances');
       return payload.instances.map(normalizeIdentity);
     },
-    capabilities: async (identity): Promise<SourceControlCapabilities> => {
-      const payload = await request<SourceControlCapabilities & ErrorResponse>(fetch, identity, '/capabilities');
+    capabilities: async (identity, directory, options): Promise<SourceControlCapabilities> => {
+      const payload = await request<SourceControlCapabilities & ErrorResponse>(fetch, identity, '/capabilities', {}, capabilitiesQuery(directory, options));
       return {
         identity: normalizeIdentity(payload.identity),
         authentication: payload.authentication,
@@ -1239,9 +1218,9 @@ export const createWebSourceControlAPI = (options: WebSourceControlAPIOptions = 
         ci: payload.ci,
       };
     },
-    authStatus: async (identity) => {
+    authStatus: async (identity, directory) => {
       const normalized = normalizeIdentity(identity);
-      return parseProviderAuthStatus(await request<ProviderAuthStatusDTO & ErrorResponse>(fetch, normalized, '/auth/status'), normalized);
+      return parseProviderAuthStatus(await request<ProviderAuthStatusDTO & ErrorResponse>(fetch, identity, '/auth/status', {}, machineScopeQuery(directory)), normalized);
     },
     authStart: async (identity): Promise<SourceControlDeviceFlowStart> => {
       const payload = await request<DeviceFlowStartDTO & ErrorResponse>(fetch, identity, '/auth/start', {
@@ -1288,12 +1267,11 @@ export const createWebSourceControlAPI = (options: WebSourceControlAPIOptions = 
     },
     authSetToken: async (identity, token, tokenOptions) => {
       const normalized = normalizeIdentity(identity);
-      await post<ErrorResponse>(fetch, normalized, '/auth/token', tokenOptions?.username ? { token, username: tokenOptions.username } : { token });
-      return parseProviderAuthStatus(await request<ProviderAuthStatusDTO & ErrorResponse>(fetch, normalized, '/auth/status'), normalized);
+      await post<ErrorResponse>(fetch, identity, '/auth/token', tokenOptions?.username ? { token, username: tokenOptions.username } : { token });
+      return parseProviderAuthStatus(await request<ProviderAuthStatusDTO & ErrorResponse>(fetch, identity, '/auth/status'), normalized);
     },
     authSetSshUrl: async (identity, sshUrl) => {
-      const normalized = normalizeIdentity(identity);
-      const payload = await post<{ sshUrl?: string | null; error?: string }>(fetch, normalized, '/auth/ssh-url', { sshUrl });
+      const payload = await post<{ sshUrl?: string | null; error?: string }>(fetch, identity, '/auth/ssh-url', { sshUrl });
       if (payload.sshUrl !== null && !isNonEmptyString(payload.sshUrl)) {
         throw new Error('Source control response contained an invalid SSH URL');
       }
@@ -1330,9 +1308,9 @@ export const createWebSourceControlAPI = (options: WebSourceControlAPIOptions = 
       }
       return { removed: payload.removed };
     },
-    authActivate: async (identity, accountId) => {
+    authActivate: async (identity, accountId, directory) => {
       const normalized = normalizeIdentity(identity);
-      return parseProviderAuthStatus(await post<ProviderAuthStatusDTO & ErrorResponse>(fetch, normalized, '/auth/activate', { accountId }), normalized);
+      return parseProviderAuthStatus(await post<ProviderAuthStatusDTO & ErrorResponse>(fetch, normalized, '/auth/activate', { accountId }, machineScopeQuery(directory)), normalized);
     },
     authSetCliDisabled: async (identity, disabled) => {
       const normalized = normalizeIdentity(identity);
@@ -1350,11 +1328,7 @@ export const createWebSourceControlAPI = (options: WebSourceControlAPIOptions = 
     },
     changeRequestCreate: async (payload: CreateChangeRequestInput) => {
       const identity = normalizeIdentity(payload);
-      const context = mutationBody(payload, identity, 'create');
-      const body: CreateBody = {
-        ...context,
-        title: payload.title,
-      };
+      const body: CreateBody = { ...mutationBody(payload, identity, 'create'), title: payload.title };
       if (payload.body !== undefined) body.body = payload.body;
       if (payload.draft !== undefined) body.draft = payload.draft;
       if (payload.remote) body.remote = payload.remote;
@@ -1422,7 +1396,7 @@ export const createWebSourceControlAPI = (options: WebSourceControlAPIOptions = 
       const identity = normalizeIdentity(payload);
       const result = await post<MutationReceiptDTO>(fetch, identity, '/pr/merge', {
         ...mutationBody(payload, identity, 'existing'), method: payload.method,
-        cancel: payload.cancel,
+        cancel: payload.cancel, bypassRules: payload.bypassRules,
       });
       return parseMutationReceipt(result, payload, identity, parseMergeMutationResult);
     },

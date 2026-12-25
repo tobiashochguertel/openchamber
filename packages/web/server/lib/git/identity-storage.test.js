@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createGitIdentityStore, toPublicGitIdentityProfile } from './identity-storage.js';
+import { overlapStoreReads, startStorageFixturePair } from '../source-control/storage-read-hold.test-support.js';
 import { gitStorageProcess } from './storage-process.test-support.js';
 
 const roots = [];
@@ -25,6 +26,17 @@ afterEach(async () => {
 });
 
 describe('git identity storage', () => {
+  it('imports by ID without replacing local-only data or minting a new ID', async () => {
+    const { store } = await setup();
+    store.saveProfiles({ profiles: [{ ...profile('existing'), credentialHelper: 'local-helper' }, profile('another')] });
+    const result = store.importProfile('existing', (current) => ({
+      result: current?.userName, next: { ...profile('existing'), name: 'Updated', transport: 'system', account: null },
+    }));
+    expect(result).toBe('existing');
+    expect(store.getProfile('existing')).toMatchObject({ name: 'Updated', credentialHelper: 'local-helper' });
+    expect(store.getProfile('another')).toEqual(profile('another'));
+  });
+
   it('owns the injected data directory and copies shipped profiles once', async () => {
     const { root, filePath } = await setup();
     const legacyFilePath = path.join(root, 'legacy', 'git-identities.json');
@@ -148,12 +160,12 @@ describe('git identity storage', () => {
 
   it('preserves sibling profiles written by independent processes', async () => {
     const { filePath, store } = await setup();
-    const pair = await Promise.all([
+    const pair = await startStorageFixturePair(
       gitStorageProcess('identity', filePath),
       gitStorageProcess('identity', filePath),
-    ]);
+    );
     children.push(...pair);
-    const results = await Promise.all([
+    const results = await overlapStoreReads(pair, () => [
       pair[0].call('createProfile', [complete('one')]).result,
       pair[1].call('createProfile', [complete('two')]).result,
     ]);

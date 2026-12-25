@@ -27,6 +27,7 @@ This folder is the client half of the OpenChamber private relay. The host half, 
 - Client-initiated streams use odd ids from 1; even ids are reserved.
 - Encrypt and send are serialized so IV counters reach the wire in encryption order; decrypt is serialized so the counter check sees wire order. One `encrypt()` call is one encrypted message and one counter tick, whether it carries a batch or a lone frame.
 - A request with any body source sets `hasBody`, and a body source that yields no bytes still sends one empty body frame so the host can tell it from body frames lost in transit.
+- Blob and File requests read the browser stream one chunk at a time. Before each body frame, the producer waits for pending encryption and for the socket queue to drain to 512 KiB or less. Other streams can still send control frames. Progress counts body bytes handed to the channel. Only the HTTP response confirms the write.
 - Once a request head has been written to the channel, a lost stream is an ambiguous transport failure: the response was lost, not the request. Transports tag that state and callers read the tag; message text is never matched.
 - Delivery acknowledgements count cumulative raw frame bytes on nonzero streams, including frames of cancelled streams, and are sent after decoding.
 - Only received frames prove peer liveness. Outbound retries never suppress the probe, and the pong deadline runs independently of the ping cadence.
@@ -67,6 +68,10 @@ Auth failures, a duplicate-client eviction, and the limit refusal also occur tra
 
 While the page is offline or hidden, recovery arrives through the `online` and `visibilitychange` events, so probing a dead network on the normal schedule only burns attempts. The longer cap holds the timed retry until that wake.
 
+### Why reopening the app starts the backoff over
+
+Failures from the background say little about the network the user came back to, and Android blocks a backgrounded app's network, so they pile up on every longer absence. Resetting only on a healthy channel left the first failed attempt after a return waiting up to 30 s. The wake listeners stay on until a channel is established, so a return in the middle of an attempt counts too. The wait still grows back to the cap, so a relay or host that is down is not hammered; an `online` wake keeps the count, because a flapping network fires it repeatedly.
+
 ### Why the pong deadline is a separate one-shot timer
 
 A pong wait that shares the ping interval is only noticed on the next cycle. A dedicated deadline catches a dead socket roughly `pingTimeoutMs` after an unanswered ping, and any received frame clears it.
@@ -81,7 +86,7 @@ The per-direction IV counter must hit the wire in encryption order or the receiv
 
 ### Why batching is leading-edge with a 150 ms window
 
-The chat render pipeline already gates visible updates well below this: a 100 ms input throttle feeds a ~64 ms paced reveal that smooths arrival bursts, and the app tolerates 200 ms under backpressure. A 150 ms window is invisible to users while cutting Durable Object messages about a third more than 100 ms. The leading edge keeps time-to-first-token and terminal echo instant, and non-body frame types flush any pending buffer first so per-stream ordering survives.
+Only consecutive HTTP body frames from the same stream wait in the 150 ms window. The first body frame of a stream and every WebSocket frame flush immediately, including older buffered data in wire order.
 
 ### Why only body and WebSocket frames are batched
 

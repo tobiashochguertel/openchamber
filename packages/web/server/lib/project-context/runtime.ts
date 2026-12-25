@@ -1,9 +1,12 @@
 import { asNonEmptyString } from '../shared/guards.js';
 import { projectConfigFileStemOf } from '../projects/project-id.js';
 import { createPlanSummaryCache } from './plan-progress.js';
-import { readPlanFile, writePlanFile } from './plan-file.js';
+import { PLAN_FILE_MAX_BYTES, readPlanFile, writePlanFile } from './plan-file.js';
+import { createContextImports } from './imports.js';
 import { constants as fsConstants } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { withJsonTargets, writeJsonAtomic } from '../shared/atomic-json.js';
+import { mayShareLocalContext } from './context-aliases.js';
 import { z } from 'zod';
 import type { NotesTodos, PlanInput, PlanLinks, ProjectContext, ProjectContextDependencies, ProjectNote, ProjectTodo, PublicPlan, ReadPlan, SharedPlansListing, StorageSwitch, StoredContext, StoredContextInput, StoredPlan, TodoInput, NoteInput } from './contracts.js';
 import {
@@ -12,7 +15,7 @@ import {
   NOTES_TODOS_STORE_REPOSITORY, MALFORMED_NOTES_TODOS_FILE, PROJECT_ID_PATTERN, PLAN_FILE_PATTERN, sharedPlansUnavailable,
 } from './contracts.js';
 import type { PlanProgress } from './plan-progress.js';
-import { withLinks, withoutKey, parsePlanMarkdown, optionalTextInput, completedInput, planIdInput, dependsOnInput, clampLength, noteOriginInput, notesInput, todosInput, planTitleInput, formatPlanMarkdown, slugifyPlanTitle, planLinksInput, planSessionsInput } from './stored-inputs.js';
+import { withLinks, withoutKey, parsePlanMarkdown, optionalTextInput, completedInput, planIdInput, dependsOnInput, clampLength, noteOriginInput, notesInput, todosInput, planTitleInput, formatPlanMarkdown, slugifyPlanTitle, planLinksInput, planSessionsInput, withoutRemovedDependencies, withPlanUnlinked } from './stored-inputs.js';
 
 const createEmptyContext = (): StoredContext => ({
   version: PROJECT_CONTEXT_VERSION,
@@ -25,6 +28,8 @@ const createEmptyContext = (): StoredContext => ({
 const SHARED_PLAN_ID_PREFIX = 'shared:';
 
 const mutationError = (message: string, status: number) => Object.assign(new Error(message), { status });
+const writeOrigin = new AsyncLocalStorage<{ origin: 'user' }>();
+export const withProjectContextUserOrigin = (run: () => void) => writeOrigin.run({ origin: 'user' }, run);
 
 const withProgress = (plan: PublicPlan, progress: PlanProgress | null): PublicPlan => (progress ? { ...plan, progress } : plan);
 
@@ -54,25 +59,6 @@ const dependsOnPatch = z.unknown().transform((value) => {
   if (!dependsOn.success) throw mutationError('dependsOn must be an array of todo ids', 400);
   return dependsOn.data && [...new Set(dependsOn.data)];
 });
-
-const withoutRemovedDependencies = (previous: ProjectTodo[], next: ProjectTodo[]) => {
-  const kept = new Set(next.map((todo) => todo.id));
-  const removed = new Set(previous.map((todo) => todo.id).filter((id) => !kept.has(id)));
-  if (removed.size === 0) return next;
-  return next.map((todo) => (todo.dependsOn?.some((id) => removed.has(id))
-    ? withLinks(todo, { dependsOn: todo.dependsOn.filter((id) => !removed.has(id)) })
-    : todo));
-};
-
-const withPlanUnlinked = <T extends StoredContext>(context: T, planId: string): T => {
-  const linked = (entry: Pick<PlanLinks, 'planId'>) => entry.planId === planId;
-  if (![...context.notes, ...context.todos].some(linked)) return context;
-  return {
-    ...context,
-    notes: context.notes.map((note) => (linked(note) ? withLinks(note, { planId: null }) : note)),
-    todos: context.todos.map((todo) => (linked(todo) ? withLinks(todo, { planId: null, dependsOn: [] }) : todo)),
-  };
-};
 
 const assertTodoGraph = (previous: ProjectTodo[], next: ProjectTodo[]) => {
   const nextById = new Map(next.map((todo) => [todo.id, todo]));
@@ -120,6 +106,15 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
   const writeLocks = new Map<string, Promise<void>>();
   const lockedNotesTodosFiles = new Map<string, string | null>();
   const notesTodosSwitches = new Map<string, number>();
+  const listeners = new Set<(hint?: { origin: 'user' }) => void>();
+  const subscribe = (listener: (hint?: { origin: 'user' }) => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  const notify = (projectId: string) => {
+    onChanged?.(sanitizeProjectId(projectId));
+    for (const listener of listeners) listener(writeOrigin.getStore());
+  };
   const runPrefix = Math.random().toString(36).slice(2, 10);
   const notesTodosStoreToken = (projectId: string, store: 'local' | 'repository') => `${store}:${runPrefix}.${notesTodosSwitches.get(sanitizeProjectId(projectId)) ?? 0}`;
 
@@ -165,17 +160,14 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
     }
   };
 
-  const writeJsonAtomic = async (filePath: string, value: StoredContextInput) => {
-    const temporaryPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
-    try {
-      await fsPromises.writeFile(temporaryPath, JSON.stringify(value, null, 2), 'utf8');
-      await fsPromises.rename(temporaryPath, filePath);
-    } catch (error) {
-      await fsPromises.rm(temporaryPath, { force: true }).catch(() => {});
-      throw error;
+  const readContextJson = async (filePath: string) => {
+    const stored = await readJson(filePath);
+    if (stored.value && ('entries' in stored.value || 'lastRunAt' in stored.value)) {
+      throw mutationError('Project context points to an agent memory file', 409);
     }
+    return stored;
   };
+  const writeContextJson = (filePath: string, value: StoredContextInput, links: 'follow' | 'replace' = 'follow') => writeJsonAtomic(fsPromises, filePath, JSON.stringify(value, null, 2), links);
 
   const withStorageLock = async <T>(storageKey: string, mutate: () => Promise<T>): Promise<T> => {
     const previous = writeLocks.get(storageKey) || Promise.resolve();
@@ -195,36 +187,35 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
     }
   };
 
-  const withWriteLock = async <T>(projectId: string, mutate: () => Promise<T>): Promise<T> => {
+  const withContextLock = <T>(projectId: string, mutate: () => Promise<T>): Promise<T> => {
     const key = sanitizeProjectId(projectId);
     const storageKey = storageKeyOf(key);
-    return withStorageLock(storageKey, () => withPinnedStorage(key, storageKey, async () => {
+    const filePath = path.join(storageDirOfKey(storageKey), 'context.json');
+    return withStorageLock(storageKey, () => withJsonTargets(fsPromises, [filePath], () => withPinnedStorage(key, storageKey, mutate)));
+  };
+  const withWriteLock = <T>(projectId: string, mutate: () => Promise<T>): Promise<T> => {
+    const key = sanitizeProjectId(projectId);
+    return withContextLock(key, async () => {
       try {
         lockedNotesTodosFiles.set(key, await resolveNotesTodosFileFor(key));
         return await mutate();
       } finally {
         lockedNotesTodosFiles.delete(key);
       }
-    }));
+    });
   };
 
-  const migrateFromLegacyConfig = async (projectId: string, now: number) => {
+  const migrateFromLegacyConfig = (projectId: string, now: number) => {
     const legacyPath = legacyConfigPathFor(projectId);
-    const legacy = await readJson(legacyPath);
-    if (!legacy.value) {
-      return null;
-    }
+    return withJsonTargets(fsPromises, [legacyPath], () => migrateLegacyEntries(projectId, now, legacyPath));
+  };
 
-    const hasLegacyKeys = legacy.value.projectNotes !== undefined
-      || legacy.value.projectTodos !== undefined
-      || legacy.value.projectPlanFiles !== undefined;
-    if (!hasLegacyKeys) {
-      return null;
-    }
-
+  const migrateLegacyEntries = async (projectId: string, now: number, legacyPath: string) => {
+    const { value: legacy } = await readJson(legacyPath);
+    if (!legacy || (legacy.projectNotes === undefined && legacy.projectTodos === undefined && legacy.projectPlanFiles === undefined)) return null;
     const plansDir = plansDirFor(projectId);
     const links: { id: string; file: string; title: string; createdAt: number }[] = [];
-    const rawLinks = Array.isArray(legacy.value.projectPlanFiles) ? legacy.value.projectPlanFiles : [];
+    const rawLinks = Array.isArray(legacy.projectPlanFiles) ? legacy.projectPlanFiles : [];
     for (const entry of rawLinks) {
       if (!isPlanInput(entry)) continue;
       const id = asNonEmptyString(entry.id);
@@ -260,18 +251,18 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
 
     const migrated = {
       version: PROJECT_CONTEXT_VERSION,
-      notes: notesInput.parse([legacy.value.projectNotes, now]),
-      todos: todosInput.parse([legacy.value.projectTodos, now]),
+      notes: notesInput.parse([legacy.projectNotes, now]),
+      todos: todosInput.parse([legacy.projectTodos, now]),
       plans: planLinksInput.parse([links, now]),
     };
 
-    await writeJsonAtomic(contextPathFor(projectId), migrated);
+    await writeContextJson(contextPathFor(projectId), migrated);
 
-    const remaining = { ...legacy.value };
+    const remaining = { ...legacy };
     delete remaining.projectNotes;
     delete remaining.projectTodos;
     delete remaining.projectPlanFiles;
-    await writeJsonAtomic(legacyPath, remaining);
+    await writeContextJson(legacyPath, remaining);
 
     return migrated;
   };
@@ -291,15 +282,18 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
     return { notes: notesInput.parse([stored.value.notes, now]), todos: todosInput.parse([stored.value.todos, now]) };
   };
 
-  const readLocalContext = async (projectId: string): Promise<StoredContext> => {
+  const readLocalContext = async (projectId: string, strict = false): Promise<StoredContext> => {
     const now = Date.now();
-    const stored = await readJson(contextPathFor(projectId));
+    const stored = await readContextJson(contextPathFor(projectId));
 
     if (!stored.missing && !stored.value) {
       throw new Error('Stored project context is malformed');
     }
 
     if (stored.missing) {
+      if (pinnedStorage.getStore()?.projectId !== sanitizeProjectId(projectId)) {
+        return withContextLock(projectId, () => readLocalContext(projectId, strict));
+      }
       const migrated = await migrateFromLegacyConfig(projectId, now);
       if (migrated) {
         return {
@@ -313,13 +307,16 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
       return createEmptyContext();
     }
 
-    return {
-      version: PROJECT_CONTEXT_VERSION,
-      notes: notesInput.parse([stored.value?.notes, now]),
-      todos: todosInput.parse([stored.value?.todos, now]),
-      plans: planLinksInput.parse([stored.value?.plans, now]),
-      planSessions: planSessionsInput.parse(stored.value?.planSessions),
-    };
+    const storedAt = strict ? 0 : now;
+    const notes = notesInput.parse([stored.value?.notes, storedAt]);
+    const todos = todosInput.parse([stored.value?.todos, storedAt]);
+    const plans = planLinksInput.parse([stored.value?.plans, storedAt]);
+    const rawNotes = isText(stored.value?.notes) ? undefined : stored.value?.notes;
+    const lists = [[rawNotes, notes.length], [stored.value?.todos, todos.length], [stored.value?.plans, plans.length]] as const;
+    if (strict && lists.some(([raw, length]) => raw !== undefined && (!Array.isArray(raw) || raw.length !== length))) {
+      throw new Error('Stored project context has incomplete lists');
+    }
+    return { version: PROJECT_CONTEXT_VERSION, notes, todos, plans, planSessions: planSessionsInput.parse(stored.value?.planSessions) };
   };
 
   const readStoredContext = async (projectId: string) => {
@@ -416,21 +413,21 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
     };
     const notesTodosFile = await notesTodosFileFor(projectId);
     if (!notesTodosFile) {
-      await writeJsonAtomic(contextPathFor(projectId), local);
-      onChanged?.(sanitizeProjectId(projectId));
+      await writeContextJson(contextPathFor(projectId), local);
+      notify(projectId);
       return;
     }
     const now = Date.now();
-    const kept = (await readJson(contextPathFor(projectId))).value ?? {};
+    const kept = (await readContextJson(contextPathFor(projectId))).value ?? {};
     const keptPlans = { plans: planLinksInput.parse([kept.plans, now]), planSessions: planSessionsInput.parse(kept.planSessions) };
     if (JSON.stringify(keptPlans) !== JSON.stringify({ plans: local.plans, planSessions: local.planSessions })) {
-      await writeJsonAtomic(contextPathFor(projectId), { ...local, notes: kept.notes ?? [], todos: kept.todos ?? [] });
+      await writeContextJson(contextPathFor(projectId), { ...local, notes: kept.notes ?? [], todos: kept.todos ?? [] });
     }
     const next = { notes: context.notes, todos: context.todos };
     if (JSON.stringify(await readNotesTodosFile(notesTodosFile, now)) !== JSON.stringify(next)) {
-      await writeJsonAtomic(notesTodosFile, { version: 1, ...next });
+      await writeContextJson(notesTodosFile, { version: 1, ...next }, 'replace');
     }
-    onChanged?.(sanitizeProjectId(projectId));
+    notify(projectId);
   };
 
   const planExists = async (projectId: string, current: StoredContext, planId: string) => {
@@ -690,7 +687,8 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
     if (!expectedRaw.success) {
       throw mutationError('expectedRaw must be a string', 400);
     }
-    const raw = clampLength(value.raw, PROJECT_PLAN_BODY_MAX_LENGTH);
+    const raw = value.raw;
+    if (Buffer.byteLength(raw, 'utf8') > PLAN_FILE_MAX_BYTES) throw mutationError('Plan markdown is too large', 400);
     const writePlan = async (filePath: string) => {
       const written = await writePlanFile(fsPromises, filePath, raw, expectedRaw.data);
       if (written === 'changed') throw mutationError('Plan changed; reload before saving', 409);
@@ -723,7 +721,7 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
       if (!await writePlan(path.join(folder, link.file))) return null;
 
       const parsed = parsePlanMarkdown(raw);
-      const nextLink = { ...link, title: parsed.title };
+      const nextLink = { ...link, title: parsed.title, updatedAt: Math.max(Date.now(), (link.updatedAt ?? 0) + 1) };
       const next = {
         ...current,
         plans: current.plans.map((entry) => (entry.id === id ? nextLink : entry)),
@@ -973,7 +971,7 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
     if (merged.notes.length > PROJECT_NOTE_MAX_ITEMS || merged.todos.length > PROJECT_TODO_MAX_ITEMS) {
       throw mutationError(`Together they exceed ${PROJECT_NOTE_MAX_ITEMS} notes or ${PROJECT_TODO_MAX_ITEMS} todos`, 400);
     }
-    const writeLocal = (entries: NotesTodos) => writeJsonAtomic(contextPathFor(projectId), {
+    const writeLocal = (entries: NotesTodos) => writeContextJson(contextPathFor(projectId), {
       version: PROJECT_CONTEXT_VERSION,
       ...entries,
       plans: local.plans,
@@ -986,17 +984,18 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
     if (!enabled) {
       await writeLocal(merged);
       await commitSwitch();
-      onChanged?.(key);
+      notify(key);
       return;
     }
     if (file !== null && JSON.stringify(repository) !== JSON.stringify(merged)) {
-      await writeJsonAtomic(file, { version: 1, ...merged });
+      await writeContextJson(file, { version: 1, ...merged }, 'replace');
     }
     await commitSwitch();
     try {
-      if (!isStorageShared(key) && (local.notes.length > 0 || local.todos.length > 0)) await writeLocal({ notes: [], todos: [] });
+      if ((local.notes.length > 0 || local.todos.length > 0) && !isStorageShared(key)
+          && !await mayShareLocalContext(fsPromises, projectsDirPath, contextPathFor(projectId))) await writeLocal({ notes: [], todos: [] });
     } finally {
-      onChanged?.(key);
+      notify(key);
     }
   });
 
@@ -1009,8 +1008,12 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
     const source = sanitizeProjectId(sourceKey);
     const target = sanitizeProjectId(targetKey);
     if (source === target) return;
-    await withStorageLock(target, () => withStorageLock(source, async () => {
-      if ((await readJson(path.join(storageDirOfKey(source), 'context.json'))).missing) {
+    const sourceContextPath = path.join(storageDirOfKey(source), 'context.json');
+    const targetContextPath = path.join(storageDirOfKey(target), 'context.json');
+    await withStorageLock(target, () => withStorageLock(source, () => withJsonTargets(fsPromises, [sourceContextPath, targetContextPath], async () => {
+      const into = await readContextJson(targetContextPath);
+      if (!into.missing && !into.value) throw new Error(`Stored project context ${targetContextPath} is malformed`);
+      if ((await readContextJson(sourceContextPath)).missing) {
         await withPinnedStorage(sanitizeProjectId(projectId), source, () => migrateFromLegacyConfig(projectId, Date.now()));
       }
       const sourcePlansDir = path.join(storageDirOfKey(source), 'plans');
@@ -1031,16 +1034,12 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
         }
       }
 
-      const sourceContextPath = path.join(storageDirOfKey(source), 'context.json');
-      const from = await readJson(sourceContextPath);
+      const from = await readContextJson(sourceContextPath);
       if (from.missing) return;
       if (!from.value) throw new Error(`Stored project context ${sourceContextPath} is malformed`);
-      const targetContextPath = path.join(storageDirOfKey(target), 'context.json');
-      const into = await readJson(targetContextPath);
-      if (!into.missing && !into.value) throw new Error(`Stored project context ${targetContextPath} is malformed`);
       const now = Date.now();
       const kept = into.value ?? {};
-      await writeJsonAtomic(targetContextPath, {
+      await writeContextJson(targetContextPath, {
         ...from.value,
         ...kept,
         version: PROJECT_CONTEXT_VERSION,
@@ -1049,29 +1048,21 @@ export const createProjectContextRuntime = (deps: ProjectContextDependencies) =>
         plans: unionById(planLinksInput.parse([kept.plans, now]), planLinksInput.parse([from.value.plans, now])),
         planSessions: { ...planSessionsInput.parse(from.value.planSessions), ...planSessionsInput.parse(kept.planSessions) },
       });
-    }));
+    })));
   };
 
+  const imports = createContextImports({
+    fsPromises, readLocalContext: (projectId) => readLocalContext(projectId, true),
+    notesTodosFileFor, plansDirFor, withWriteLock, withContextLock, planExists, assertTodoGraph,
+    async writePersonalContext(projectId, context) {
+      await writeContextJson(contextPathFor(projectId), context);
+      notify(projectId);
+    },
+  });
   return {
-    readContext,
-    adoptProjectContext,
-    switchNotesTodosStorage,
-    setPlanSession,
-    saveTodos,
-    createTodo,
-    updateTodo,
-    deleteTodo,
-    createNote,
-    updateNote,
-    deleteNote,
-    readPlan,
-    updatePlan,
-    createPlan,
-    setPlanPinned,
-    deletePlan,
-    sharePlan,
-    unsharePlan,
-    contextPathFor,
-    plansDirFor,
+    ...imports, projectsDirPath, subscribe,
+    readContext, adoptProjectContext, switchNotesTodosStorage, setPlanSession,
+    saveTodos, createTodo, updateTodo, deleteTodo, createNote, updateNote, deleteNote,
+    readPlan, updatePlan, createPlan, setPlanPinned, deletePlan, sharePlan, unsharePlan, contextPathFor, plansDirFor,
   };
 };

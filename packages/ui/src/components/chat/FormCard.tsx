@@ -1,3 +1,4 @@
+import { isChatActionUnavailable, useChatActionUnavailable } from '@/components/connection/connectionRecovery';
 import React from 'react';
 import type { FormField } from '@/lib/opencode/model';
 import { Icon } from '@/components/icon/Icon';
@@ -16,7 +17,7 @@ import { HoverTooltip } from '@/components/ui/row-tooltip';
 import { useI18n } from '@/lib/i18n';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { serializeFormAnswerAsMarkdown, serializeFormAsJson, serializeFormAsMarkdown } from './formSerializers';
-import { dropFormDraft, formDraftScope, loadFormDraft, saveFormDraft } from './formDrafts';
+import { dropFormDraft, formDraftScope, formSignatureOf, loadFormDraft, saveFormDraft, subscribeFormDraft } from './formDrafts';
 import { FormFieldControl } from './FormFieldControl';
 import { WebSearchConsentCard } from './WebSearchConsent';
 import {
@@ -51,7 +52,7 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
     const isFromSubagent = useIsRequestFromSubagent(form.sessionID);
 
     const fields = form.fields;
-    const fieldsSignature = fields.map((field) => `${field.key}:${field.type}`).join('|');
+    const fieldsSignature = formSignatureOf(form);
     const recoveryDirectory = recovered?.directory;
     const draftScope = React.useMemo(
         () => (recoveryDirectory !== undefined || keepDraft || inChat ? formDraftScope(form, recoveryDirectory ?? directory) : null),
@@ -75,7 +76,10 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
         if (mountedIdentityRef.current === identity) return;
         const first = mountedIdentityRef.current === null;
         mountedIdentityRef.current = identity;
-        if (!first) setValues(initialFormValues(fields, { acknowledgeExternal: true }));
+        if (!first) {
+            const draft = draftScope ? loadFormDraft(draftScope) : null;
+            setValues(draft?.fieldsSignature === fieldsSignature ? acknowledgeLinks(fields, draft.values) : initialFormValues(fields, { acknowledgeExternal: true }));
+        }
         setHasResponded(false);
         setShowErrors(false);
         // oxlint-disable-next-line react-hooks/exhaustive-deps
@@ -84,31 +88,41 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
     const savedValuesRef = React.useRef<FormValues | null>(restored?.values ?? null);
     React.useLayoutEffect(() => {
         if (!draftScope) return;
-        const draft = loadFormDraft(draftScope);
-        if (!draft || draft.values === savedValuesRef.current || draft.fieldsSignature !== fieldsSignature) return;
-        savedValuesRef.current = draft.values;
-        setValues(acknowledgeLinks(fields, draft.values));
+        const take = () => {
+            const draft = loadFormDraft(draftScope);
+            if (!draft || draft.values === savedValuesRef.current || draft.fieldsSignature !== fieldsSignature) return;
+            savedValuesRef.current = draft.values;
+            setValues(acknowledgeLinks(fields, draft.values));
+        };
+        take();
+        return subscribeFormDraft(draftScope, take);
         // oxlint-disable-next-line react-hooks/exhaustive-deps
     }, [draftScope]);
 
     React.useEffect(() => {
         if (!draftScope) return;
         const stored = loadFormDraft(draftScope);
-        saveFormDraft(draftScope, { fieldsSignature, values, step: stored?.fieldsSignature === fieldsSignature ? stored.step : 0 });
         savedValuesRef.current = values;
+        saveFormDraft(draftScope, { fieldsSignature, values, step: stored?.fieldsSignature === fieldsSignature ? stored.step : 0 });
     }, [draftScope, fieldsSignature, values]);
 
     const shown = React.useMemo(() => visibleFields(fields, values), [fields, values]);
     const missing = React.useMemo(() => missingRequiredKeys(fields, values), [fields, values]);
     const canSubmit = missing.length === 0;
+    const offline = useChatActionUnavailable();
     const allAnswered = React.useMemo(() => shown.every((field) => isFieldAnswered(field, values)), [shown, values]);
 
     const updateValue = React.useCallback((key: string, patch: Partial<FormValues[string]>) => {
         setValues((previous) => ({ ...previous, [key]: { ...valueOf(previous, key), ...patch } }));
     }, []);
 
+    const finish = React.useCallback(() => {
+        if (draftScope) dropFormDraft(draftScope, fieldsSignature);
+        if (mountedIdentityRef.current === `${form.id}\u0000${fieldsSignature}`) setHasResponded(true);
+    }, [draftScope, fieldsSignature, form.id]);
+
     const handleSubmit = React.useCallback(async () => {
-        if (respondingRef.current) return;
+        if (respondingRef.current || isChatActionUnavailable()) return;
         if (!canSubmit) {
             setShowErrors(true);
             return;
@@ -123,12 +137,10 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
             } else {
                 await sessionActions.replyToForm(form.sessionID, form.id, answer);
             }
-            if (draftScope) dropFormDraft(draftScope);
-            setHasResponded(true);
+            finish();
         } catch (error) {
             if (!recovered && isFormRequestNotFoundError(error)) {
-                if (draftScope) dropFormDraft(draftScope);
-                setHasResponded(true);
+                finish();
                 return;
             }
             const unavailableAgent = agentUnavailableFrom(error instanceof Error ? error : null);
@@ -146,10 +158,10 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
             respondingRef.current = false;
             setIsResponding(false);
         }
-    }, [allAnswered, canSubmit, draftScope, fields, form, inChat, recovered, t, values]);
+    }, [allAnswered, canSubmit, fields, finish, form, inChat, recovered, t, values]);
 
     const handleCancel = React.useCallback(async () => {
-        if (respondingRef.current) return;
+        if (respondingRef.current || (!recovered && isChatActionUnavailable())) return;
         respondingRef.current = true;
         setIsResponding(true);
         try {
@@ -158,12 +170,10 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
             } else {
                 await sessionActions.cancelForm(form.sessionID, form.id);
             }
-            if (draftScope) dropFormDraft(draftScope);
-            setHasResponded(true);
+            finish();
         } catch (error) {
             if (isFormRequestNotFoundError(error)) {
-                if (draftScope) dropFormDraft(draftScope);
-                setHasResponded(true);
+                finish();
                 return;
             }
             const connectionLost = connectionLostMessage(error instanceof Error ? error : null, t);
@@ -176,7 +186,7 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
             respondingRef.current = false;
             setIsResponding(false);
         }
-    }, [draftScope, form.id, form.sessionID, recovered, t]);
+    }, [finish, form.id, form.sessionID, recovered, t]);
 
     const handleKeyDown = React.useCallback(
         (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -262,11 +272,11 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
 
                     <div className="px-2 py-2 space-y-1">{shown.map(renderField)}</div>
 
-                    <div className="px-2 pb-1.5 pt-1 flex items-center gap-1.5 border-t border-edge-muted">
+                    <div className="px-2 pb-1.5 pt-1 flex flex-wrap items-center gap-1.5 border-t border-edge-muted">
                         <button
                             type="button"
                             onClick={() => void handleSubmit()}
-                            disabled={isResponding || (inChat && !allAnswered)}
+                            disabled={offline || isResponding || (inChat && !allAnswered)}
                             className={cn(
                                 'flex items-center gap-1 px-2 py-1 typography-meta font-medium rounded transition-colors',
                                 'bg-[var(--status-success)]/10 text-[var(--status-success)] hover:bg-[var(--status-success)]/20',
@@ -280,7 +290,7 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
                         <button
                             type="button"
                             onClick={() => void handleCancel()}
-                            disabled={isResponding}
+                            disabled={isResponding || (offline && !recovered)}
                             className={cn(
                                 'flex items-center gap-1 px-2 py-1 typography-meta font-medium rounded transition-colors',
                                 'bg-[var(--status-error)]/10 text-[var(--status-error)] hover:bg-[var(--status-error)]/20',
@@ -296,6 +306,7 @@ const GenericFormCard: React.FC<FormCardProps> = ({ form, recovered, inChat = fa
                                 {t('chat.formCard.missingRequired')}
                             </span>
                         ) : null}
+                        {offline ? <span className="typography-meta text-muted-foreground">{t('connection.unavailable.reconnectToSubmit')}</span> : null}
 
                         {isResponding ? (
                             <div className="ms-auto">

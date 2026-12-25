@@ -1,5 +1,8 @@
 
+import { parseAccountLink, type AccountLink } from '@openchamber/account-core';
+
 import { isLinkIdentifier } from '@/lib/router/messageFocus';
+import { isGuestExtensionId } from '@/lib/guests/extension-id';
 
 const DEEP_LINK_SCHEME = 'openchamber';
 
@@ -7,15 +10,19 @@ export type SessionsFilter = 'all' | 'attention' | 'recent';
 export type ViewTarget = 'files' | 'mcp' | 'instances' | 'update';
 
 export type DeepLinkIntent =
-  | { type: 'session'; sessionId: string; directory?: string; messageId?: string; serverId?: string; workflowRunId?: string }
-  | { type: 'tracker-item'; url: string; directory?: string; serverId?: string }
-  | { type: 'workflow-run'; runId: string; directory: string; serverId?: string }
+  | { type: 'session'; sessionId: string; directory?: string; messageId?: string; serverId?: string; instanceId?: string; workflowRunId?: string }
+  | { type: 'tracker-item'; url: string; directory?: string; serverId?: string; instanceId?: string }
+  | { type: 'workflow-run'; runId: string; directory: string; serverId?: string; instanceId?: string }
+  | { type: 'extension'; guestId: string; serverId?: string; instanceId?: string }
   | { type: 'new-session'; directory?: string; projectId?: string; agent?: string; model?: string }
   | { type: 'sessions'; filter?: SessionsFilter }
   | { type: 'status' }
   | { type: 'settings'; section?: string; providerId?: string }
   | { type: 'changes'; path?: string; staged?: boolean }
-  | { type: 'view'; target: ViewTarget };
+  | { type: 'view'; target: ViewTarget }
+  | { type: 'pages' }
+  | { type: 'account-link'; link: AccountLink }
+  | { type: 'account-api'; apiUrl: string | null; relayUrl: string | null };
 
 const trimSlashes = (value: string): string => value.replace(/^\/+|\/+$/g, '');
 
@@ -49,6 +56,16 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
   const query = url.searchParams;
 
   switch (route) {
+    case 'account-api': {
+      if (query.has('off')) return { type: 'account-api', apiUrl: null, relayUrl: null };
+      const apiUrl = query.get('url')?.trim() ?? '';
+      return apiUrl ? { type: 'account-api', apiUrl, relayUrl: query.get('relay') } : null;
+    }
+    case 'add-device':
+    case 'join-account': {
+      const link = parseAccountLink(raw);
+      return link ? { type: 'account-link', link } : null;
+    }
     case 'session': {
       const sessionId = rest[0] || query.get('id') || '';
       if (!sessionId) {
@@ -66,6 +83,11 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
       const runId = rest[0]?.trim() ?? '';
       const directory = query.get('dir')?.trim() ?? '';
       return runId && directory ? { type: 'workflow-run', runId, directory } : null;
+    }
+
+    case 'extension': {
+      const guestId = rest[0]?.trim() ?? query.get('id')?.trim() ?? '';
+      return isGuestExtensionId(guestId) ? { type: 'extension', guestId } : null;
     }
 
     case 'tracker-item': {
@@ -99,6 +121,9 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
 
     case 'status':
       return { type: 'status' };
+
+    case 'pages':
+      return { type: 'pages' };
 
     case 'settings': {
       const section = rest[0] || query.get('section') || undefined;

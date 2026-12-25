@@ -879,6 +879,43 @@ describe('GitHub account routes', () => {
     expect(await auth.getGitHubAuthByAccountId(stored.accountId)).toBeNull();
   });
 
+  it('keeps a saved enterprise account and its selection through failed status reads', async () => {
+    const instance = 'github.example.com';
+    const save = (id, login) => auth.setGitHubAuthForHost(instance, { accessToken: `pat-${login}`, user: { id, login }, source: 'pat' });
+    const first = await save(11, 'first-user');
+    const second = await save(12, 'second-user');
+    const stored = async () => (await auth.getGitHubAuthAccountsForHost(instance)).map(({ id, current, status }) => ({ id, current, status }));
+    const secondSelected = [
+      { id: first.accountId, current: false, status: 'valid' },
+      { id: second.accountId, current: true, status: 'valid' },
+    ];
+    let answer = () => { throw new TypeError('fetch failed'); };
+    vi.stubGlobal('fetch', vi.fn(async () => answer()));
+    const status = async () => (await request(makeApp()).get(`/api/source-control/github/auth/status?instance=${instance}`).expect(200)).body;
+
+    expect(await status()).toMatchObject({ status: 'temporarily-unavailable', connected: false });
+    expect(await stored()).toEqual(secondSelected);
+
+    // The host answered, so this is settled: disconnected, with the account rows kept.
+    answer = () => Response.json({ message: 'Resource not accessible by personal access token' }, { status: 403 });
+    const refused = await status();
+    expect(refused).toMatchObject({ status: 'disconnected', connected: false });
+    expect(refused.accounts.map(({ id }) => id)).toEqual([first.accountId, second.accountId]);
+    expect(await stored()).toEqual(secondSelected);
+
+    answer = () => { throw new TypeError('fetch failed'); };
+    const activated = await request(makeApp()).post(`/api/source-control/github/auth/activate?instance=${instance}`)
+      .send({ accountId: first.accountId }).expect(200);
+    expect(activated.body).toMatchObject({ provider: 'github', instance, status: 'temporarily-unavailable', connected: false });
+    expect(await stored()).toEqual([
+      { id: first.accountId, current: true, status: 'valid' },
+      { id: second.accountId, current: false, status: 'valid' },
+    ]);
+
+    answer = () => Response.json({ id: 11, login: 'first-user', email: 'first@example.com' });
+    expect(await status()).toMatchObject({ status: 'connected', user: { username: 'first-user' } });
+  });
+
   it('keeps the exact account valid after a network failure', async () => {
     const account = await auth.setGitHubAuth({ accessToken: 'token-one', user: { id: 7, login: 'first' } });
     const onAccountInvalidated = vi.fn();
@@ -1236,13 +1273,26 @@ describe('GitHub account routes', () => {
 
 describe('gh CLI account consent', () => {
   let previousPath;
+  const ghSignedIn = () => `#!/bin/sh\nprintf '%s\\n' "$GH_HOST" >> '${path.join(directory, 'invoked-hosts.txt')}'\necho cli-token\n`;
+  const writeGh = (script) => fs.writeFile(path.join(directory, 'bin', 'gh'), script, { mode: 0o755 });
+  const onlyLabGh = () => {
+    process.env.PATH = path.join(directory, 'bin');
+  };
+  const breakGh = async () => {
+    await fs.chmod(path.join(directory, 'bin', 'gh'), 0o644);
+    onlyLabGh();
+  };
+  const restoreGh = async () => {
+    await fs.chmod(path.join(directory, 'bin', 'gh'), 0o755);
+    process.env.PATH = `${path.join(directory, 'bin')}${path.delimiter}${previousPath}`;
+  };
 
   beforeEach(async () => {
     // A fake `gh` on PATH stands in for a real gh login; every invocation is
     // recorded so tests prove the instance switch gates it.
     const bin = path.join(directory, 'bin');
     await fs.mkdir(bin);
-    await fs.writeFile(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$GH_HOST" >> '${path.join(directory, 'invoked-hosts.txt')}'\necho cli-token\n`, { mode: 0o755 });
+    await writeGh(ghSignedIn());
     previousPath = process.env.PATH;
     process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
   });
@@ -1426,7 +1476,7 @@ describe('gh CLI account consent', () => {
     }
   });
 
-  it('keeps an enterprise host switch through a network failure and drops it once gh is rejected', async () => {
+  it('keeps an enterprise host switch through a network failure or a gh with no answer and drops it once gh is rejected', async () => {
     const ghConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-gh-hosts-'));
     await fs.writeFile(path.join(ghConfigDir, 'hosts.yml'), 'github.example.com:\n  user: ghe-user\n  oauth_token: gho_ghe\n');
     const previousConfigDir = process.env.GH_CONFIG_DIR;
@@ -1438,7 +1488,17 @@ describe('gh CLI account consent', () => {
       return Response.json({ message: 'Bad credentials' }, { status: 401 });
     }));
     try {
-      await request(makeApp()).get('/api/source-control/github/auth/status?instance=github.example.com').expect(200);
+      await breakGh();
+      const unanswered = await request(makeApp()).get('/api/source-control/github/auth/status?instance=github.example.com').expect(200);
+      expect(unanswered.body).toMatchObject({ status: 'temporarily-unavailable', connected: false });
+      expect(await auth.isGhCliActiveForHost('github.example.com')).toBe(true);
+      await restoreGh();
+
+      // gh answers with a token but the host itself is unreachable: the read
+      // has not learned the account is disconnected, so it reports
+      // temporarily-unavailable instead of a disconnected body (issue 9005).
+      const unreachableHost = await request(makeApp()).get('/api/source-control/github/auth/status?instance=github.example.com').expect(200);
+      expect(unreachableHost.body).toMatchObject({ status: 'temporarily-unavailable', connected: false });
       expect(await auth.isGhCliActiveForHost('github.example.com')).toBe(true);
 
       answer = 'rejected';
@@ -1519,12 +1579,82 @@ describe('gh CLI account consent', () => {
     }));
     await auth.setGhCliActive(true);
 
-    await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
+    // GitHub gave no answer, so the read has not learned the account is
+    // disconnected; a disconnected body would be cached as final (issue 9397).
+    const unreachable = await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
+    expect(unreachable.body).toMatchObject({ status: 'temporarily-unavailable', connected: false });
     expect(await auth.isGhCliActiveForHost('github.com')).toBe(true);
 
     answer = 'rejected';
     await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
     expect(await auth.isGhCliActiveForHost('github.com')).toBe(false);
+  });
+
+  it('reports a GitHub outage between the two profile reads of the gh account as temporary', async () => {
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (new URL(url).pathname !== '/user') throw new Error(`Unexpected request: ${url}`);
+      reads += 1;
+      return reads === 1
+        ? Response.json({ id: 9, login: 'cli-user', email: 'cli@example.com' })
+        : Response.json({ message: 'unavailable' }, { status: 503 });
+    }));
+    await auth.setGhCliActive(true);
+
+    const response = await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
+    expect(response.body).toMatchObject({ status: 'temporarily-unavailable', connected: false });
+  });
+
+  it('keeps showing a saved account through a network failure while the gh switch is off', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+    await auth.setGitHubAuth({ accessToken: 'token-a', user: { id: 7, login: 'saved-user' } });
+
+    const response = await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
+    expect(response.body).toMatchObject({ connected: true, user: { username: 'saved-user' } });
+  });
+
+  it('reports an outage as temporary while the gh switch is on, even with a saved account', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+    await auth.setGitHubAuth({ accessToken: 'token-a', user: { id: 7, login: 'saved-user' } });
+    await auth.setGhCliActive(true);
+
+    const response = await request(makeApp()).get('/api/source-control/github/auth/status').expect(200);
+    expect(response.body).toMatchObject({ status: 'temporarily-unavailable', connected: false });
+    expect(await auth.isGhCliActiveForHost('github.com')).toBe(true);
+  });
+
+  it('keeps the switch to the gh account while gh gives no answer and drops it once gh has no login or is gone', async () => {
+    stubGitHubUsers();
+    const ghConfigDir = path.join(directory, 'gh-config');
+    await fs.mkdir(ghConfigDir);
+    await fs.writeFile(path.join(ghConfigDir, 'hosts.yml'), 'github.com:\n  user: cli-user\n');
+    const previousConfigDir = process.env.GH_CONFIG_DIR;
+    process.env.GH_CONFIG_DIR = ghConfigDir;
+    await auth.setGhCliActive(true);
+    const status = async () => (await request(makeApp()).get('/api/source-control/github/auth/status').expect(200)).body;
+    try {
+      await breakGh();
+      expect(await status()).toMatchObject({ status: 'temporarily-unavailable', connected: false });
+      expect(await auth.isGhCliActiveForHost('github.com')).toBe(true);
+
+      await restoreGh();
+      expect(await status()).toMatchObject({ connected: true, user: { username: 'cli-user' }, cli: { active: true } });
+
+      await writeGh('#!/bin/sh\necho "no oauth token found" >&2\nexit 1\n');
+      await fs.writeFile(path.join(ghConfigDir, 'hosts.yml'), '');
+      expect(await status()).toMatchObject({ connected: false, cli: { available: false, active: false } });
+      expect(await auth.isGhCliActiveForHost('github.com')).toBe(false);
+
+      await auth.setGhCliActive(true);
+      await fs.rm(path.join(directory, 'bin', 'gh'));
+      await fs.writeFile(path.join(ghConfigDir, 'hosts.yml'), 'github.com:\n  user: cli-user\n');
+      onlyLabGh();
+      expect(await status()).toMatchObject({ connected: false, cli: { available: false, active: false } });
+      expect(await auth.isGhCliActiveForHost('github.com')).toBe(false);
+    } finally {
+      if (previousConfigDir === undefined) delete process.env.GH_CONFIG_DIR;
+      else process.env.GH_CONFIG_DIR = previousConfigDir;
+    }
   });
 
   it('reports an active CLI account as connected when the saved current account is invalid', async () => {

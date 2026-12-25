@@ -17,7 +17,10 @@ export interface GitOptions {
 export interface GitCommandOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
-  input?: string;
+  input?: string | Uint8Array;
+  indexFile?: string;
+  local?: boolean;
+  signal?: AbortSignal;
 }
 export interface GitCommandResult {
   success: boolean;
@@ -61,10 +64,15 @@ export interface BootstrapStore {
   read(directory: string): Promise<WorktreeBootstrapState | null>;
   remove(directory: string, options?: { ifMissingFailed?: boolean }): Promise<boolean>;
   completeHydration(directory: string): Promise<WorktreeBootstrapState | null>;
+  recoverFailure?(directory: string, expected: WorktreeBootstrapState, ready: WorktreeBootstrapState): Promise<WorktreeBootstrapState | null>;
 }
 export interface BootstrapOptions {
   bootstrapStore?: BootstrapStore | undefined;
+  disposeInstance?: WorktreeRemovalInput['disposeInstance'];
+  recover?: boolean | undefined;
 }
+export const RESOLVED_WORKTREE_START_COMMIT = Symbol('resolvedWorktreeStartCommit');
+
 export interface WorktreeCreateInput {
   mode?: string;
   name?: string;
@@ -72,6 +80,7 @@ export interface WorktreeCreateInput {
   branchName?: string;
   existingBranch?: string;
   startRef?: string | null;
+  [RESOLVED_WORKTREE_START_COMMIT]?: string;
   expectedRevision?: string;
   setUpstream?: boolean;
   upstreamRemote?: string;
@@ -186,8 +195,9 @@ export interface WorktreeBootstrapTask extends WorktreeServerOptions {
 }
 export interface WorktreeRemovalInput {
   directory?: string;
+  keepUncommittedChanges?: boolean;
+  registeredOnly?: boolean;
   deleteLocalBranch?: boolean;
-  createdBranch?: string;
   cancelSetup?: boolean;
   teardownCommand?: string | undefined;
   disposeInstance?: ((directory: string) => Promise<void>) | undefined;

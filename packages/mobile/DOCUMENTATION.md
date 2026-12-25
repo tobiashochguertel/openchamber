@@ -9,6 +9,7 @@
 ### Invariants
 
 - The simulator build restores the original Podfile and reinstalls its pods in `finally` so device and TestFlight builds retain the barcode scanner, including after a build failure.
+- Android Canary syncs from the same verified web build as desktop Canary. Gradle and signing still run on the Android runner. Standalone mobile releases and iOS build their web assets locally.
 
 ### Why the simulator build omits the scanner and not the device build
 
@@ -25,6 +26,25 @@ The simulator build uses `cap copy ios` to update bundled web assets without reg
 ### Why the simulator loop adds the package bin directory to PATH
 
 `ios-sim-dev.mjs` resolves the package-local `serve-sim` executable even when invoked outside `bun run`, where the package bin directory is absent from PATH.
+
+## iPad window buttons
+
+### Ownership
+
+`BridgeViewController` (`AppDelegate.swift`) measures the buttons iPadOS draws over a windowed app and sets `--oc-window-controls-left/right` on the page's root. Which rows step aside is the web layer's (`packages/ui/src/apps/DOCUMENTATION.md`).
+
+### Invariants
+
+- Both values are 0 in full screen. On iPhone, and before iPadOS 26, they are never set and the page falls back to 0.
+- The web view fills its window. The status bar plugin lowers it after every resize by the status bar's height minus its own top inset, which in a window below the status bar left an empty strip over the page, so `viewDidLayoutSubviews` puts it back.
+
+### Why two corner-adapted regions and not the horizontal one alone
+
+The horizontal safe area also avoids rounded corners: 9 pt on both sides of an 11-inch iPad in full screen, where no buttons show. Only the buttons push the top of the vertical region down, so a lowered top says they are there and the horizontal region says how wide they are. `UIWindowScene.isFullScreen` answers only on Mac Catalyst.
+
+### Why a constrained probe view and not a layout callback
+
+In a window as large as the screen the buttons come and go without the web view changing size, so `viewDidLayoutSubviews` does not run. A hidden view pinned to the region lays out whenever the region changes.
 
 ## Android keyboard and window insets
 
@@ -55,7 +75,9 @@ and not in Settings (`lib/mobileWorkspaceTabs.ts`).
 - A loopback URL resolves to an app-owned TCP listener on `127.0.0.1`, one per
   remote port. Each accepted connection is carried by the renderer over the
   authenticated `/api/dev-tunnel` WebSocket, through the relay when the
-  connection is a relay one. A relay runtime counts as remote whatever base URL
+  connection is a relay one. A space's or another machine's dev server is the
+  same tunnel with that upstream's root as `directory` in its path
+  (`/spaces/<id>`, `/nodes/<id>`), one listener per upstream and port. A relay runtime counts as remote whatever base URL
   it names: on the phone it is the shell's own `https://localhost`.
 - Native code moves opaque bytes only (Android `MobileDevTunnelPlugin`,
   ServerSocket; iOS `MobileDevTunnel.swift`, NWListener). Nothing rewrites the
@@ -101,11 +123,48 @@ count misses every navigation of a single-page app and over-counts a reload.
 An over-count walks back into the app's own routes. The WebView's history
 holds every navigation, and the guard marks where the page's part of it starts.
 
+# Sealed push for account devices (v2)
+
+A push sealed to an OpenChamber account device arrives as `enc` = `v2.` + base64 of `ephemeralPublicKey (65, uncompressed P-256) || nonce (12) || ciphertext || tag (16)`. The AES-256-GCM key is HKDF-SHA256 over ECDH between the ephemeral key and the phone's static P-256 key (empty salt, info `openchamber-push-v2`, 32 bytes); the additional data is `instanceId.deviceId`, with `instanceId` from the push. The plaintext is `{ title, body, url?, sessionId? }` and is shown exactly as v1's; a sealed `sessionId` fills the push's `sessionId` only when the push has none. The server side is `sealPushContentV2` in `packages/web/server/lib/notifications/push-seal.ts`. v1 (`v1.`, a shared 32-byte key) is unchanged and keeps its own key.
+
+## Ownership
+
+- iOS: `AppDelegate.swift` makes the key once (`pushSealPrivateKeyV2`) and keeps its `rawRepresentation` in the App Group defaults under `pushSealKeyV2`, next to v1's `pushSealKey`. The public JWK reaches the web layer as the document-start global `__OPENCHAMBER_PUSH_SEAL_JWK__` (JSON text, empty when the App Group is unavailable). `PushSealDevices.set` (`PushSealDevices.swift`) writes the account device ids as a JSON array under `pushSealDeviceIdsV2`. `NotificationService.openSealedV2` opens the push.
+- Android: `PushSealKeyV2.java` makes a `secp256r1` pair once and keeps it in the private preferences `openchamber_push` (private key PKCS#8 under `pushSealKeyV2`, public key X.509 under `pushSealPublicKeyV2`, because Java cannot derive the public point from the private key alone). `PushKey.sealPublicJwk` and `PushKey.setSealDeviceIds` (`PushKeyPlugin.java`) expose the JWK and store the device ids (`pushSealDeviceIdsV2`). `SealedPushMessagingService` opens `v2.` with it.
+- Web layer: `packages/ui/src/apps/mobilePushSealKey.ts` (`readPushSealPublicJwk`, `writePushSealDeviceIds`).
+
+## Account enrolment push
+
+When another device asks to join the account, the account backend itself sends a `v2.` push to the account's enrolled phones: data `{ enc, kind: "enrolment", tag: "enrolment.<id>" }` with no `instanceId`, and a visible fallback alert ("OpenChamber" / "New activity"). Its additional data is `account.<deviceId>` instead of `<instanceId>.<deviceId>`, tried for each stored device id as for a host push; `kind: "enrolment"` is what selects the `account` scope, and only a `v2.` seal is accepted for it. The sealed content is `{ kind: "enrolment", enrolmentId, deviceName, deviceKind, title, body }`.
+
+- The phone builds the text from `deviceName` and does not show the sealed English strings: "Add this new device?" / "Add <deviceName> to your account?". Android takes both from string resources (`enrolment_push_title`, `enrolment_push_body`), translated like the rest of its strings. The iOS notification service extension has no localization of its own, so it shows the English text.
+- A tap opens `openchamber://settings/account`: the phone puts it in the notification's `url` (userInfo on iOS, the tap intent's extras on Android), as a host push's sealed link, and `notificationTapIntent` routes it to the Account settings page.
+- A push that cannot be opened, whose sealed `kind` is not `enrolment`, or whose `deviceName` is empty keeps the fallback text and opens the app without a target.
+- On Android the push must arrive as a data message, as host pushes do: a message with a notification block is shown by the system and never reaches `SealedPushMessagingService`. Without a sealed text it shows the data's `title`, else "OpenChamber", with an empty body.
+
+## Invariants
+
+- The extension and the messaging service try each stored device id as additional data; a push for an id this phone did not store, or from another instance, stays generic.
+- A sender point off the curve is refused: CryptoKit's `x963Representation` initializer throws, and Android checks the curve equation before building the key.
+- Any failure leaves the generic text the relay sent.
+
+## Decisions
+
+### Why the v2 key lives in App Group defaults and app preferences, not the Keychain or Keystore
+
+It has the same protection as the v1 key next to it. On iOS the notification service extension runs in its own process and reads the App Group, as it already does for v1. On Android, ECDH with a Keystore key needs API 31 and the app's minimum is 24, so the key stays in app-private preferences like v1's. The device-id list is not secret; it sits beside the key so the extension and the messaging service can read it without the app running.
+
+# Android notification settings
+
+`SealedPushMessagingService` creates one channel, `openchamber_sealed_push`, on the first push it shows. Vibration, sound, importance and blocking then belong to the user in Android settings. `PushSettingsPlugin` only opens that page from Settings → Notifications; it never creates or changes a channel. Before the first push the channel does not exist and Android closes its page at once, so the app's notification page opens instead; Android 7 has no channels and gets the app details page.
+
+An in-app vibration switch was rejected: an app cannot change a channel's vibration after creating it, so a switch needs replacement channels, which lose the user's block, sound and importance.
+
 # Checking push handling without a device
 
 What the shells do with a push (sealed text, clearing handled notifications, see the server's `packages/web/server/lib/notifications/DOCUMENTATION.md`) can be checked locally, within limits:
 
-- **iOS Simulator.** `xcrun simctl push <udid> com.openchamber.app payload.json` delivers visible pushes, but it refuses a background push ("no user visible content") and does not run the notification service extension. Call the background handler through lldb instead: `[(id)[[UIApplication sharedApplication] delegate] application:... didReceiveRemoteNotification:@{...} fetchCompletionHandler:^(unsigned long r){}]`, and read `getDeliveredNotificationsWithCompletionHandler:` the same way. A simulator build has no `aps-environment`, so the push plugin's own calls fail; the notification permission prompt comes from `PushNotifications.requestPermissions()` evaluated in the WebView. The extension's path needs a device. What Notification Center holds can be read without lldb: the simulator keeps it in `data/Library/UserNotifications/<id>/DeliveredNotifications.plist` under the device folder (`plutil -p`). Attach lldb only while the app is in front: on a backgrounded app the attach hangs, and stopping that lldb kills the app.
+- **iOS Simulator.** `xcrun simctl push <udid> com.openchamber.app payload.json` delivers visible pushes, but it refuses a background push ("no user visible content") and does not run the notification service extension. Call the background handler through lldb instead: `[(id)[[UIApplication sharedApplication] delegate] application:... didReceiveRemoteNotification:@{...} fetchCompletionHandler:^(unsigned long r){}]`, and read `getDeliveredNotificationsWithCompletionHandler:` the same way. The notification permission prompt comes from `PushNotifications.requestPermissions()` evaluated in the WebView. The extension's path needs a device. What Notification Center holds can be read without lldb: the simulator keeps it in `data/Library/UserNotifications/<id>/DeliveredNotifications.plist` under the device folder (`plutil -p`). Attach lldb only while the app is in front: on a backgrounded app the attach hangs, and stopping that lldb kills the app.
 - **Android emulator.** `am startservice` cannot hand a message to the messaging service: Firebase takes messages from its own queue, which only Google Play services fills. A temporary `Instrumentation` class (declared in the manifest, run with `am instrument -w`) can build a `RemoteMessage` from a `Bundle` and call `onMessageReceived` on the service in the app's process. `notify` and `cancel` reach the system asynchronously, so wait before reading `getActiveNotifications()`. A debug build cannot replace an installed release build; use a separate AVD.
 
 # Android home-screen widgets
@@ -209,7 +268,8 @@ The app icon's long-press menu is declared natively on each shell: static `UIApp
 
 ## Invariants
 
-- No `openchamber://` link, notification tap or intent another app can send starts or confirms a recording. Only the Dictate quick action does, through the native `ShortcutRequests` channel.
+- No `openchamber://` link, notification tap or intent another app can send starts or confirms a recording. Only the Dictate quick action does, through the native `ShortcutRequests` channel. On Android the digital-assistant gesture reaches the same channel through the Dictate alias.
+- The assistant gesture does nothing while the keyguard is up: the activity would open behind it and record to nobody.
 - A Dictate request is delivered once: a restored or Recents-relaunched Android activity, and Capacitor's replay of the launch intent into `onNewIntent`, do not deliver it again.
 
 ## Decisions
@@ -218,6 +278,18 @@ The app icon's long-press menu is declared natively on each shell: static `UIApp
 
 Any app or web page can open an `openchamber://` link, and a link that starts the microphone would let it record the user, so Dictate carries no link. iOS delivers a quick action only from SpringBoard: `SceneDelegate` recognizes the Dictate item by its type and puts it in the `ShortcutRequests` inbox (`ShortcutRequests.swift`), the channel Siri and Shortcuts requests already use. On Android the shortcut targets the unexported `DictateShortcut` activity alias of `MainActivity`; another app cannot start an unexported component, while the launcher starts shortcuts as this app and may. `MainActivity` checks the intent's component (`DictateShortcut.java`) and hands the request to `ShortcutRequestsPlugin.java`. The page (`packages/ui/src/lib/nativeShortcutRequests.ts`) brings chat to the front and opens a new draft whose composer starts recording.
 
+### Why the Android assistant gesture is a voice-interaction service and not an `ACTION_ASSIST` activity
+
+Pressing and holding the power button starts the digital assistant the user picked, and OpenChamber can be that assistant. An app becomes selectable either with an exported activity that handles `ACTION_ASSIST` or with a `VoiceInteractionService`. Any installed app can start an exported activity with any action, so an `ACTION_ASSIST` filter on `MainActivity` would let another app start the microphone. The service and its session service require `BIND_VOICE_INTERACTION`, which only the system holds, so only the gesture reaches `AssistantDictateSessionService`. The session shows no UI: it starts the unexported Dictate alias from inside the app and finishes, so the gesture and the quick action are one path. Android refuses voice-interaction metadata without a recognition service, so `AssistantRecognitionService` exists and refuses every request; transcription happens on the OpenChamber server. Its `selectableAsDefault="false"` keeps the system from falling back to it as the phone's speech recognizer.
+
+### Why the assistant needs Android 12
+
+Up to Android 11, choosing an assistant also made its recognition service the phone's default speech recognizer, and every app that asks the platform for speech recognition would get OpenChamber's refusal. Android 12 stopped doing that, so the three assistant services are enabled from API 31 only (`values-v31/bools.xml`).
+
+### Why the service turns off assist context
+
+By default every press has the system capture the foreground app's view text and a screenshot and deliver them to the assistant. The session only opens the app, so `AssistantDictateService.onReady` disables both and no other app's content crosses into this process.
+
 ### Why the Android title lives in `values-*/strings.xml`
 
 `shortcuts.xml` points `android:shortcutShortLabel` at `@string/shortcut_new_session`, `@string/shortcut_waiting` and `@string/shortcut_dictate`, so the launcher reads the title from the app's resources and Android resolves it per device language without the app running. The keys therefore exist in the default `values/strings.xml` and in every shipped `values-*` file, New session carrying the same wording as that locale's `tile_new_session` (the quick-settings tile) so the two home-screen-adjacent surfaces say one thing, and Waiting on me the wording of the sidebar's *Waiting on me* section template, which is what the list it opens shows. The file lists are not identical by name across the shells: iOS spells Hebrew `he` where the Android resources use `iw`.
@@ -225,3 +297,79 @@ Any app or web page can open an `openchamber://` link, and a link that starts th
 ### Why the iOS title is an InfoPlist.strings key and not the Swift table the share extension uses
 
 SpringBoard builds the menu before the app runs, so only iOS can translate the title, and it does so by looking the plist value up in the phone's `InfoPlist.strings`. A title built at runtime would replace the static item the system already registered and would stay English until the first launch. Each shipped language therefore has a `<lang>.lproj/InfoPlist.strings`, and `SHORTCUT_NEW_SESSION_TITLE`, `SHORTCUT_WAITING_TITLE` and `SHORTCUT_DICTATE_TITLE` in the plist are the keys they answer. The share extension's lines are runtime copy rather than plist values, which is why those stay in Swift (`ShareStrings.swift`). Xcode spells Hebrew `he` where the Android resources use `iw`; both are the same language.
+
+## Account keys (`AccountKey` plugin)
+
+### Ownership
+
+`AccountKey` (iOS `App/AccountKey.swift`, Android `AccountKeyPlugin.java` with `AccountKeyFormats.java`) keeps the phone's two account-storage key pairs and the key state the web layer writes (`packages/ui/src/lib/account/phoneKeys.ts`). The ceremonies and the runtime are `@openchamber/account-core`; the plugin only makes keys, agrees, signs and stores. An alias is `<accountId>.<deviceId>`, so a sign-out that gives the phone a new device id never meets old keys.
+
+### Invariants
+
+- iOS: keys in the Secure Enclave on a device and as Keychain keys on the simulator (it has no enclave), accessible after first unlock, this device only, labelled `openchamber.accountkey`; the state is a Keychain generic password in the service `com.openchamber.app.accountkey.state`. Keychain items outlive an uninstall, so the first launch of a fresh install (no `openchamber.accountkey.installed` marker in `UserDefaults`) deletes them.
+- Android: the signing pair is always a Keystore key. Key agreement inside the Keystore needs API 31, so on API 24 to 30 the ECDH pair is a software key whose private part is sealed by a Keystore AES-GCM key; StrongBox is tried first and used only when its self-test passes. A stored key is used where it was made: a phone updated from API 30 to 31 keeps reading its software key, and only new keys go into the Keystore.
+- Android, API 31 and later: a Keystore ECDH key can still be software-backed. A phone whose TEE cannot do key agreement (seen on a Redmi M2007J20CG, API 31: securityLevel 0, `isInsideSecureHardware` false) keeps the ECDH key in the Keystore's software implementation: not extractable by the app, but without hardware protection. The signing key and the AES wrapping key were in the TEE on the same phone.
+- Public keys cross the bridge as raw 65-byte points in standard base64, signatures as 64-byte P1363, shared secrets as the raw X coordinate.
+
+### Testing on the simulator
+
+The Keychain refuses an unsigned app with -34018, so `scripts/ios-sim-build.mjs` signs the simulator build ad-hoc (`CODE_SIGN_IDENTITY=-`, `CODE_SIGNING_ALLOWED=YES`, `CODE_SIGN_STYLE=Manual`, no team). Unsigned, a pairing is redeemed on the server but never saved, and the app stays on the welcome screen. A build made outside the script needs the same settings, and its own `-derivedDataPath`: a shared DerivedData lets another worktree's build replace the app. Target the simulator by UDID, never `booted`, when more than one is running. The scanner is stripped from simulator builds, so a QR code's link goes in by hand, and the way depends on the link:
+
+- A server's add-device dialog gives a pairing link. Type its copyable `openchamber://connect?v=2&p=…` form into Connect by address → Server URL on the welcome screen (commands in the `serve-sim` skill, *Pairing and Notifications*). The app's deep links have no `connect` route, so `simctl openurl` pairs nothing.
+- Account storage has links of its own, `openchamber://join-account` and `openchamber://add-device`, which do have a route: `xcrun simctl openurl <udid> '<link>'` opens Settings → Account with the link, the way the system camera does.
+
+### Why a Capacitor plugin is never the value a promise resolves to
+
+A Capacitor plugin object is a proxy that answers every property, `then` included, so a promise that resolves to the plugin itself treats it as a thenable, calls its `then` and never settles. Code that loads a plugin lazily destructures it inside the `then` callback or wraps it (`{ plugin }`) before returning it (`packages/ui/src/lib/account/phoneNotifications.ts`).
+
+# Saving a picture to Photos and the Gallery
+
+## Ownership
+
+Two native pieces save a picture the page already holds. On iOS it is the `PictureSave` plugin (`ios/App/App/PictureSave.swift`), with the byte checks in `PictureBytes.swift`. On Android it is `PictureSaveChannel.java`, a web message listener that gives the app's document `window.ocPictureSave`, with the byte checks in `PictureBytes.java`. `packages/ui` decides when the picture viewer offers the save and what each result's toast says.
+
+The contract the page uses:
+
+- iOS: `PictureSave.save({ data, name })`, where `data` is the picture in standard base64 and `name` its display name. It resolves `{ status: "saved" }`; any other result rejects with the result as the error `code`.
+- Android: the page posts the JSON text `{"id": <number>, "name": <string>, "data": <standard base64>}` to `window.ocPictureSave` and gets `{"id": <same number>, "status": <result>}` back as a message on that object. A malformed message gets `"failed"` with its id, or -1 when it had none. Without web message listener support the object does not exist and the page offers no save.
+
+The results are `saved`, `denied` (access refused), `denied-permanently` (Android only: refused with "don't ask again"), `storage-full`, `unsupported` (not a supported picture, over a limit, or it does not decode), `busy` and `failed`.
+
+## Invariants
+
+- Only the app's own document can save. On iOS the plugin is reached through Capacitor's bridge, which `MainFrameBridgeHandler` already limits to the main frame. On Android WebView injects the channel only into documents of the app's origin (`Bridge.getLocalUrl()`, `https://localhost`), and the channel ignores any message that is not from the main frame of that origin.
+- The bytes say what the picture is: PNG, JPEG, GIF, WebP, or HEIC/HEIF by the major brand of its `ftyp` box. SVG and everything else is `unsupported`, whatever the name says. The saved name takes the extension of the detected format.
+- Limits: a 50 MB picture file and 100 million pixels. The size comes from the header, and only a picture within the pixel limit is decoded, at about 256 px on its long side; one that does not decode is `unsupported`. BitmapFactory reads HEIC from Android 9, so on Android 7 and 8 HEIC is `unsupported`.
+- Every check runs before any permission prompt.
+- The saved name is the last path segment of the page's name, without control characters (U+0000 to U+001F, U+007F to U+009F) and bidi controls (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069), with `"*:<>?|` replaced by `_`, a trailing extension of 1 to 5 ASCII letters or digits and any leading dots removed, and at most 100 characters before the detected extension. An empty result is `image`.
+- One save at a time. A request while a save runs, Android's storage prompt included, gets `busy`.
+- `saved` comes only after the system confirms the write: the Photos change completes on iOS; on Android 10 and later the MediaStore row is published (`IS_PENDING` 0); on Android 7 to 9 the complete temporary file is renamed into place.
+- Nothing partial stays behind. Photos applies a change whole or not at all. On Android a failed write deletes its pending MediaStore row or its temporary file. A process killed mid-write leaves a pending row, which the Gallery never shows and MediaStore deletes after a week, or a hidden `.openchamber-save-*` file, which the next save on Android 7 to 9 deletes once it is ten minutes old.
+- Nothing is overwritten. Android saves into `Pictures/OpenChamber` and gives a taken name a number, `name (1).ext`, `name (2).ext` and so on, comparing names case-insensitively; from Android 10 MediaStore also refuses to overwrite.
+- Nothing is logged: neither the bytes nor the name nor the message.
+
+## Decisions
+
+### Why Android uses its own message channel and not a Capacitor plugin
+
+A Capacitor plugin call does not say which frame sent it. Capacitor falls back to a JavaScript interface every frame can call when the WebView has no web message listener or installing one fails (`MessageHandler.java`), and its bridge logs each call's data (`methodData`) when logging is on. The channel's listener gets the frame and origin of every message, accepts only the app's main frame, has no fallback, and logs nothing.
+
+### Why add-only Photos access on iOS
+
+Saving only adds an asset. Add-only access is what the existing `NSPhotoLibraryAddUsageDescription` covers, the prompt asks for nothing more, and the app never reads the library.
+
+### Why storage access only up to API 28, and both READ and WRITE
+
+From Android 10 an app adds pictures through MediaStore without any permission. The manifest declares the permissions with `maxSdkVersion="28"`, so the prompt appears only on Android 7 to 9, at the first save. The channel asks for `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE` together: Android 7 to 9 mount shared storage writable for a process only when both are granted, and from Android 8 a prompt grants only what it asked for. Asking for write access alone left the app with a read-only `Pictures` folder, and every save failed after the user allowed it.
+
+### Why the decode check trusts the platform decoder and not a format validator
+
+The check refuses what the platform cannot read: a header it cannot parse, image data far too short for the size it claims, no image data at all. Like a browser, ImageIO decodes a PNG whose pixel data is damaged and fills in the rest, so such a picture is saved as the viewer showed it. A validator of each format's structure would refuse pictures the chat displays.
+
+## Testing
+
+Run `node --test scripts/picture-bytes.test.mjs` from `packages/mobile` on macOS for the iOS checks, and `./gradlew :app:testDebugUnitTest --tests com.openchamber.app.PictureBytesTest` from `packages/mobile/android` for Android's (Gradle needs a `cap sync` first). Photos access, MediaStore and the storage prompt need a simulator, emulator or device.
+
+### Smoke test after a Capacitor or WebView upgrade
+
+The Android channel depends on `Bridge.getLocalUrl()` matching the origin WebView reports for the app's document. After bumping `@capacitor/android` or `androidx.webkit`, save a chat picture on Android 10 or later and on Android 9 or older, there once with storage access allowed and once after denying it with "don't ask again" (`denied-permanently`), and check that a page in the Browser tab has no `window.ocPictureSave`. After bumping `@capacitor/ios`, save a picture and check that `MainFrameBridgeHandler` still replaces the `bridge` message handler.

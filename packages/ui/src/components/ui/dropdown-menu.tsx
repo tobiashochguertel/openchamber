@@ -1,4 +1,6 @@
 import * as React from "react"
+import { flushSync } from "react-dom"
+import { useMenuDisabledReason } from './menu-disabled-reason';
 import { Menu as BaseMenu } from "@base-ui/react/menu"
 
 import { cn } from "@/lib/utils"
@@ -7,6 +9,7 @@ import { Icon } from "@/components/icon/Icon";
 import { shortcutRegistry } from "@/lib/shortcuts";
 import { handleDropdownNavigationKey } from "./dropdown-navigation";
 import { useMenuWindowDismiss } from "./menu-window-dismiss";
+import { MenuPositioner } from "./menu-positioner";
 import { dropdownMenuItemClass, dropdownMenuPopupClass, dropdownMenuScrollClass, dropdownMenuSeparatorClass, dropdownMenuSubTriggerClass } from "./dropdown-menu.styles";
 import { GlassRedrawGuard } from "./glass-redraw-guard"
 import { PopupOverlayScrollbar } from "./AttachedOverlayScrollbar"
@@ -40,15 +43,47 @@ function renderFromAsChild(asChild: boolean | undefined, children: React.ReactNo
   return { children };
 }
 
-type DropdownMenuProps = Omit<React.ComponentProps<typeof BaseMenu.Root>, "actionsRef"> & {
+type MenuRootProps = React.ComponentProps<typeof BaseMenu.Root>;
+
+type DropdownMenuProps = Omit<MenuRootProps, "actionsRef" | "children"> & {
   disableGlobalShortcuts?: boolean;
+  deferred?: boolean;
+  children?: React.ReactNode;
 };
+
+type DeferredMenuValue = {
+  handle: ReturnType<typeof BaseMenu.createHandle>;
+  triggerId: string;
+  mounted: boolean;
+  arm: () => void;
+  root: Omit<MenuRootProps, "children">;
+};
+
+const DeferredMenuContext = React.createContext<DeferredMenuValue | null>(null);
+
+function DeferredMenuRoot({ root, open, children }: { root: DeferredMenuValue["root"]; open: boolean; children: React.ReactNode }) {
+  const [handle] = React.useState(() => BaseMenu.createHandle());
+  const triggerId = React.useId();
+  const [armed, setArmed] = React.useState(false);
+  if (open && !armed) setArmed(true);
+
+  const value: DeferredMenuValue = {
+    handle,
+    triggerId,
+    mounted: armed || open,
+    root,
+    arm: () => setArmed(true),
+  };
+  return <DeferredMenuContext.Provider value={value}>{children}</DeferredMenuContext.Provider>;
+}
 
 function DropdownMenu({
   disableGlobalShortcuts = false,
+  deferred = false,
   open,
   defaultOpen,
   onOpenChange,
+  children,
   ...props
 }: DropdownMenuProps) {
   const [portalContainer, setPortalContainer] = React.useState<HTMLElement | null>(null);
@@ -85,15 +120,18 @@ function DropdownMenu({
     if (open === undefined) setUncontrolledOpen(nextOpen);
   };
 
+  const root = {
+    ...props,
+    actionsRef,
+    defaultOpen,
+    open,
+    onOpenChange: handleOpenChange,
+  };
   return (
     <DropdownPortalContext.Provider value={portalContextValue}>
-      <BaseMenu.Root
-        {...props}
-        actionsRef={actionsRef}
-        defaultOpen={defaultOpen}
-        open={open}
-        onOpenChange={handleOpenChange}
-      />
+      {deferred
+        ? <DeferredMenuRoot root={root} open={isOpen}>{children}</DeferredMenuRoot>
+        : <BaseMenu.Root {...root}>{children}</BaseMenu.Root>}
     </DropdownPortalContext.Provider>
   )
 }
@@ -106,6 +144,7 @@ function DropdownMenuTrigger({
   ...props
 }: React.ComponentProps<typeof BaseMenu.Trigger> & AsChildProps) {
   const portalContext = React.useContext(DropdownPortalContext);
+  const deferred = React.useContext(DeferredMenuContext);
   const syncPortalContainer = React.useCallback((target: EventTarget | null) => {
     if (!portalContext) {
       return;
@@ -115,19 +154,38 @@ function DropdownMenuTrigger({
     portalContext.setCollisionBoundary(element?.closest('main') ?? null);
   }, [portalContext]);
 
+  const deferredProps: React.ComponentProps<typeof BaseMenu.Trigger> | null = deferred ? {
+    handle: deferred.handle,
+    id: deferred.triggerId,
+    ...(deferred.mounted ? null : { "aria-expanded": false }),
+    onPointerEnter: (event) => {
+      deferred.arm();
+      props.onPointerEnter?.(event);
+    },
+    onClick: (event) => {
+      props.onClick?.(event);
+      if (deferred.mounted) return;
+      flushSync(deferred.arm);
+      deferred.handle.open(deferred.triggerId);
+    },
+  } : null;
+
   const r = renderFromAsChild(asChild, children);
   return (
     <BaseMenu.Trigger
       data-slot="dropdown-menu-trigger"
       onPointerDownCapture={(event) => {
         syncPortalContainer(event.currentTarget);
+        if (deferred && !deferred.mounted) flushSync(deferred.arm);
         onPointerDownCapture?.(event);
       }}
       onFocusCapture={(event) => {
         syncPortalContainer(event.currentTarget);
+        deferred?.arm();
         onFocusCapture?.(event);
       }}
       {...props}
+      {...deferredProps}
       {...r}
     />
   )
@@ -168,6 +226,7 @@ function DropdownMenuContent({
   ...props
 }: ContentProps) {
   const portalContext = React.useContext(DropdownPortalContext);
+  const deferred = React.useContext(DeferredMenuContext);
   void onCloseAutoFocus
   const morphHeight = useHeightMorphRef();
   const [popup, setPopup] = React.useState<HTMLDivElement | null>(null);
@@ -196,9 +255,9 @@ function DropdownMenuContent({
     });
   };
 
-  return (
+  const content = (
     <BaseMenu.Portal className="contents" container={portalToBody ? undefined : (typeof HTMLElement !== 'undefined' && anchor instanceof HTMLElement ? resolveDialogContainer(anchor) : portalContext?.portalContainer) || undefined}>
-      <BaseMenu.Positioner
+      <MenuPositioner
         anchor={anchor}
         sideOffset={sideOffset}
         align={align}
@@ -227,8 +286,15 @@ function DropdownMenuContent({
           <GlassRedrawGuard />
         </BaseMenu.Popup>
         <PopupOverlayScrollbar scroller={popup} />
-      </BaseMenu.Positioner>
+      </MenuPositioner>
     </BaseMenu.Portal>
+  )
+  if (!deferred) return content;
+  if (!deferred.mounted) return null;
+  return (
+    <BaseMenu.Root {...deferred.root} handle={deferred.handle} triggerId={deferred.triggerId}>
+      <DeferredMenuContext.Provider value={null}>{content}</DeferredMenuContext.Provider>
+    </BaseMenu.Root>
   )
 }
 
@@ -251,6 +317,7 @@ function DropdownMenuItem({
     onClick?.(event);
     if (!event.defaultPrevented) onSelect?.(event);
   };
+  const reason = useMenuDisabledReason();
   return (
     <BaseMenu.Item
       data-slot="dropdown-menu-item"
@@ -262,6 +329,7 @@ function DropdownMenuItem({
       )}
       {...props}
       onClick={handleClick}
+      disabled={Boolean(reason) || props.disabled}
       {...r}
     />
   )
@@ -368,6 +436,7 @@ function DropdownMenuSubTrigger({
 }: React.ComponentProps<typeof BaseMenu.SubmenuTrigger> & {
   inset?: boolean
 }) {
+  const reason = useMenuDisabledReason();
   return (
     <BaseMenu.SubmenuTrigger
       data-slot="dropdown-menu-sub-trigger"
@@ -377,6 +446,7 @@ function DropdownMenuSubTrigger({
         className
       )}
       {...props}
+      disabled={Boolean(reason) || props.disabled}
     >
       {children}
       <Icon name="arrow-right-s" className="ms-auto size-3.5" />
@@ -405,7 +475,7 @@ function DropdownMenuSubContent({
 
   return (
     <BaseMenu.Portal className="contents" container={portalContext?.portalContainer || undefined}>
-      <BaseMenu.Positioner className="z-50">
+      <MenuPositioner className="z-50">
         <BaseMenu.Popup
           ref={setPopup}
           data-slot="dropdown-menu-sub-content"
@@ -424,7 +494,7 @@ function DropdownMenuSubContent({
           <GlassRedrawGuard />
         </BaseMenu.Popup>
         <PopupOverlayScrollbar scroller={popup} />
-      </BaseMenu.Positioner>
+      </MenuPositioner>
     </BaseMenu.Portal>
   )
 }

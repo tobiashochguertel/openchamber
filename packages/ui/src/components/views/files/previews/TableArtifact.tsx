@@ -28,7 +28,7 @@ import { openExternalUrl } from '@/lib/url';
 import { cn } from '@/lib/utils';
 import { ArtifactMetaBar } from './ArtifactMetaBar';
 import { formatArtifactSize } from './artifactMeta';
-import { parseDelimitedText, setDelimitedField, type TableDelimiter } from './delimitedText';
+import { parseDelimitedText, setDelimitedFields, type TableDelimiter } from './delimitedText';
 import { reversalOf, shiftColumnChange, shiftRowChange, stepHistory, type TableEdit, type TableHistoryEntry } from './tableHistory';
 import { columnName } from '@/sync/document-attachments';
 import { markSeen, traceTableRows } from './cellTraces';
@@ -836,7 +836,7 @@ export const TableGrid: React.FC<{
                         <ContextMenuContent className="w-56">
                           <ContextMenuSub>
                             <ContextMenuSubTrigger>{t('filesView.artifact.table.filterValues')}</ContextMenuSubTrigger>
-                            <ContextMenuSubContent className="max-h-80 w-56 overflow-y-auto">
+                            <ContextMenuSubContent className="max-h-[min(20rem,var(--available-height))] w-56 overflow-y-auto">
                               <ColumnValueItems
                                 rows={rows}
                                 pinnedRows={pinnedRows}
@@ -929,11 +929,11 @@ export const TableArtifact: React.FC<{
   const rowLabels = React.useMemo(() => rows.map((_, index) => index + 2), [rows]);
   const inputOf = (row: number, column: number) => (row < 0 ? header[column] : rows[row]?.[column]) ?? '';
   const editing: TableEditing | undefined = onContentChange ? {
-    canEdit: () => true,
+    canEdit: (row) => row < rows.length || !table.truncated,
     inputOf,
     commit: (cells) => {
       const edits = cells.map((cell) => ({ record: cell.row + 1, column: cell.column, expected: inputOf(cell.row, cell.column), value: cell.input }));
-      pushStep({ change: { kind: 'cells', cells: edits }, text: edits.reduce((text, cell) => setDelimitedField(text, delimiter, cell.record, cell.column, cell.value), latest.current) });
+      pushStep({ change: { kind: 'cells', cells: edits }, text: setDelimitedFields(latest.current, delimiter, edits) });
     },
     undo: () => travel(undoStack, redoStack),
     redo: () => travel(redoStack, undoStack),

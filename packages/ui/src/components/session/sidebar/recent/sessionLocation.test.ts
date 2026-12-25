@@ -33,6 +33,19 @@ const resolveLocations = (
 };
 
 describe('resolveSidebarSessionLocations', () => {
+  test('a session in a machine project of its own names the project, the branch the machine reported and the machine, with the machine mark', () => {
+    const machineDirectory = '/nodes/f0f00f5875a1/home/exedev/mh-proj';
+    const machineProjects = [...projects, { id: 'machine-proj', normalizedPath: machineDirectory, label: 'mh-proj' }];
+    const records = [session('machine', machineDirectory)];
+    const ownership = createSessionOwnershipIndex(records, machineProjects, new Map(), false);
+    const location = resolveSidebarSessionLocations({
+      sessions: records, projects: machineProjects, ownerBySessionId: ownership.bySessionId,
+      availableWorktreesByProject: new Map(), gitBranches: new Map([[machineDirectory, 'feature/login']]), homeDirectory: null, hideBranchMatchingProjectLabel: true,
+      machineNameById: new Map([['f0f00f5875a1', 'island-sideboard']]),
+    }).get('machine');
+    expect(location).toMatchObject({ projectId: 'machine-proj', projectLabel: 'mh-proj', branchLabel: 'feature/login', machineName: 'island-sideboard', place: 'machine' });
+  });
+
   test('keeps a restored missing-worktree session in Timeline with its actual request directory', () => {
     const restored = session('restored', '/worktrees/deleted');
     const ownership = createSessionOwnershipIndex(
@@ -46,7 +59,7 @@ describe('resolveSidebarSessionLocations', () => {
       });
       expect(locations.get(restored.id)).toEqual({
         projectId: 'repo', groupDirectory: restored.directory, projectLabel: 'Repo',
-        branchLabel: null, inSpace: false, worktree: null,
+        branchLabel: null, machineName: null, place: null, worktree: null,
       });
       const items = deriveTimelineActivityItems({
         sessions: [restored], getSessionLocation: (id) => locations.get(id) ?? null,
@@ -165,6 +178,49 @@ describe('resolveSidebarSessionLocations', () => {
     expect(storedOnly.get('sub')?.branchLabel).toBe('stored-1');
   });
 
+  test('a child in a project subfolder takes the branch of its own project root', () => {
+    const allProjects = [...projects, { id: 'tools', normalizedPath: '/repo/tools', label: 'Tools' }];
+    const child = (id: string, directory: string): Session => ({ ...session(id, directory), parentID: 'lead' });
+    const records = [
+      session('lead', '/repo'), session('root-sub', '/repo/src'),
+      child('own-sub', '/repo/src'), child('tools-sub', '/repo/tools/src'), child('exact', '/repo/tools/live'), child('gone', '/worktrees/deleted'),
+    ];
+    const ownership = createSessionOwnershipIndex(records, allProjects, new Map(), false, [], [{ id: 'opencode-repo', worktree: '/repo' }]);
+    const branchesWith = (gitBranches: ReadonlyMap<string, string | null>, rootBranchByProjectId?: ReadonlyMap<string, string | null>) => {
+      const locations = resolveSidebarSessionLocations({
+        sessions: records, projects: allProjects, ownerBySessionId: ownership.bySessionId, availableWorktreesByProject: new Map(),
+        gitBranches, homeDirectory: null, rootBranchByProjectId, hideBranchMatchingProjectLabel: false,
+      });
+      return Object.fromEntries(records.map(({ id }) => [id, locations.get(id)?.branchLabel]));
+    };
+
+    expect(branchesWith(new Map([['/repo', 'main'], ['/repo/tools', 'tools-work'], ['/repo/tools/live', 'own']]))).toEqual({
+      lead: 'main', 'root-sub': null, 'own-sub': 'main', 'tools-sub': 'tools-work', exact: 'own', gone: null,
+    });
+    expect(branchesWith(new Map([['/repo', 'HEAD']]), new Map([['repo', 'main'], ['tools', 'tools-root']]))).toMatchObject({
+      'own-sub': null, 'tools-sub': 'tools-root',
+    });
+  });
+
+  test('a child below a checkout registered inside a worktree ignores the stored branch of that worktree', () => {
+    const allProjects = [...projects, { id: 'tools', normalizedPath: '/wt/feat/tools', label: 'Tools' }];
+    const worktrees = new Map([['/repo', [worktreeMeta('/wt/feat', 'feat-stale')]]]);
+    const records = [
+      session('lead', '/repo'), { ...session('tools-sub', '/wt/feat/tools/src'), parentID: 'lead' }, { ...session('feat-sub', '/wt/feat/src'), parentID: 'lead' },
+    ];
+    const ownership = createSessionOwnershipIndex(records, allProjects, worktrees, false);
+    const locate = (gitBranches: ReadonlyMap<string, string | null>) => resolveSidebarSessionLocations({
+      sessions: records, projects: allProjects, ownerBySessionId: ownership.bySessionId, availableWorktreesByProject: worktrees,
+      gitBranches, homeDirectory: null, hideBranchMatchingProjectLabel: false,
+    });
+
+    const live = locate(new Map([['/wt/feat', 'feat-live'], ['/wt/feat/tools', 'tools-work']]));
+    expect(live.get('tools-sub')).toMatchObject({ projectId: 'tools', branchLabel: 'tools-work', worktree: null });
+    expect(live.get('feat-sub')).toMatchObject({ projectId: 'repo', branchLabel: 'feat-live' });
+    expect(locate(new Map()).get('tools-sub')?.branchLabel).toBeNull();
+    expect(locate(new Map([['/wt/feat', 'HEAD']])).get('feat-sub')?.branchLabel).toBeNull();
+  });
+
   test('labels a session of an isolated space with the space name and groups it by the space directory', () => {
     const SPACE = 'a1b2c3d4e5f6';
     const records = [session('in-space', `/spaces/${SPACE}/repo/src`), session('at-root', '/repo')];
@@ -178,9 +234,44 @@ describe('resolveSidebarSessionLocations', () => {
       spaceLabelById: new Map([[SPACE, 'Fix login']]),
     });
     expect(locations.get('in-space')).toEqual({
-      projectId: 'repo', groupDirectory: `/spaces/${SPACE}/repo`, projectLabel: 'Repo', branchLabel: 'Fix login', inSpace: true, worktree: null,
+      projectId: 'repo', groupDirectory: `/spaces/${SPACE}/repo`, projectLabel: 'Repo', branchLabel: 'Fix login', machineName: null, place: 'space', worktree: null,
     });
     expect(locations.get('at-root')?.branchLabel).toBeNull();
-    expect(locations.get('at-root')?.inSpace).toBe(false);
+    expect(locations.get('at-root')?.place).toBeNull();
+  });
+
+  test('deriveTimelineActivityItems exposes per-session secondaryMeta so nested children keep their own project and branch', () => {
+    const allProjects = [
+      { id: 'api', normalizedPath: '/api', label: 'acme-api' },
+      { id: 'docs', normalizedPath: '/docs', label: 'acme-docs' },
+    ];
+    const lead = session('lead', '/api');
+    const sameRepoChild = { ...session('child-wt', '/api/.wt/billing'), parentID: lead.id };
+    const crossRepoChild = { ...session('child-docs', '/docs/.wt/refresh'), parentID: lead.id };
+    const apiWt = { path: '/api/.wt/billing', projectDirectory: '/api', branch: 'feature/billing', label: 'feature/billing' };
+    const docsWt = { path: '/docs/.wt/refresh', projectDirectory: '/docs', branch: 'docs/refresh', label: 'docs/refresh' };
+    const availableWorktreesByProject = new Map([
+      ['/api', [apiWt]],
+      ['/docs', [docsWt]],
+    ]);
+    const ownership = createSessionOwnershipIndex([lead, sameRepoChild, crossRepoChild], allProjects, availableWorktreesByProject, false);
+    const locations = resolveSidebarSessionLocations({
+      sessions: [lead, sameRepoChild, crossRepoChild],
+      projects: allProjects,
+      ownerBySessionId: ownership.bySessionId,
+      availableWorktreesByProject,
+      gitBranches: new Map([['/api', 'main']]),
+      homeDirectory: null,
+      rootBranchByProjectId: new Map([['api', 'main'], ['docs', 'main']]),
+      hideBranchMatchingProjectLabel: false,
+    });
+    const items = deriveTimelineActivityItems({
+      sessions: [lead],
+      getSessionLocation: (id) => locations.get(id) ?? null,
+      getSessionNode: (record) => ({ session: record, children: [], worktree: locations.get(record.id)?.worktree ?? null }),
+    });
+    expect(items[0]?.secondaryMeta).toEqual({ projectLabel: 'acme-api', branchLabel: 'main', machineName: null, place: null });
+    expect(items[0]?.getSecondaryMeta?.('child-wt')).toEqual({ projectLabel: 'acme-api', branchLabel: 'feature/billing', machineName: null, place: null });
+    expect(items[0]?.getSecondaryMeta?.('child-docs')).toEqual({ projectLabel: 'acme-docs', branchLabel: 'docs/refresh', machineName: null, place: null });
   });
 });

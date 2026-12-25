@@ -21,6 +21,11 @@ creates the session. `setPin` writes a merge patch of that one list, so the
 session's other metadata is left alone, and the next send writes the changed pin
 set into the instruction entries.
 
+An explicit pin from a hub project sends a copy of that one note or plan to the
+machine session. The copy belongs to session metadata, not the machine project:
+it remains available when the hub is offline. Unpinning removes it; pinning again
+captures the latest saved text.
+
 Directories beneath the managed `~/.config/openchamber/chats` root resolve to that root before project context and project memory are read. Every ordinary chat therefore shares one Chats knowledge owner instead of creating an unreachable context store for each dated session directory.
 
 ## Why the JSON parser sits on each route
@@ -38,15 +43,29 @@ source:
 | Key | Holds |
 |---|---|
 | `openchamber.pinned` | pinned notes and plan bodies |
-| `openchamber.memory` | the memory index and when to save |
-| `openchamber.guidance` | when to link, when to draw a page, where the tools are called |
+| `openchamber.memory` | memory titles and the omission count |
+| `openchamber.memory-rules` | when to read and save memory |
+| `openchamber.guidance` | control actions: linking, waiting, dispatch and wake replies |
+| `openchamber.naming` | naming in a worktree or space |
+| `openchamber.machines` | available remote dispatch options |
+| `openchamber.actions` | starting the app from saved project actions |
+| `openchamber.render` | UI blocks, pages and runnable commands |
+| `openchamber.secrets` | private secret requests |
+| `openchamber.workflow` | when to offer a workflow and agree on models |
+| `openchamber.cards` | how to call the available card tools |
 | `openchamber.checkout` | the directory and branch the session works on |
 | `openchamber.response-style` | the user's current response style |
 | `openchamber.extensions` | what active extensions add: their UI block components and their instructions (`../guests/agent-context.js`) |
 | `openchamber.lead` | for a lead only: how a lead works (`../session-lead/`) |
 | `openchamber.lead-brief` | for a lead only: its brief, also written right after `lead.brief` saves it |
 
-`sync` writes all of them right before a message goes out: the UI awaits it
+`sync` compares against OpenCode's current entry list and writes only changes.
+If the list fails, it sends every intended put and removal. Keys owned by other
+plugins are left alone. Group rules that change together: an instruction update
+adds the entire changed value to the model's history, even for a one-line edit.
+The first sync after upgrading replaces or clears the old combined guidance.
+
+This happens right before a message goes out: the UI awaits it
 before the prompt request, the queue, scheduled tasks and dispatched sessions
 call it in process. An empty text removes the entry. A key left out of
 `buildKnowledgeEntries` keeps what the session holds. User-facing UI sends pass
@@ -87,6 +106,15 @@ reads a plan body. The panel shows counts and names, and reading every pinned
 plan off disk to show a number would make opening the panel cost what sending a
 message costs.
 
+Each pinned note carries its `origin`, the chat it was taken from: `{ sessionId,
+messageId? }`, or `null` for a note with none. A text copy pinned for a session
+on another machine has no `origin` field, because its note lives in the other
+machine's project. The phone's pinned row shows a note only when its origin is
+none or its own session, so a client must be able to tell "no origin" from "the
+server did not say" (an older server), which is why none is an explicit `null`.
+
+A session with nothing pinned answers without reading the project.
+
 ## Failure behaviour
 
 Nothing here may fail a send. A message without its background costs the agent
@@ -106,6 +134,8 @@ fact must stay out of the repository. Told only to skip what the docs already
 held, agents saved every new project rule to memory, the one-call path: a store
 grew to hundreds of entries, many copying module docs, and the rules never
 reached a teammate's agents. Unfinished work goes to project todos and plans.
+A lead gets a narrower save rule: corrections to how it leads go in its brief
+(`../session-lead/`).
 
 The save rule also says to save before the final reply. The chat shows only the
 last step's text as the answer, so an agent that answered, then saved, then
@@ -118,11 +148,21 @@ already has. When the session's pins or the project's notes and plans cannot be
 read, the pinned entry is left out, so the session keeps the one it holds: an
 empty block would remove the user's pinned context over a read that failed. A
 session with nothing pinned clears the entry without reading the project, so an
-unpin still takes effect while the project cannot be read. A pinned plan whose
+unpin still takes effect while the project cannot be read. The tool entries stay as the session
+holds them too while its metadata cannot be read: only the metadata says
+whether it is a lead or a Squad worker, and guessing "ordinary" would swap in
+rules that contradict its own and append both versions to its history. Entries
+the agent has no tool for are still removed. A pinned plan whose
 markdown cannot be read stays in the block marked `(plan content unavailable)`
 rather than disappearing, so one broken attachment does not shrink the context
-silently. The summary route answers with empty counts when its read fails, so
-the panel shows nothing rather than an error.
+silently. The summary fails when the session's pins or its pinned notes and
+plans cannot be read, and its route answers 500. It used to answer empty lists,
+and a client could not tell "nothing pinned" from "could not read": the phone's
+pinned row would drop its notes on a failed read. A client keeps the last answer
+it had and shows nothing new. When only the shared plans cannot be read
+(`sharedPlansError` of the project context), the summary answers 200 with what
+was read and names the pinned plans it could not find in `unreadablePlans`, so a
+client keeps those and takes the rest. Memory counts that will not load still read as 0.
 
 Each of the pinned and memory entries is cut at 8,000 characters, and says so.
 The memory index is fitted to that budget before it is cut: whole titles, newest
@@ -144,9 +184,7 @@ hosted mobile and Capacitor use the server sync above.
 
 ## Whether the agent has the tools
 
-Every entry below that names an OpenChamber tool (`openchamber.guidance`,
-`openchamber.memory`, `openchamber.checkout`, `openchamber.lead`,
-`openchamber.lead-brief`) is written only while the session's agent has
+Every entry in `TOOL_ENTRY_KEYS` is written only while the session's agent has
 OpenChamber's tools, read once per sync through `isToolHost(directory)`. An
 OpenCode that OpenChamber launched has them by construction. An external one
 (`OPENCODE_HOST`, skip-start or the shared service) has them in a folder where
@@ -160,6 +198,52 @@ removed. A check that could not answer (OpenCode unreachable, activation past
 the wait, a timeout, or a missing RPC while the plugin is still listed, which
 is a config reload between its teardown and its new setup) leaves those
 entries as the session holds them; the other entries are written as usual.
+
+Having the plugin is the first half. The second is the agent that answers:
+OpenCode does not offer an agent a tool its rules deny for every resource, so
+each line of guidance is written only when that agent may use the tool it is
+about (`readAgentRules`, judged by `isActionDenied` in
+`../opencode/permission-rules.ts`, which follows OpenCode's own check). The
+rules are the agent's, then the session's, and the last match wins. An agent
+that denies `openchamber_render` hears nothing of pages, UI blocks or the Run
+button; one that denies `openchamber` gets no linking, naming, dispatch, lead
+or checkout text; `openchamber_memory` takes the memory entry with it. Before
+this, an agent with a tool denied was still told to call it (#8440).
+
+The agent is the one the session runs on, and OpenCode's default (the first it
+lists) for a session without one. The entries follow the session's agent at the
+moment it changes. The queue, scheduled tasks, dispatched sessions and reviews
+switch the agent before they sync. The app syncs first and switches after, and a
+form answer switches without a send, so the server syncs on the switch itself:
+`POST /api/session/:id/agent` passes through this module on its way to
+OpenCode and syncs for the agent in its body first. Model routing switches a
+session to a category's agent after the app's sync, and syncs again then
+(`afterAgentSwitch` in `../routing/`). Rules that cannot be read (OpenCode
+unreachable, the location's plugins not active yet, an agent OpenCode does not
+list) count as a check that could not answer: the tool entries stay as the
+session holds them.
+
+Two agents with the same tools get the same text, so a switch between them
+writes nothing new and OpenCode announces nothing. A switch to an agent with
+other tools changes only the affected entries. OpenCode announces each change
+once, at that agent's first step.
+
+### Why sync on the agent switch and not have the sender name its agent
+
+The app could pass the picked agent with its pre-send sync. Every sender that
+switches an agent would then have to remember to, and two already did not fit:
+a form answer has no sync, and routing picks the agent on the server after the
+app's. The switch request is the one place every such path goes through, and
+it costs a sync only when the agent really changes.
+
+### Why the answering agent's rules and not the tool description
+
+Moving each rule into its tool's description would keep it away from an agent
+without the tool for free, since a denied tool's description is never sent. It
+was tried first and went unread: a description is read only by an agent that
+already means to call the tool (*When to draw a page*, *When to link*). So the
+text stays in the session's instructions and the session is told only about the
+tools its agent has.
 
 ### Why ask the location and not read the plugin list or the config
 
@@ -184,13 +268,20 @@ agent handed an issue to investigate saw no reason to open a session-control
 tool, so it never linked anything. It goes into `openchamber.guidance`.
 
 The same sessions are told how to hand work to another session
-(`DISPATCH_GUIDANCE`). Every guidance line that names an action of the
-`openchamber` tool names `tools.openchamber` inside `execute`, and the direct
+(`DISPATCH_GUIDANCE`). The shared control rule names `tools.openchamber` inside `execute`, and the direct
 `openchamber` tool when `execute` is unavailable. Told only "the openchamber tool", an agent looked for a direct tool
 of that name, found `openchamber_secret` and `openchamber_render`, and called
 those again and again (#6608). The guidance also sends part of the
 agent's own task to its subagent tool, so a dispatch stays something the user
 asked for.
+
+### Why one wake instruction and not one per reply setting
+
+`WAKE_REPLY_GUIDANCE` asks for what changed and what still waits on the user,
+and says nothing about whether earlier replies are open or folded. Wording
+picked by `keepEarlierReplies` can be wrong: the chat applies the switch at
+once, while a background result wakes the agent on the entry written before
+the last send, and a failed settings read cannot tell what the user sees.
 
 ## Which branch the session works on
 
@@ -262,7 +353,7 @@ asking with a page (`awaitAnswer`) when the user has to choose between visual
 options, and `answerLater` when the rest of the task does not wait on the
 choice; the tool description repeats none of it. Data and structure go to
 blocks because they look the same whatever model writes them, while a page's
-look depends on the model writing good HTML. It goes into `openchamber.guidance`, so a
+look depends on the model writing good HTML. It goes into `openchamber.render`, so a
 change to the text reaches running sessions on their next message.
 
 ## Commands the user runs
@@ -297,7 +388,24 @@ per phase in the same message and starts the run once the user agrees to them:
 without a model named every agent runs on the session's own model, often the
 most expensive one, and dozens of those cost many times a cheap model. A lead gets none of `DISPATCH_GUIDANCE`, `WAKE_REPLY_GUIDANCE` and
 `WORKFLOW_GUIDANCE`: its own rules cover the same ground the other way round
-(`../session-lead/DOCUMENTATION.md`).
+(`../session-lead/DOCUMENTATION.md`). It keeps the block language and the page
+rules, with the part on asking replaced by `LEAD_ASKING_GUIDANCE`: a lead asks
+on its question cards, and a waiting page or form would hold its turn while its
+children report.
+
+## Other machines
+
+How to send work to another machine (`machines.list`, `target: { kind: 'node' }`
+and `{ kind: 'auto' }`, setting up a missing project) is guidance, not tool
+description: `MACHINES_GUIDANCE` for a session with the control tool,
+`WORKFLOW_MACHINES_GUIDANCE` for one with the workflow tool. Both appear only
+while at least one machine lets this computer's agents use it
+(`isMachineWorkAvailable`, the hub's `hasMachinesForAgents`); an unreadable
+answer counts as none. The tool descriptions are static plugin text and say
+nothing about other machines, so an agent on a computer whose machines all have
+agents off (`../nodes/DOCUMENTATION.md`) is never told they exist. A switch
+flipped in Settings reaches the agent with the next sync, which runs before
+every message goes out; nothing pushes it into an idle session.
 
 ## When to run a project action
 
@@ -312,15 +420,18 @@ run.
 
 ## Where the tools are called
 
-The tools whose call the chat draws (`openchamber_render`,
-`openchamber_secret`, `openchamber_workflow`) are direct tools; the rest sit
-behind Code Mode when `execute` is available and are direct tools otherwise
-(`../agent-tool/DOCUMENTATION.md`). A session that has any of
-the direct ones is told, by name, that they are called directly and never from
-inside a Code Mode `execute` script (`directToolsGuidance`). OpenCode's Code
-Mode teaches the model that tools live in `execute`'s catalog: a model that
-called one of our direct tools from a script was answered "Unknown tool" and
-concluded the tool did not exist.
+`directToolsGuidance` names the available render, secret and workflow tools.
+Use a direct call when the model sees that declaration, otherwise look it up
+in `execute` and await it. The bundled server supports nested chat cards;
+an external host can offer the same tools directly.
+
+Search for the exact tool name with `limit: 1`. In a DeepSeek V4.1 Flash
+turn asking for a choice on a page, a namespace guess and a keyword search
+returned 72,045 characters together. The exact search returned 9,744.
+With all four card tools enabled on the isolated OpenCode 2.6 host, a
+one-word reply used 8,585 first-request input tokens including cache reads,
+versus 14,449 with direct declarations. A turn that looks up a schema
+pays for that lookup separately.
 
 ## Entries that read as instructions
 

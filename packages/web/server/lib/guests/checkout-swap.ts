@@ -4,7 +4,8 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import { hasErrorCode } from './input-guards.js';
-import { guestCopiesDir, readExtensionStore, withGuestCheckoutLock } from './persist.js';
+import { guestCopiesDir, readExtensionStore, updateExtensionStore, withGuestCheckoutLock, withPinnedGuestSource } from './persist.js';
+import { gitExtensionSource } from './sync-source.js';
 
 type Checkout = { id: string; packageRoot: string };
 
@@ -16,7 +17,7 @@ const journalSchema = z.object({
 type Journal = z.infer<typeof journalSchema>;
 
 const JOURNAL_NAME = /^\.swap-([A-Za-z0-9._-]+)\.json$/;
-const DETACHED_NAME = /^\.(?:old|parked)-(.+)$/;
+const DETACHED_NAME = /^\.(?:old|parked)-([a-z][a-z0-9-]*-[0-9a-f]{12})$/;
 
 const pathsOf = (copies: string, token: string) => ({
   journal: path.join(copies, `.swap-${token}.json`),
@@ -77,29 +78,96 @@ const settleSwap = async (paths: SwapPaths, { root, identity, parked }: Journal)
 
 const pendingSwapsIn = (names: string[]) => names.flatMap((name) => JOURNAL_NAME.exec(name)?.[1] ?? []);
 
-const pendingSwaps = async (copies: string) => pendingSwapsIn(await fs.readdir(copies).catch((): string[] => []));
+const readCopies = (copies: string) => fs.readdir(copies).catch((): string[] => []);
 
-export const detachedCheckouts = async (copies: string) => {
-  const names = await fs.readdir(copies).catch((): string[] => []);
+const pendingSwaps = async (copies: string) => pendingSwapsIn(await readCopies(copies));
+
+const SWAP_TOKEN = /^(.+)-[0-9a-f]{12}$/;
+
+export const hasPendingSwap = async (persistPath: string, id: string, root: string) => {
+  const copies = guestCopiesDir(persistPath);
+  for (const token of await pendingSwaps(copies)) {
+    const journal = await readJournal(pathsOf(copies, token).journal);
+    if (journal ? journal.root === root : SWAP_TOKEN.exec(token)?.[1] === id) return true;
+  }
+  return false;
+};
+
+export const isRestoredGuestCheckout = async (persistPath: string, id: string, root: string) => {
+  const copies = guestCopiesDir(persistPath);
+  for (const token of await pendingSwaps(copies)) {
+    if (SWAP_TOKEN.exec(token)?.[1] !== id) continue;
+    const journal = await readJournal(pathsOf(copies, token).journal);
+    if (journal?.root === root && journal.parked.length > 0
+      && await identityOf(root).catch(() => null) === journal.identity) return true;
+  }
+  return false;
+};
+
+export const repairPendingGuestPins = async (persistPath: string, gitBinary?: string) => {
+  const repaired: string[] = [];
+  if ((await pendingSwaps(guestCopiesDir(persistPath))).length > 0) return repaired;
+  await updateExtensionStore(persistPath, async (store) => {
+    let next = store;
+    for (const [root, entry] of Object.entries(store.portableSources ?? {})) {
+      const origin = store.gitOrigins[root];
+      if (!entry.pinPending || !origin) continue;
+      const source = await gitExtensionSource(root, origin.url, origin.ref, gitBinary);
+      if (!source) continue;
+      next = await withPinnedGuestSource(next, root, entry.id, source);
+      repaired.push(entry.id);
+    }
+    return next === store ? null : next;
+  });
+  return repaired;
+};
+
+const isWithin = (parent: string, child: string) => {
+  const relative = path.relative(parent, child);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+};
+
+export const isGuestSwapArtifactPath = async (persistPath: string, root: string) => {
+  const copies = await fs.realpath(guestCopiesDir(persistPath)).catch(() => null);
+  return copies !== null && isWithin(copies, root) && DETACHED_NAME.test(path.relative(copies, root).split(path.sep)[0] ?? '');
+};
+
+export const detachedCheckouts = async (persistPath: string) => {
+  const copies = guestCopiesDir(persistPath);
+  const names = await readCopies(copies);
   const pending = new Set(pendingSwapsIn(names));
-  return names.flatMap((name) => {
+  const detached = names.filter((name) => {
     const token = DETACHED_NAME.exec(name)?.[1];
-    return token === undefined || pending.has(token) ? [] : [path.join(copies, name)];
+    return token !== undefined && !pending.has(token);
+  });
+  if (detached.length === 0) return [];
+  const canonicalCopies = await fs.realpath(copies).catch(() => null);
+  if (canonicalCopies === null) return [];
+  const store = await readExtensionStore(persistPath).catch(() => null);
+  if (store === null) return [];
+  const registered = await Promise.all(store.paths.map(async (entry) => ({
+    entry,
+    canonical: await fs.realpath(entry).catch(() => entry),
+  })));
+  return detached.flatMap((name) => {
+    const root = path.join(copies, name);
+    const canonicalRoot = path.join(canonicalCopies, name);
+    const inUse = registered.some(({ entry, canonical }) => isWithin(root, entry) || isWithin(canonicalRoot, canonical));
+    return inUse ? [] : [root];
   });
 };
 
-export const recoverGuestCheckouts = async (persistPath: string) => {
+export const recoverGuestCheckouts = async (persistPath: string, repairPins = false) => {
   const copies = guestCopiesDir(persistPath);
   const tokens = await pendingSwaps(copies);
-  if (tokens.length === 0) return [];
   const recovered: string[] = [];
-  const store = await readExtensionStore(persistPath);
+  const registered = new Set(tokens.length > 0 ? (await readExtensionStore(persistPath)).paths : []);
   for (const token of tokens) {
     const paths = pathsOf(copies, token);
     const journal = await readJournal(paths.journal);
     if (!journal) continue;
     try {
-      if (store.paths.includes(journal.root)) {
+      if (registered.has(journal.root)) {
         await settleSwap(paths, journal);
         recovered.push(path.basename(journal.root));
       } else {
@@ -109,13 +177,17 @@ export const recoverGuestCheckouts = async (persistPath: string) => {
       console.warn(`[guests] Could not restore the previous checkout in ${path.basename(journal.root)}`);
     }
   }
-  void discardDetached(await detachedCheckouts(copies));
-  return recovered;
+  void discardDetached(await detachedCheckouts(persistPath));
+  if (!repairPins) return recovered;
+  return [...new Set([...recovered, ...await repairPendingGuestPins(persistPath)])];
 };
 
-export const recoverIdleGuestCheckouts = async (persistPath: string) => {
-  if ((await pendingSwaps(guestCopiesDir(persistPath))).length === 0) return [];
-  return withGuestCheckoutLock(persistPath, () => recoverGuestCheckouts(persistPath), { waitMs: 0 }).catch((): string[] => []);
+export const recoverIdleGuestCheckouts = async (persistPath: string, repairPins = false) => {
+  if (!repairPins) {
+    const names = await readCopies(guestCopiesDir(persistPath));
+    if (!names.some((name) => JOURNAL_NAME.test(name) || DETACHED_NAME.test(name))) return [];
+  }
+  return withGuestCheckoutLock(persistPath, () => recoverGuestCheckouts(persistPath, repairPins), { waitMs: 0 }).catch((): string[] => []);
 };
 
 const writeJournal = async (file: string, journal: Journal) => {

@@ -7,12 +7,12 @@ import { useGitBaseBranchStore } from '@/stores/useGitBaseBranchStore';
 import { useBranchComparisonBase } from '@/hooks/useBranchComparisonBase';
 import { useBranchPullRequestRequest } from '@/hooks/useBranchPullRequestRequest';
 import {
-    branchPathRevisions, coerceDiffScope, isBranchScopeAvailable, isBranchScopeDefinitelyUnavailable, useRangeKeyedCache,
+    branchPathRevisions, canChooseBranchBase, coerceDiffScope, isBranchScopeAvailable, isBranchScopeDefinitelyUnavailable, useRangeKeyedCache,
     useBoundedDirectoryRetry,
 } from '../branchDiffScope';
 import { statusToGitCode } from '../turnSnapshotDiff';
-import { isDocumentVersions } from '../files/documentVersions';
-import { isOfficePreviewFile } from '@/lib/toolHelpers';
+import { DOCUMENT_DATA_URL, isDocumentVersions } from '../files/documentVersions';
+import { getImageMimeType, hasFileVersionsDiff, isImageFile, isOfficePreviewFile } from '@/lib/toolHelpers';
 import { useComparisonReview } from '@/components/review/useChangeRequestReview';
 import { useChangeRequestTerm } from '@/lib/source-control/providers/registry';
 import { isVSCodeRuntime } from '@/lib/desktop';
@@ -28,6 +28,19 @@ import type { useRepositoryBinding } from '@/lib/source-control/repository-bindi
 import type { useI18n } from '@/lib/i18n';
 
 const BRANCH_METADATA_MAX_ATTEMPTS = 3;
+
+const GENERIC_DATA_URL_PREFIX = 'data:application/octet-stream;';
+
+export const withImageMimeType = (dataUrl: string, filePath: string): string => (
+    dataUrl.startsWith(GENERIC_DATA_URL_PREFIX) && isImageFile(filePath)
+        ? `data:${getImageMimeType(filePath)};${dataUrl.slice(GENERIC_DATA_URL_PREFIX.length)}`
+        : dataUrl
+);
+
+export const isCompleteImageVersions = ({ original, modified }: { original: string; modified: string }, status: string | undefined): boolean => (
+    (status === 'A' ? original === '' : DOCUMENT_DATA_URL.test(original))
+    && (status === 'D' ? modified === '' : DOCUMENT_DATA_URL.test(modified))
+);
 
 interface DiffViewComparisonsOptions {
     currentSessionId: string | null;
@@ -48,12 +61,13 @@ interface DiffViewComparisonsOptions {
     diffScope: DiffScope | null;
     turnId?: string;
     commitLimit?: number;
+    allRefs?: boolean;
     commentJump?: { commitHash: string | null; branchBase: string | null };
 }
 
 export function useDiffViewComparisons({
     currentSessionId, rootDirectory, visible, activeDiffScope, status, effectiveDirectory, binding, setActiveDiffScope,
-    onDiffScopeChange, fetchBranches, git, isGitRepo, diffScope, turnId, expandedFiles, liveStackedFiles, t, commitLimit, commentJump,
+    onDiffScopeChange, fetchBranches, git, isGitRepo, diffScope, turnId, expandedFiles, liveStackedFiles, t, commitLimit, allRefs, commentJump,
 }: DiffViewComparisonsOptions) {
     const {
         diffs: lastTurnDiffs,
@@ -109,6 +123,7 @@ export function useDiffViewComparisons({
         enabled: visible && activeDiffScope === 'commit' && !isVSCodeRuntime(),
         requestedHash: commentJump?.commitHash,
         commitLimit,
+        allRefs,
     });
     React.useEffect(() => {
         if ((activeDiffScope === 'commit' || activeDiffScope === 'pr') && isVSCodeRuntime()) {
@@ -139,18 +154,22 @@ export function useDiffViewComparisons({
         () => new Set(binding.read?.repository.remotes.map((remote) => remote.name) ?? []),
         [binding.read]
     );
+    const readContext = binding.contexts[0] ?? null;
+    const primaryRemote = readContext?.primaryRemote;
     const {
         base: qualifiedBranchBase, source: branchBaseSource, resolved: isBranchBaseResolved, revision: branchRevision, shownBaseMissing,
     } = useBranchComparisonBase(
         effectiveDirectory ?? null,
         currentBranch,
         visible && !isVSCodeRuntime() && isGitRepo !== false,
-        { branches, remoteNames, primaryRemote: binding.contexts[0]?.primaryRemote, readContext: binding.contexts[0] ?? null },
+        { branches, remoteNames, primaryRemote, readContext },
         commentJump?.branchBase,
     );
     const asksBranchPullRequest = visible && !isVSCodeRuntime() && isGitRepo !== false;
     useBranchPullRequestRequest(asksBranchPullRequest ? effectiveDirectory ?? null : null, asksBranchPullRequest ? currentBranch : null, binding);
-    const showBranchOption = !isVSCodeRuntime() && isBranchScopeAvailable(currentBranch, qualifiedBranchBase);
+    const canChooseBase = diffScope === 'branch' && qualifiedBranchBase === null
+        && canChooseBranchBase(currentBranch, branches?.all ?? [], primaryRemote);
+    const showBranchOption = !isVSCodeRuntime() && (isBranchScopeAvailable(currentBranch, qualifiedBranchBase) || canChooseBase);
     React.useEffect(() => {
         if (diffScope === null && showBranchOption) setActiveDiffScope('branch');
     }, [diffScope, showBranchOption]);
@@ -162,7 +181,7 @@ export function useDiffViewComparisons({
             currentBranch,
             qualifiedBranchBase,
             isBranchStatusResolved,
-            isBranchBaseResolved && binding.status === 'ready'
+            isBranchBaseResolved && binding.status === 'ready' && !canChooseBase
         );
     const [comparisonRetryRevision, setComparisonRetryRevision] = React.useState(0);
 
@@ -193,7 +212,7 @@ export function useDiffViewComparisons({
         review: changeRequestReview, provider: reviewProvider,
     } = useComparisonReview(prComparison, effectiveDirectory, visible && activeDiffScope === 'pr' && !isVSCodeRuntime());
     const comparison = useGitComparison(effectiveDirectory ?? null, comparisonSource, visible && !isVSCodeRuntime(), activeDiffScope === 'branch' ? branchRevision : '', prComparison.readContext, prComparison.provider);
-    const { fetchDiff: loadComparisonDiff, fetchFullFile: loadComparisonFullFile, fetchVersions: loadComparisonVersions } = comparison;
+    const { files: comparisonFiles, fetchDiff: loadComparisonDiff, fetchFullFile: loadComparisonFullFile, fetchVersions: loadComparisonVersions } = comparison;
     const commitFiles = activeDiffScope === 'commit' ? comparison.files : null;
     const commitFilesError = activeDiffScope === 'commit' ? comparison.error : null;
     const branchFiles = activeDiffScope === 'branch' ? comparison.files : null;
@@ -223,18 +242,36 @@ export function useDiffViewComparisons({
                             : { original: '', modified: '', isBinary: true, contextMode: 'full' },
                     };
                 }
+                if (isImageFile(filePath)) {
+                    const status = comparisonFiles?.find((file) => file.path === filePath)?.status;
+                    const versions = await loadComparisonVersions(filePath).catch(() => null);
+                    if (versions && isCompleteImageVersions(versions, status)) {
+                        return {
+                            status: 'ready',
+                            data: {
+                                original: withImageMimeType(versions.original, filePath),
+                                modified: withImageMimeType(versions.modified, filePath),
+                                contextMode: 'full',
+                            },
+                        };
+                    }
+                }
                 const response = await loadComparisonDiff(filePath, fullContext ? FULL_CONTEXT_DIFF_LINES : DEFAULT_CONTEXT_DIFF_LINES);
                 return createComparisonDiffFromPatch(filePath, response.diff, fullContext ? 'full' : 'patch');
             } catch (error) {
                 return { status: 'error', message: error instanceof Error ? error.message : t('diffView.state.failedToLoadDiff') };
             }
         },
-        [loadComparisonDiff, loadComparisonVersions, t]
+        [comparisonFiles, loadComparisonDiff, loadComparisonVersions, t]
     );
     const fetchComparisonFullFileEntry = React.useCallback(
         async (filePath: string): Promise<ComparisonDiffResult> => {
             try {
-                if (isOfficePreviewFile(filePath)) return await fetchComparisonDiffEntry(filePath);
+                if (hasFileVersionsDiff(filePath)) {
+                    const entry = await fetchComparisonDiffEntry(filePath);
+                    const showsTextPatch = entry.status === 'large' || (entry.status === 'ready' && entry.data.fileDiff !== undefined);
+                    return showsTextPatch ? { status: 'error', message: t('diffView.state.failedToLoadDiff') } : entry;
+                }
                 const { original, modified } = await loadComparisonFullFile(filePath);
                 return createComparisonDiffFromVersions(filePath, original, modified, 0);
             } catch (error) {

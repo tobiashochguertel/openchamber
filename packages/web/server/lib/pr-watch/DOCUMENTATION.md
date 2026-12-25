@@ -88,6 +88,13 @@ fresh reads here, including unchanged summaries. The watch names the events:
 - `activity`: the `activity` count grew. On GitHub that is conversation
   comments plus reviews (a reply in a review thread is a review of its own),
   on GitLab the merge request's user notes.
+- `unreadable`: no read of the pull request reached the watch for 30 minutes
+  (`unreadable.ts`), counted from the watch's start, its last read, or
+  this server's start, whichever is latest. One timer checks every watch each
+  minute; a tick that finds more than two minutes of wall time since the
+  previous one means the computer slept, and the count starts again from it
+  without ending anything. The message tells the agent that nothing is known since and to check
+  the pull request itself; the chat row says it could not be read.
 
 The first known check, conflict, and activity states establish baselines.
 A merge holds its wake for three minutes (`CLEANUP_GRACE_MS`, persisted as the
@@ -122,10 +129,17 @@ A session's wakes are admitted one at a time: an attempt that comes up while
 another is in flight runs once that one is over, after the quiet delay
 (`QUIET_MS`, 500 ms). A second pull request's wake is steered into the turn
 the first one started; each message keeps its own id and is admitted once,
-and the agent reads both, at worst in one turn. The message id is minted and saved before the first attempt,
-and OpenCode answering 409 to a second admission counts as delivered, so a
-crash or a lost response never wakes twice. A 404 ends the watch; other
-failures retry with backoff and are given up after eight attempts.
+and the agent reads both, at worst in one turn. The message id is minted and saved before the first attempt. OpenCode answers
+200 with the stored item on an idempotent retry of the same id and session, so
+a crash or a lost response never wakes twice. An HTTP 409 is not treated as
+delivered: `../opencode/synthetic-conflict.ts` retries the same id once to
+reconcile OpenCode's concurrent promotion race (which then answers 200), and on
+a second consecutive 409 persists at most one fresh message id and retries with
+a metadata-only conflict warning. A 404 ends the watch; other failures (including
+unresolved 409s) retry with backoff and are given up after eight attempts. When wired
+to a hub that exposes `isConnected()`, wake delivery waits until OpenCode
+connects; each hub `connect` clears `failures` and re-arms waking watches
+immediately while still respecting `wake.notBefore`.
 
 The message is a `synthetic` admitted with `delivery: steer` and `resume: true`:
 an `<openchamber-pull-request url number>` envelope naming what changed and
@@ -303,6 +317,25 @@ same job: OpenCode reports the turn it started as running only a moment later.
 It already reads pull requests in batches per host and account, honours
 GitHub's rate limits and backs off a failing provider. A second poller would
 spend the same budget twice.
+
+### Why a wait that cannot read ends after 30 minutes, and the connection pool is left alone
+
+The tracked-items service publishes only delivered reads, so a watch whose
+reads all failed kept its arm-time state, showed checks as pending, and
+never woke its agent: the failures reached only the server log. The watch
+now counts time since its last delivered read and ends with the
+`unreadable` event, as an extension wait ends after its checks kept failing
+(`../extension-waits`). It counts missing reads, not failures, so a refused
+token, a rate limit or a provider that answers without the pull request all
+end the same way. Thirty minutes is past the service's backoff steps up to
+its 15 minute cap, so a short outage heals through the next read without a
+message. The clock starts again at a restart, because a restored watch has
+not had a read from this server yet.
+
+Resetting undici's global dispatcher was weighed and rejected: in the lab,
+Node 22 and Electron's Node 24 each lost one read per socket stuck on a dead
+network path, then opened a fresh connection and read normally once the
+network was back, with no restart.
 
 ### Why the details are read at the wake and not carried in every summary
 

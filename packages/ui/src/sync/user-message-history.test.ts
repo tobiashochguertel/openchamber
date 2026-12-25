@@ -35,6 +35,21 @@ const state = (partial: Partial<State>): Pick<State, 'session' | 'message' | 'pa
 });
 
 describe('buildUserMessageHistorySnapshot', () => {
+  test('recalls a page from the transcript without copying its synthetic document', () => {
+    const page = { kind: 'shared-page', receivedId: 'rp_1', host: 'relay.test', title: 'Plan', marker: '[Page aaaa1234]', opened: true };
+    const snapshot = buildUserMessageHistorySnapshot(state({
+      message: { ses_1: [
+        { id: 'p1', sessionID: 'ses_1', role: 'synthetic', time: { created: 0 }, text: 'private document', metadata: { openchamberContext: page } },
+        message('user_1', 'user'),
+      ] },
+      part: { user_1: [textPart('p2', 'Read [Page aaaa1234]')] },
+    }), 'ses_1');
+    expect(snapshot.history).toEqual([{
+      text: 'Read https://relay.test/p/rp_1', createdAt: 1,
+      pages: [{ receivedId: 'rp_1', host: 'relay.test', title: 'Plan' }],
+    }]);
+  });
+
   test('returns a shared empty snapshot without a session id', () => {
     expect(buildUserMessageHistorySnapshot(state({}), '')).toBe(EMPTY_USER_MESSAGE_HISTORY_SNAPSHOT);
   });
@@ -54,6 +69,21 @@ describe('buildUserMessageHistorySnapshot', () => {
       { text: 'first', createdAt: 10 },
       { text: 'second', createdAt: 20 },
     ]);
+  });
+
+  test('leaves prompts another session sent out of the recall history', () => {
+    const typed = message('user_1', 'user', 10);
+    // SAFETY: a user message with the metadata OpenChamber's server adds to a session.send delivery; Message's SDK type does not declare metadata.
+    const delivered = { ...message('user_2', 'user', 20), metadata: { openchamber: { promptedBy: { sessionID: 'ses_lead', title: 'Lead' } } } } as Message;
+    const snapshot = buildUserMessageHistorySnapshot(
+      state({
+        message: { ses_1: [typed, delivered] },
+        part: { user_1: [textPart('p1', 'typed by me')], user_2: [textPart('p2', 'Landed: patch on main')] },
+      }),
+      'ses_1',
+    );
+
+    expect(snapshot.history).toEqual([{ text: 'typed by me', createdAt: 10 }]);
   });
 
   test('keeps history stable when assistant parts change', () => {

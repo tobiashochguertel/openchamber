@@ -37,8 +37,8 @@ const pr = (prState: string, visualState: string, mergeableState: string | null 
   canMerge: null, mergeableState, repo: null,
 });
 
-const on = { workEnabled: true, now: NOW };
-const off = { workEnabled: false, now: NOW };
+const on = { workEnabled: true, doneHintEnabled: true, now: NOW };
+const off = { workEnabled: false, doneHintEnabled: true, now: NOW };
 
 describe('classifyOverviewSession', () => {
   test('a request waits on the user from any session, even one outside In work', () => {
@@ -99,6 +99,10 @@ describe('classifyOverviewSession', () => {
     expect(classifyOverviewSession(facts(hinted, { issues: ['dropped', 'dropped'] }), on)).toMatchObject({ section: 'done', signal: 'issueDropped' });
     expect(classifyOverviewSession(facts(hinted, { issues: ['completed', 'open'] }), on)).toMatchObject({ section: 'done', signal: 'hint' });
     expect(classifyOverviewSession(facts(hinted, { issues: ['completed', null] }), on)).toMatchObject({ section: 'done', signal: 'hint' });
+    expect(classifyOverviewSession(facts(hinted, { issues: ['completed', 'open'] }), { ...on, doneHintEnabled: false }))
+      .toMatchObject({ section: 'working', signal: null });
+    expect(classifyOverviewSession(facts(hinted, { prs: [pr('merged', 'merged')] }), { ...on, doneHintEnabled: false }))
+      .toMatchObject({ section: 'done', signal: 'merged' });
   });
 
   test('a merged PR closes the work only while no other PR of the session is open', () => {
@@ -131,6 +135,42 @@ describe('classifyOverviewSession', () => {
     const old = session('a', { updated: NOW - OVERVIEW_STALLED_AFTER_MS }, { metadata: inWork() });
     expect(classifyOverviewSession(facts(recent), on)).toMatchObject({ section: 'working', stalled: false, signal: null, veto: null });
     expect(classifyOverviewSession(facts(old), on)).toMatchObject({ section: 'working', stalled: true });
+  });
+});
+
+describe('a reply that waits for the reader', () => {
+  const turnSigns = { forMessageID: 'msg_a', at: NOW, waits_reader: true };
+  const read = { idle: NOW - HOUR, viewed: NOW - HOUR };
+  const unread = { idle: NOW - HOUR, viewed: 0 };
+  const waits = (time = read, extra: Partial<Session> = {}) => session('a', time, { metadata: inWork({ turnSigns }), ...extra });
+
+  test('needs the user, read or unread, and is never among what looks done', () => {
+    for (const time of [read, unread]) {
+      const sections = buildOverviewSessionSections([facts(waits(time), { prs: [pr('merged', 'merged')] })], on);
+      expect(sections.waiting.map((row) => row.reason)).toEqual(['waitingOnYou']);
+      expect(sections.done).toEqual([]);
+    }
+  });
+
+  test('a failed turn and a blocked PR keep their own label, and running work comes first', () => {
+    expect(classifyOverviewSession(facts(waits(unread, { outcome: 'failed' })), on)).toMatchObject({ reason: 'error' });
+    expect(classifyOverviewSession(facts(waits(), { prs: [pr('open', 'blocked', 'dirty')] }), on)).toMatchObject({ reason: 'conflict' });
+    expect(classifyOverviewSession(facts(waits(), { activity: 'shell' }), on)).toMatchObject({ section: 'running' });
+  });
+
+  test('has no row outside In work, and counts for any recent session with In work off', () => {
+    const outside = session('a', read, { metadata: { openchamber: { turnSigns } } });
+    expect(classifyOverviewSession(facts(outside), on)).toBeNull();
+    expect(classifyOverviewSession(facts(outside), off)).toMatchObject({ section: 'waiting', reason: 'waitingOnYou' });
+  });
+
+  test('sorts after blocked PRs and before finished, unread', () => {
+    const sections = buildOverviewSessionSections([
+      facts(session('finished', unread, { metadata: inWork() })),
+      facts(waits()),
+      facts(session('blocked', read, { metadata: inWork() }), { prs: [pr('open', 'blocked', 'dirty')] }),
+    ], on);
+    expect(sections.waiting.map((row) => row.session.id)).toEqual(['blocked', 'a', 'finished']);
   });
 });
 

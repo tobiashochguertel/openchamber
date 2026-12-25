@@ -2,7 +2,11 @@ import { z } from 'zod';
 import {
   CONFIG_FILE,
   readConfigLayers,
+  refuseReadOnlyConfig,
+  throwIfLayerError,
   getConfigForPath,
+  getConfigSourcePaths,
+  readConfigLayer,
   writeConfig,
 } from './config-files.js';
 import {
@@ -15,6 +19,7 @@ import {
   toProviderPackage,
 } from './config-v2.js';
 import { withUnprojectedProviderFields } from './provider-unprojected-fields.js';
+import { providerDiscoverySchema } from './provider-discovery-schema.js';
 import { isBoolean, isRecord, isString } from '../shared/object-guards.js';
 import type { OpenCodeConfigLayers } from './config-files.js';
 import { canonicalSourceConnectionError, readInheritedProviderCanonical, type ProviderConfigLayers } from './inherited-canonical.js';
@@ -23,6 +28,7 @@ import type { SectionLookup } from './config-v2-contracts.js';
 import { isModelModality, toModelModalities } from './model-modalities.js';
 
 export interface CustomProviderConfig {
+  discovery?: ProviderEntity['discovery'] | null;
   package: string;
   name: string;
   canonical?: string | null;
@@ -32,7 +38,7 @@ export interface CustomProviderConfig {
   env?: string[];
 }
 
-export type CustomProviderModel = Omit<ProviderModelEntity, 'cost'> & { modelID: string; name: string; cost?: ModelPrice | null };
+export type CustomProviderModel = Omit<ProviderModelEntity, 'cost'> & { modelID: string; name: string; renamedFrom?: string; cost?: ModelPrice | null };
 export type CustomProviderValidation =
   | { ok: false; error: string }
   | { ok: true; value: { providerId: string; config: CustomProviderConfig } };
@@ -53,6 +59,8 @@ const MODEL_TYPE_SCHEMA = z.string().trim().min(1);
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-_]*$/;
 const BASE_URL_PATTERN = /^https?:\/\//;
 const OPENAI_COMPATIBLE_PACKAGE = 'aisdk:@ai-sdk/openai-compatible';
+export const OPENAI_COMPATIBLE_IMAGE_PACKAGE = '@opencode/ai/providers/openai-compatible/images';
+const ANTHROPIC_PACKAGES = new Set(['aisdk:@ai-sdk/anthropic', '@opencode/ai/providers/anthropic', '@opencode/ai/providers/anthropic-compatible']);
 const CUSTOM_PROVIDER_PACKAGES = new Set([
   OPENAI_COMPATIBLE_PACKAGE,
   'aisdk:@ai-sdk/openai',
@@ -66,6 +74,8 @@ const CUSTOM_PROVIDER_PACKAGES = new Set([
   '@opencode/ai/providers/anthropic',
   '@opencode/ai/providers/anthropic-compatible',
 ]);
+export const isOpenAIImageProviderPackage = (pkg: string | undefined) =>
+  Boolean(pkg && CUSTOM_PROVIDER_PACKAGES.has(pkg) && !ANTHROPIC_PACKAGES.has(pkg));
 const isKeptStoredPackage = (packageName: string, storedPackage: string | undefined) =>
   packageName === storedPackage && !packageName.startsWith('aisdk:@opencode/');
 const CANONICAL_PROVIDER_SCHEMA = z.string().trim().regex(/^\S+$/);
@@ -90,6 +100,26 @@ function providerExistsIn(config: OpenCodeConfigLayers['userConfig'], providerId
 function getUserProviderPath(layers: OpenCodeConfigLayers, providerId: string) {
   const { userPath, userOverridePath } = layers.paths;
   return userOverridePath && providerExistsIn(layers.userOverrideConfig, providerId) ? userOverridePath : userPath;
+}
+
+export function checkProviderRemoval(providerId: string, directory: string | null) {
+  const layers = readConfigLayers(directory);
+  const known = new Set(Object.values(layers.paths));
+  for (const file of getConfigSourcePaths(directory)) {
+    if (!file || known.has(file)) continue;
+    const layer = readConfigLayer(file);
+    if (layer.error || providerExistsIn(layer.config, providerId)) throw new Error('Provider has an additional configuration source');
+  }
+  let removable = false;
+  for (const file of new Set(Object.values(layers.paths))) {
+    if (!file) continue;
+    throwIfLayerError(layers, file);
+    if (providerExistsIn(getConfigForPath(layers, file), providerId)) {
+      refuseReadOnlyConfig(file);
+      removable = true;
+    }
+  }
+  return removable;
 }
 
 function getProviderSources(providerId: string, workingDirectory: string | null) {
@@ -143,8 +173,12 @@ function validateCustomProviderConfig<Config>(providerId: string, config: Config
     return { ok: false, error: 'Base URL must start with http:// or https://' };
   }
 
+  const discovery = providerDiscoverySchema.nullish().safeParse(config.discovery);
+  if (!discovery.success || (discovery.data && ['bifrost', 'kong', 'litellm', 'portkey'].includes(providerId))) {
+    return { ok: false, error: 'Invalid model discovery settings for this provider' };
+  }
   const models = isRecord(config.models) ? config.models : null;
-  if (!models || Object.keys(models).length === 0) {
+  if (!models || (!discovery.data && Object.keys(models).length === 0)) {
     return { ok: false, error: 'At least one model is required' };
   }
 
@@ -161,20 +195,22 @@ function validateCustomProviderConfig<Config>(providerId: string, config: Config
     if (!modelName) {
       return { ok: false, error: `Model "${trimmedId}" requires a name` };
     }
-    const normalizedModel: CustomProviderModel = { modelID: trimmedId, name: modelName };
+    const normalizedModel: CustomProviderModel = { modelID: isString(modelValue.modelID) && modelValue.modelID.trim() || trimmedId, name: modelName };
     normalizedModels[trimmedId] = normalizedModel;
+    const renamedFrom = isString(modelValue.renamedFrom) ? modelValue.renamedFrom.trim() : '';
+    if (renamedFrom && renamedFrom !== trimmedId) normalizedModel.renamedFrom = renamedFrom;
     const modelType = MODEL_TYPE_SCHEMA.safeParse(modelValue.type).data;
     if (modelType) normalizedModel.type = modelType;
     if (isRecord(modelValue.limit)) {
       const context = modelValue.limit.context;
       const output = modelValue.limit.output;
-      if (context !== undefined && !isPositiveSafeInteger(context)) {
+      if (context != null && !isPositiveSafeInteger(context)) {
         return { ok: false, error: `Model "${trimmedId}" context limit must be a positive integer` };
       }
-      if (output !== undefined && !isPositiveSafeInteger(output)) {
+      if (output != null && !isPositiveSafeInteger(output)) {
         return { ok: false, error: `Model "${trimmedId}" output limit must be a positive integer` };
       }
-      const limit: Record<string, number> = {};
+      const limit: Record<string, number | null> = {};
       if (context !== undefined) limit.context = context;
       if (output !== undefined) limit.output = output;
       if (Object.keys(limit).length > 0) normalizedModel.limit = limit;
@@ -233,6 +269,7 @@ function validateCustomProviderConfig<Config>(providerId: string, config: Config
     models: normalizedModels,
   };
   if (tls.value !== undefined) normalized.settings.tls = tls.value;
+  if (discovery.data !== undefined) normalized.discovery = discovery.data;
   if (canonical !== undefined) normalized.canonical = canonical;
 
   let env: string[] = [];
@@ -302,17 +339,45 @@ function assertStoredOrKnownModalities(
   }
 }
 
-function mergeCustomProviderConfig(stored: Pick<SectionLookup, 'value' | 'legacy'>, normalizedConfig: CustomProviderConfig): ProviderEntity {
+function withRenamedModels(value: SectionLookup['value'], models: CustomProviderConfig['models']): SectionLookup['value'] {
+  if (!isRecord(value) || !isRecord(value.models)) return value;
+  const storedModels = new Map(Object.entries(value.models));
+  const renames = new Map(Object.entries(models).flatMap(([id, { renamedFrom }]) =>
+    renamedFrom && storedModels.has(renamedFrom) ? [[id, renamedFrom] as const] : []));
+  if (renames.size === 0) return value;
+  const movedAway = new Set(renames.values());
+  const carried = Object.keys(models).flatMap((id) => {
+    const source = renames.get(id) ?? (movedAway.has(id) ? undefined : id);
+    return source !== undefined && storedModels.has(source) ? [[id, storedModels.get(source)] as const] : [];
+  });
+  return { ...value, models: Object.fromEntries(carried) };
+}
+
+function mergeCustomProviderConfig(lookup: Pick<SectionLookup, 'value' | 'legacy'>, normalizedConfig: CustomProviderConfig): ProviderEntity {
+  const stored = { legacy: lookup.legacy, value: withRenamedModels(lookup.value, normalizedConfig.models) };
   const existing = toProviderEntity(stored.value);
   const mergedSettings = { ...(existing.settings ?? {}), ...(normalizedConfig.settings ?? {}) } satisfies ProviderEntity['settings'];
   if (mergedSettings.tls === null) delete mergedSettings.tls;
 
   const existingModels: NonNullable<ProviderEntity['models']> = isRecord(existing.models) ? existing.models : {};
   const normalizedModels = isRecord(normalizedConfig.models) ? normalizedConfig.models : {};
+  const switchesToAnthropic = isOpenAIImageProviderPackage(existing.package) && ANTHROPIC_PACKAGES.has(normalizedConfig.package);
   const mergedModels = Object.fromEntries(
     Object.entries(normalizedModels).map(([modelId, normalizedModel]) => {
       const existingModel = existingModels[modelId];
       const mergedModel = { ...existingModel, ...normalizedModel };
+      if (normalizedModel.type === 'image' && !mergedModel.package && isOpenAIImageProviderPackage(normalizedConfig.package)) {
+        mergedModel.package = OPENAI_COMPATIBLE_IMAGE_PACKAGE;
+      } else if (mergedModel.package === OPENAI_COMPATIBLE_IMAGE_PACKAGE
+        && (mergedModel.type === 'image' ? switchesToAnthropic : normalizedModel.type)) {
+        delete mergedModel.package;
+      }
+      if (normalizedModel.limit) {
+        mergedModel.limit = { ...existingModel?.limit, ...normalizedModel.limit };
+        if (normalizedModel.limit.context === null) delete mergedModel.limit.context;
+        if (normalizedModel.limit.output === null) delete mergedModel.limit.output;
+        if (Object.keys(mergedModel.limit).length === 0) delete mergedModel.limit;
+      }
       assertStoredOrKnownModalities(modelId, normalizedModel.capabilities, existingModel?.capabilities);
       if (normalizedModel.capabilities) {
         mergedModel.capabilities = { ...existingModel?.capabilities, ...normalizedModel.capabilities };
@@ -349,10 +414,12 @@ function mergeCustomProviderConfig(stored: Pick<SectionLookup, 'value' | 'legacy
   if (!Object.prototype.hasOwnProperty.call(normalizedConfig, 'env')) {
     delete merged.env;
   }
-  return withUnprojectedProviderFields(stored, toProviderEntity(merged));
+  const entity = withUnprojectedProviderFields(stored, toProviderEntity(merged));
+  if (merged.discovery === null) delete entity.discovery;
+  return entity;
 }
 
-function upsertProviderConfig<Config>(providerId: string, config: Config, workingDirectory: string | null, scope: string = 'user', options: ProviderValidationOptions = {}) {
+function upsertProviderConfig<Config>(providerId: string, config: Config, workingDirectory: string | null, scope: string = 'user', options: ProviderValidationOptions = {}, beforeWrite?: (entry: ProviderEntity) => void) {
   const layers = readConfigLayers(workingDirectory);
   let targetPath = getUserProviderPath(layers, providerId);
 
@@ -387,6 +454,7 @@ function upsertProviderConfig<Config>(providerId: string, config: Config, workin
   }
 
   const writePath = targetPath || CONFIG_FILE;
+  beforeWrite?.(mergedConfig);
   writeConfig(targetConfig, writePath);
 
   const { userConfig } = layers;

@@ -2,9 +2,10 @@ import React from 'react';
 import { useI18n } from '@/lib/i18n';
 import { SessionNodeItem } from './SessionNodeItem';
 import type { SessionNodeItemProps } from './SessionNodeItem';
-import type { SessionNode } from '../types';
+import type { RowPlace, SessionNode } from '../types';
 import { listedChildren } from '../listedChildren';
 import type { SessionSidebarRenderContext } from '../sessionSidebarRowModel';
+import { isSameWorktreePin } from './sessionNodeItemMemo';
 import type { SessionNodeRenderExtras } from './sessionNodeItemUtils';
 import { useSessionActions } from './useSessionActions';
 import { collectParentIdDescendantIds } from './sessionSubtreeActions';
@@ -23,7 +24,7 @@ type Context = {
   ownerProjectId?: string | null;
   selectionScopeKey?: string | null;
   archivedBucket?: boolean;
-  secondaryMeta?: { projectLabel?: string | null; branchLabel?: string | null; inSpace?: boolean } | null;
+  secondaryMeta?: { projectLabel?: string | null; branchLabel?: string | null; machineName?: string | null; place?: RowPlace | null } | null;
   renderContext?: SessionSidebarRenderContext;
   detailed?: boolean;
   repeat?: boolean;
@@ -39,6 +40,7 @@ type SessionTreeItemRenderProps = Context & Pick<SessionNodeItemProps,
   | 'openSidebarMenuKey'
   | 'mobileVariant'
   | 'alwaysShowActions'
+  | 'worktreePin'
 > & {
   node: SessionNode;
   pinnedSessionIds: Set<string>;
@@ -67,6 +69,7 @@ function SessionTreeItemComponent({
   node,
   depth = 0,
   ownsWork = true,
+  worktreePin,
   groupDirectory,
   projectId,
   folderOwnerKey,
@@ -172,6 +175,7 @@ function SessionTreeItemComponent({
       node={node}
       depth={depth}
       ownsWork={ownsWork}
+      worktreePin={worktreePin}
       groupDirectory={groupDirectory}
       projectId={projectId}
       folderOwnerKey={folderOwnerKey}
@@ -254,7 +258,9 @@ const areSessionTreeItemPropsEqual = (prev: SessionTreeItemProps, next: SessionT
   if ((prev.renderExtras?.subtreeContainsEditing?.has(id) ?? false) !== (next.renderExtras?.subtreeContainsEditing?.has(id) ?? false)) return false;
   if ((prev.secondaryMeta?.projectLabel ?? null) !== (next.secondaryMeta?.projectLabel ?? null)) return false;
   if ((prev.secondaryMeta?.branchLabel ?? null) !== (next.secondaryMeta?.branchLabel ?? null)) return false;
-  if ((prev.secondaryMeta?.inSpace ?? false) !== (next.secondaryMeta?.inSpace ?? false)) return false;
+  if ((prev.secondaryMeta?.machineName ?? null) !== (next.secondaryMeta?.machineName ?? null)) return false;
+  if ((prev.secondaryMeta?.place ?? null) !== (next.secondaryMeta?.place ?? null)) return false;
+  if (!isSameWorktreePin(prev.worktreePin, next.worktreePin)) return false;
   const scalarKeys = [
     'depth', 'ownsWork', 'groupDirectory', 'projectId', 'folderOwnerKey', 'ownerProjectId', 'selectionScopeKey', 'archivedBucket',
     'renderContext', 'detailed', 'repeat', 'rowKey', 'dragKey', 'renderChildren',

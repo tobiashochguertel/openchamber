@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
 import {
+  SettingsChipGroup,
   SettingsFieldRow,
   SettingsRadioGroup,
   SettingsRadioOption,
@@ -13,8 +14,9 @@ import {
 } from '@/components/sections/shared/SettingsSection';
 import { useI18n } from '@/lib/i18n';
 import { reportSettingsSaveState } from '@/lib/persistence';
-import type { ClassifierSource } from '@/lib/routing/routingApi';
-import { useRoutingStore } from '@/stores/useRoutingStore';
+import type { ClassifierSource, GeminiDecisionModel } from '@/lib/routing/routingApi';
+import { ClassificationTarget, useClassificationStore as useRoutingStore } from './classification-target';
+import { useEnterpriseMode } from '@/stores/useEnterprisePolicyStore';
 import { openExternalUrl } from '@/lib/url';
 import { useClassifierSourceName } from './classifierSources';
 import { CustomEndpointFields } from './CustomEndpointFields';
@@ -36,6 +38,47 @@ const MissingKeyDescription: React.FC<{ text: string; linkLabel: string; onOpen:
     </span>
   </>
 );
+
+const GeminiModelField: React.FC = () => {
+  const { t } = useI18n();
+  const model = useRoutingStore((state) => state.geminiModel);
+  const setGeminiModel = useRoutingStore((state) => state.setGeminiModel);
+  const [busy, setBusy] = React.useState(false);
+
+  const pick = async (next: GeminiDecisionModel) => {
+    if (next === model || busy) return;
+    setBusy(true);
+    reportSettingsSaveState('saving');
+    try {
+      await setGeminiModel(next);
+      reportSettingsSaveState('saved');
+    } catch {
+      reportSettingsSaveState('error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!model) return null;
+  const label = t('settings.classification.gemini.model.label');
+  return (
+    <SettingsFieldRow
+      label={label}
+      description={t('settings.classification.gemini.model.description')}
+      settingsItem="providers.classification.geminiModel"
+    >
+      <SettingsChipGroup<GeminiDecisionModel>
+        aria-label={label}
+        value={model}
+        onChange={(next) => void pick(next)}
+        options={[
+          { value: 'gemini-decision-1', label: 'Decision 1', disabled: busy },
+          { value: 'gemini-decision-2', label: 'Decision 2', disabled: busy },
+        ]}
+      />
+    </SettingsFieldRow>
+  );
+};
 
 const GeminiKeyField: React.FC = () => {
   const { t } = useI18n();
@@ -105,7 +148,11 @@ export const ClassificationProvidersPage: React.FC<ClassificationProvidersPagePr
   const classifier = useRoutingStore((state) => state.classifier);
   const tokenPresent = useRoutingStore((state) => state.tokenPresent);
   const customEndpoint = useRoutingStore((state) => state.customEndpoint);
-  const locked = useRoutingStore((state) => state.enterpriseMode);
+  const geminiModel = useRoutingStore((state) => state.geminiModel);
+  const machineLocked = useRoutingStore((state) => state.enterpriseMode);
+  const hubLocked = useEnterpriseMode();
+  const remoteLocked = Boolean(React.useContext(ClassificationTarget).directory) && hubLocked;
+  const locked = hubLocked || machineLocked;
   const load = useRoutingStore((state) => state.load);
   const setClassifierSource = useRoutingStore((state) => state.setClassifierSource);
   const setToken = useRoutingStore((state) => state.setToken);
@@ -205,6 +252,7 @@ export const ClassificationProvidersPage: React.FC<ClassificationProvidersPagePr
             <SettingsRadioGroup aria-label={t('settings.classification.model.title')}>
               <SettingsRadioOption
                 selected={classifier.selected === 'off'}
+                disabled={remoteLocked}
                 onSelect={() => void pick('off')}
                 label={t('settings.classification.source.off.name')}
                 description={t('settings.classification.source.off.description')}
@@ -291,7 +339,7 @@ export const ClassificationProvidersPage: React.FC<ClassificationProvidersPagePr
                 <SettingsRadioOption
                   selected={classifier.selected === 'custom'}
                   onSelect={() => void pick('custom')}
-                  disabled={!customUsable}
+                  disabled={!customUsable || remoteLocked}
                   label={t('settings.classification.source.custom.name')}
                   description={customEndpoint && customUsable
                     ? t('settings.classification.source.custom.description', { url: customEndpoint.url })
@@ -329,9 +377,12 @@ export const ClassificationProvidersPage: React.FC<ClassificationProvidersPagePr
               </SettingsFieldRow>
             )}
             {tokenError ? <p className={SETTINGS_DESCRIPTION_CLASS}>{tokenError}</p> : null}
-            {locked ? null : <GeminiKeyField />}
+            {locked ? null : <><GeminiKeyField /><GeminiModelField /></>}
             <SettingsFieldRow label={null}>
-              <ClassifierTestButton disabled={classifier.effective === null} />
+              <ClassifierTestButton
+                key={classifier.effective === 'gemini' ? geminiModel : null}
+                disabled={remoteLocked || classifier.effective === null}
+              />
             </SettingsFieldRow>
           </div>
         </SettingsSection>

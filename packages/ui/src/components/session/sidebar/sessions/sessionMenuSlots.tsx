@@ -7,10 +7,11 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu';
-import { dropdownMenuItemClass, dropdownMenuPopupClass, dropdownMenuScrollClass, dropdownMenuSeparatorClass, dropdownMenuSubTriggerClass } from '@/components/ui/dropdown-menu.styles';
+import { dropdownMenuPopupClass, dropdownMenuScrollClass, dropdownMenuSeparatorClass } from '@/components/ui/dropdown-menu.styles';
 import { PopupOverlayScrollbar } from '@/components/ui/AttachedOverlayScrollbar';
+import { MenuPositioner } from '@/components/ui/menu-positioner';
 import { usePopupScrollerRef } from '@/components/ui/popup-scroller-ref';
-import { Icon } from '@/components/icon/Icon';
+import { ContextMenuItem, ContextMenuSubTrigger } from '@/components/ui/context-menu';
 import { cn } from '@/lib/utils';
 
 export type SessionMenuSlots = {
@@ -30,24 +31,17 @@ export const dropdownSessionMenuSlots: SessionMenuSlots = {
 };
 
 export const contextSessionMenuSlots: SessionMenuSlots = {
-  Item: ({ className, ...props }: React.ComponentProps<typeof ContextMenu.Item>) => (
-    <ContextMenu.Item className={cn(dropdownMenuItemClass, className)} {...props} />
-  ),
+  Item: ContextMenuItem,
   Separator: ({ className, ...props }: React.ComponentProps<typeof ContextMenu.Separator>) => (
     <ContextMenu.Separator className={cn(dropdownMenuSeparatorClass, className)} {...props} />
   ),
   Sub: ContextMenu.SubmenuRoot,
-  SubTrigger: ({ className, children, ...props }: React.ComponentProps<typeof ContextMenu.SubmenuTrigger>) => (
-    <ContextMenu.SubmenuTrigger className={cn(dropdownMenuSubTriggerClass, className)} {...props}>
-      {children}
-      <Icon name="arrow-right-s" className="ms-auto size-3.5" />
-    </ContextMenu.SubmenuTrigger>
-  ),
+  SubTrigger: ContextMenuSubTrigger,
   SubContent: function ContextSubContent({ className, children, ref, ...props }: React.ComponentProps<typeof ContextMenu.Popup>) {
     const [popup, setPopupRef] = usePopupScrollerRef(ref);
     return (
       <ContextMenu.Portal>
-        <ContextMenu.Positioner className="app-region-no-drag z-50">
+        <MenuPositioner className="app-region-no-drag z-50">
           <ContextMenu.Popup
             ref={setPopupRef}
             data-slot="dropdown-menu-sub-content"
@@ -61,7 +55,7 @@ export const contextSessionMenuSlots: SessionMenuSlots = {
             {children}
           </ContextMenu.Popup>
           <PopupOverlayScrollbar scroller={popup} />
-        </ContextMenu.Positioner>
+        </MenuPositioner>
       </ContextMenu.Portal>
     );
   },

@@ -16,6 +16,7 @@ type StoredHost = {
   url: string;
   apiUrl?: string;
   clientToken?: string;
+  instanceId?: string;
   relay: typeof RELAY;
 };
 
@@ -25,6 +26,10 @@ let storageWriteFails = false;
 let setCalls = 0;
 let probeUrls: string[] = [];
 let switches: Array<{ apiBaseUrl: string; runtimeKey: string }> = [];
+let activeApiBaseUrl = '';
+let activeRuntimeKey = 'host:host-1';
+let pendingHostsGet: Promise<{ hosts: StoredHost[]; defaultHostId: string; initialHostChoiceCompleted: boolean }> | null = null;
+const endpointChangedListeners = new Set<(detail: { runtimeKey: string }) => void>();
 const scheduledCallbacks: Array<() => void> = [];
 
 // The refresh path only reads `window.setTimeout`; the shim records the
@@ -34,6 +39,8 @@ const windowShim = {
     scheduledCallbacks.push(fn);
     return 0;
   },
+  location: { origin: 'app://openchamber' },
+  __OPENCHAMBER_LOCAL_ORIGIN__: 'http://localhost:4100',
 };
 Object.assign(globalThis, { window: windowShim });
 
@@ -70,7 +77,7 @@ mock.module('@/lib/desktopHosts', () => ({
     probeUrls.push(url);
     return { status: 'ok' as const, latencyMs: 3 };
   },
-  desktopHostsGet: async () => ({
+  desktopHostsGet: async () => (pendingHostsGet ?? {
     hosts: storedHosts,
     defaultHostId: 'host-1',
     initialHostChoiceCompleted: true,
@@ -82,6 +89,7 @@ mock.module('@/lib/desktopHosts', () => ({
     return null;
   },
   getDesktopHostApiUrl: () => null,
+  desktopLocalClientTokenGet: async () => 'local-token',
 }));
 
 mock.module('@/lib/runtime-fetch', () => ({
@@ -94,13 +102,21 @@ mock.module('@/lib/runtime-fetch', () => ({
 
 mock.module('@/lib/runtime-switch', () => ({
   ...actualRuntimeSwitch,
-  getRuntimeKey: () => 'host:host-1',
+  getRuntimeApiBaseUrl: () => activeApiBaseUrl,
+  getRuntimeKey: () => activeRuntimeKey,
+  subscribeRuntimeEndpointChanged: (callback: (detail: { runtimeKey: string }) => void) => {
+    endpointChangedListeners.add(callback);
+    return () => { endpointChangedListeners.delete(callback); };
+  },
   switchRuntimeEndpoint: (config: { apiBaseUrl: string; runtimeKey: string }) => {
     switches.push({ apiBaseUrl: config.apiBaseUrl, runtimeKey: config.runtimeKey });
+    activeApiBaseUrl = config.apiBaseUrl;
+    activeRuntimeKey = config.runtimeKey;
+    for (const listener of endpointChangedListeners) listener({ runtimeKey: config.runtimeKey });
   },
 }));
 
-const { scheduleDesktopHostCandidateRefresh } = await import('./desktopRelayRestore');
+const { restoreDesktopRelayRuntime, scheduleDesktopHostCandidateRefresh } = await import('./desktopRelayRestore');
 
 const runScheduledRefresh = async () => {
   for (const callback of scheduledCallbacks.splice(0)) callback();
@@ -118,6 +134,9 @@ describe('desktop host candidate refresh', () => {
     setCalls = 0;
     probeUrls = [];
     switches = [];
+    activeApiBaseUrl = '';
+    activeRuntimeKey = 'host:host-1';
+    pendingHostsGet = null;
   });
 
   test('learns the slash-less LAN address, keeps it in storage, and hot-switches', async () => {
@@ -167,5 +186,127 @@ describe('desktop host candidate refresh', () => {
     expect(storedHosts).toEqual([previous]);
     expect(probeUrls).toEqual([]);
     expect(switches).toEqual([]);
+  });
+});
+
+describe('reconnecting a relay host saved from an account', () => {
+  const originalFetch = globalThis.fetch;
+  let wakes: Array<{ url: string; authorization: string | null; body: string; switchesBefore: number }> = [];
+  let statusReads: string[] = [];
+
+  const answerWakes = (answer: () => Promise<Response>, status: () => Promise<Response> = async () => Response.json({ available: true, apiHost: 'api.openchamber.dev', production: true, accounts: [], signIn: null, reachable: true, machine: null })) => {
+    wakes = [];
+    statusReads = [];
+    switches = [];
+    scheduledCallbacks.length = 0;
+    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/openchamber-account/status')) {
+        statusReads.push(url);
+        return status();
+      }
+      wakes.push({ url, authorization: new Headers(init?.headers).get('Authorization'), body: String(init?.body), switchesBefore: switches.length });
+      return answer();
+    } });
+  };
+
+  const restore = async () => {
+    try {
+      await restoreDesktopRelayRuntime('host-1', { reconnectActive: true });
+    } finally {
+      Object.defineProperty(globalThis, 'fetch', { configurable: true, value: originalFetch });
+    }
+  };
+
+  test('wakes the machine through the local server before the relay dial', async () => {
+    storedHosts = [{ id: 'host-1', url: 'relay://srv_123', relay: RELAY, instanceId: 'inst_1' }];
+    answerWakes(async () => Response.json({}, { status: 202 }));
+
+    await restore();
+
+    expect(wakes).toEqual([{ url: 'http://localhost:4100/api/openchamber-account/wake', authorization: 'Bearer local-token', body: '{"instanceId":"inst_1"}', switchesBefore: 0 }]);
+    expect(switches).toEqual([{ apiBaseUrl: 'app://openchamber', runtimeKey: 'host:host-1' }]);
+  });
+
+  test('still dials the relay when the wake fails, and wakes nothing without an account instance', async () => {
+    storedHosts = [{ id: 'host-1', url: 'relay://srv_123', relay: RELAY, instanceId: 'inst_1' }];
+    answerWakes(async () => { throw new TypeError('fetch failed'); });
+    await restore();
+    expect(wakes).toHaveLength(1);
+    expect(switches).toHaveLength(1);
+
+    storedHosts = [{ id: 'host-1', url: 'relay://srv_123', relay: RELAY }];
+    answerWakes(async () => Response.json({}, { status: 202 }));
+    await restore();
+    expect(wakes).toEqual([]);
+    expect(switches).toHaveLength(1);
+  });
+
+  test('sends no wake when the local server has accounts off, asks it once, and still dials the relay', async () => {
+    windowShim.__OPENCHAMBER_LOCAL_ORIGIN__ = 'http://localhost:4200';
+    storedHosts = [{ id: 'host-1', url: 'relay://srv_123', relay: RELAY, instanceId: 'inst_1' }];
+    const off = async () => Response.json({ error: 'Accounts are not available on this server', code: 'not_launched' }, { status: 404 });
+    try {
+      answerWakes(async () => Response.json({}, { status: 202 }), off);
+      await restore();
+      expect(wakes).toEqual([]);
+      expect(statusReads).toEqual(['http://localhost:4200/api/openchamber-account/status']);
+      expect(switches).toEqual([{ apiBaseUrl: 'app://openchamber', runtimeKey: 'host:host-1' }]);
+
+      answerWakes(async () => Response.json({}, { status: 202 }), off);
+      await restore();
+      expect(wakes).toEqual([]);
+      expect(statusReads).toEqual([]);
+      expect(switches).toHaveLength(1);
+    } finally {
+      windowShim.__OPENCHAMBER_LOCAL_ORIGIN__ = 'http://localhost:4100';
+    }
+  });
+
+  test('restores the paired default host when startup had its runtimeKey without an active endpoint', async () => {
+    storedHosts = [{ id: 'host-1', url: 'relay://srv_123', relay: RELAY }];
+    switches = [];
+    activeApiBaseUrl = '';
+
+    await restoreDesktopRelayRuntime();
+
+    expect(switches).toEqual([{ apiBaseUrl: 'app://openchamber', runtimeKey: 'host:host-1' }]);
+
+    switches = [];
+    activeApiBaseUrl = 'https://paired.example';
+    activeRuntimeKey = 'host:host-1';
+
+    await restoreDesktopRelayRuntime();
+
+    expect(switches).toEqual([]);
+  });
+
+  test('bails out without overriding Local when the user switches to Local while restore is awaiting desktopHostsGet', async () => {
+    storedHosts = [{ id: 'host-1', url: 'relay://srv_123', relay: RELAY }];
+    switches = [];
+    activeApiBaseUrl = '';
+    activeRuntimeKey = 'host:host-1';
+
+    let releaseHostsGet!: (value: { hosts: StoredHost[]; defaultHostId: string; initialHostChoiceCompleted: boolean }) => void;
+    pendingHostsGet = new Promise((resolve) => { releaseHostsGet = resolve; });
+
+    const inFlightRestore = restoreDesktopRelayRuntime('host-1', { reconnectActive: true });
+    await Promise.resolve();
+
+    // User explicitly switches to Local while restore is still awaiting desktopHostsGet.
+    activeApiBaseUrl = 'http://localhost:4100';
+    activeRuntimeKey = 'local';
+    for (const listener of endpointChangedListeners) listener({ runtimeKey: 'local' });
+
+    releaseHostsGet({
+      hosts: storedHosts,
+      defaultHostId: 'host-1',
+      initialHostChoiceCompleted: true,
+    });
+    pendingHostsGet = null;
+    await inFlightRestore;
+
+    expect(switches).toEqual([]);
+    expect(activeRuntimeKey).toBe('local');
   });
 });

@@ -114,6 +114,7 @@ mock.module("@/stores/utils/safeStorage", () => ({
 }))
 
 mock.module("@/lib/opencode/client", () => ({
+  OpencodeApiError: Error,
   opencodeClient: {
     getDirectory: () => null,
     getFilesystemHome: mock(async () => "/home/test"),
@@ -190,6 +191,7 @@ mock.module("@/stores/useGlobalSessionsStore", () => ({
       archivedSessions: [],
       entityById: new Map(),
     }),
+    subscribe: () => () => {},
   },
   resolveGlobalSessionDirectory: () => null,
 }))
@@ -221,6 +223,7 @@ mock.module("@/stores/useSkillsStore", () => ({
   },
   selectSkillsForDirectory: () => [],
   selectAvailableSkillsForDirectory: () => [],
+  selectSkillsCatalogCompleteForDirectory: () => true,
 }))
 
 mock.module("@/components/ui", () => ({
@@ -235,6 +238,8 @@ mock.module("@/components/ui", () => ({
 mock.module("../selection-store", () => ({
   useSelectionStore: {
     getState: () => ({
+      saveDraftSelection: () => undefined,
+      getDraftSelection: () => null,
       saveSessionModelSelection: () => undefined,
       saveSessionAgentSelection: () => undefined,
       saveAgentModelForSession: (sessionId: string, agent: string, provider: string, model: string) => {
@@ -350,6 +355,7 @@ mock.module("../session-actions", () => ({
     return session
   }),
   forkAfterMessage: mock(async () => undefined),
+  applyModelPickToRetry: mock(async () => undefined),
   adoptSessionMove: () => undefined,
   markSessionStatus: () => undefined,
   openPendingSessionTranscript: () => undefined,

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM oven/bun:1.4.5 AS base
+FROM oven/bun:1.5.0 AS base
 WORKDIR /app
 
 FROM base AS deps
@@ -12,6 +12,7 @@ COPY packages/electron/package.json ./packages/electron/
 COPY packages/vscode/package.json ./packages/vscode/
 COPY packages/mobile/package.json ./packages/mobile/
 COPY packages/sdk/package.json ./packages/sdk/
+COPY packages/account-core/package.json ./packages/account-core/
 RUN bun install --frozen-lockfile --ignore-scripts
 
 FROM deps AS builder
@@ -25,7 +26,7 @@ RUN bun run build:web
 
 FROM node:26-slim AS node-runtime
 
-FROM oven/bun:1.4.5 AS runtime
+FROM oven/bun:1.5.0 AS runtime
 WORKDIR /home/openchamber
 
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
@@ -69,6 +70,7 @@ ENV NODE_ENV=production
 ENV LANG=C.UTF-8
 
 COPY scripts/docker-entrypoint.sh /home/openchamber/openchamber-entrypoint.sh
+COPY scripts/docker-healthcheck.sh /home/openchamber/openchamber-healthcheck.sh
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages/web/node_modules ./packages/web/node_modules
@@ -80,5 +82,8 @@ COPY --from=builder /app/packages/web/build ./packages/web/build
 COPY --from=builder /app/packages/web/dist ./packages/web/dist
 
 EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 \
+  CMD ["sh", "/home/openchamber/openchamber-healthcheck.sh"]
 
 ENTRYPOINT ["sh", "/home/openchamber/openchamber-entrypoint.sh"]

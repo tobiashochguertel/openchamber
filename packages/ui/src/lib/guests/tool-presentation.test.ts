@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import type { GuestToolCard, GuestToolContribution, JsonValue } from '@openchamber/sdk';
+import { GUEST_ITEM_TOOL_MAX, type GuestToolCard, type GuestToolContribution, type JsonValue } from '@openchamber/sdk';
 
 import { useGuestsStore } from './store.ts';
 import {
   GUEST_TOOL_CARD_ROWS_MAX,
   compileGuestToolRules,
+  guestToolAccentColor,
   guestToolTableRows,
   matchGuestToolRule,
   readPath,
@@ -12,7 +13,9 @@ import {
   renderGuestToolLinkUrl,
   renderTemplate,
   resolveGuestToolCard,
+  resolveGuestToolInputCode,
   resolveGuestToolPresentation,
+  rulesForCatalog,
   safeHttpsAddress,
   stringifyTemplateValue,
 } from './tool-presentation.ts';
@@ -49,6 +52,26 @@ describe('matchGuestToolRule', () => {
     expect(compileGuestToolRules([guest('empty', [])])).toEqual([]);
   });
 
+  test('accents match independently of the title, skip inactive guests and fall back on missing values', () => {
+    const exact = { match: 'jobs_run', agent: 'input.job.agent' };
+    const { tools, accents } = rulesForCatalog([
+      guest('titles', [{ match: 'jobs_*', title: 'Job' }]),
+      guest('paused', [], { enabled: false, toolAccents: [exact] }),
+      guest('pending', [], { capabilities: { requested: ['prompt'], granted: [] }, toolAccents: [exact] }),
+      guest('tones', [], { toolAccents: [{ match: 'jobs_*', value: 'input.state', tones: { ready: 'success' } }] }),
+      guest('agents', [], { toolAccents: [exact, { ...exact, agent: 'input.other' }] }),
+    ]);
+    const colors = { agent: (name: string) => name, tone: (tone: string) => `tone-${tone}` };
+    expect(accents).toHaveLength(3);
+    expect(matchGuestToolRule(tools, 'jobs_run')?.title).toBe('Job');
+    expect(guestToolAccentColor(accents, 'jobs_run', { job: { agent: 'reviewer' } }, colors)).toBe('reviewer');
+    expect(guestToolAccentColor(accents, 'jobs_run', { state: 'ready' }, colors)).toBeUndefined();
+    expect(guestToolAccentColor(accents, 'jobs_list', { state: 'ready' }, colors)).toBe('tone-success');
+    for (const state of ['unknown', 'constructor', 'toString', '', {}, ['ready']]) {
+      expect(guestToolAccentColor(accents, 'jobs_list', { state }, colors)).toBeUndefined();
+    }
+  });
+
   test('resolveGuestToolPresentation reads the store and follows a catalog replacement', () => {
     useGuestsStore.setState({ status: 'ready', guests: [], runtimeKey: 'test' });
     expect(resolveGuestToolPresentation('mcp.jira.search')).toBeNull();
@@ -83,6 +106,29 @@ describe('readPath', () => {
     expect(readPath(value, 'constructor')).toBeUndefined();
     expect(readPath(value, '__proto__.polluted')).toBeUndefined();
     expect(readPath('text', 'a')).toBeUndefined();
+  });
+});
+
+describe('resolveGuestToolInputCode', () => {
+  const rule = { field: 'payload.script', language: 'typescript' };
+  const code = '  const name = "Menu";\n\n  return name;\n';
+
+  test('uses the exact field name and preserves code whitespace and language', () => {
+    expect(resolveGuestToolInputCode(rule, { 'payload.script': code, payload: { script: 'nested value' } }))
+      .toEqual({ code, language: 'typescript' });
+    expect(resolveGuestToolInputCode({ ...rule, field: ' script ' }, { ' script ': code, script: 'different field' }))
+      .toEqual({ code, language: 'typescript' });
+  });
+
+  test('skips omitted rules and fields that do not contain their own nonblank string', () => {
+    expect(resolveGuestToolInputCode(undefined, { 'payload.script': code })).toBeNull();
+    for (const input of [
+      undefined, { payload: { script: code } }, { 'payload.script': '\n  ' },
+      { 'payload.script': 1 }, { 'payload.script': ['code'] }, { 'payload.script': { code } },
+      Object.setPrototypeOf({}, { 'payload.script': code }),
+    ]) {
+      expect(resolveGuestToolInputCode(rule, input)).toBeNull();
+    }
   });
 });
 
@@ -144,6 +190,7 @@ describe('resolveGuestToolCard', () => {
       { label: 'Priority', value: '{output.priority}' },
     ],
     link: { label: 'Open', url: '{output.url}' },
+    open: { label: 'Open in panel', item: '{output.key}' },
   };
   const ruleFor = (card: GuestToolCard | undefined, toolLinkSettings?: Record<string, string>) => {
     const [rule] = compileGuestToolRules([guest('jira', [{ match: 'jira_get_issue', output: 'card', card }], { toolLinkSettings })]);
@@ -169,6 +216,7 @@ describe('resolveGuestToolCard', () => {
         status: { text: 'In Progress', tone: 'info' },
         fields: [{ label: 'Assignee', value: 'Olena K.' }, { label: 'Priority', value: 'High' }],
         link: { label: 'Open', url: 'https://tracker.example/browse/DEMO-482' },
+        open: { label: 'Open in panel', value: 'DEMO-482' },
       },
     });
   });
@@ -178,13 +226,14 @@ describe('resolveGuestToolCard', () => {
       key: 'DEMO-1',
       summary: '   ',
       status: { name: null },
-      assignee: { name: { first: 'Olena' } },
+      assignee: { name: { first: 'Olena', toString: 'name' } },
+      url: { toString: 'link' },
       priority: ['High'],
     });
     expect(result).toEqual({
       kind: 'card',
       // `type` is missing beside a key that resolved: it renders as nothing, the way it does in a title.
-      card: { label: 'DEMO-1 ·', title: null, status: null, fields: [], link: null },
+      card: { label: 'DEMO-1 ·', title: null, status: null, fields: [], link: null, open: { label: 'Open in panel', value: 'DEMO-1' } },
     });
   });
 
@@ -192,7 +241,7 @@ describe('resolveGuestToolCard', () => {
     const card: GuestToolCard = { title: '{output.count}', fields: [{ label: 'Done', value: '{output.done}' }] };
     expect(resolveGuestToolCard(ruleFor(card), { count: 0, done: false })).toEqual({
       kind: 'card',
-      card: { label: null, title: '0', status: null, fields: [{ label: 'Done', value: 'false' }], link: null },
+      card: { label: null, title: '0', status: null, fields: [{ label: 'Done', value: 'false' }], link: null, open: null },
     });
   });
 
@@ -208,13 +257,14 @@ describe('resolveGuestToolCard', () => {
     expect(tone('constructor')).toEqual({ text: 'constructor', tone: 'neutral' });
     expect(tone('__proto__')).toEqual({ text: '__proto__', tone: 'neutral' });
     const bare = resolveGuestToolCard(ruleFor({ status: { value: '{output.state}' } }), { state: 'Open' });
-    expect(bare).toEqual({ kind: 'card', card: { label: null, title: null, status: { text: 'Open', tone: 'neutral' }, fields: [], link: null } });
+    expect(bare).toEqual({ kind: 'card', card: { label: null, title: null, status: { text: 'Open', tone: 'neutral' }, fields: [], link: null, open: null } });
   });
 
-  test('is null when nothing resolves, so the caller falls back; a link alone is not a card', () => {
+  test('is null when nothing resolves, so the caller falls back; a link or an open item alone is not a card', () => {
     const rule = ruleFor(issueCard);
     expect(resolveGuestToolCard(rule, {})).toBeNull();
     expect(resolveGuestToolCard(rule, { url: 'https://tracker.example/browse/DEMO-482' })).toBeNull();
+    expect(resolveGuestToolCard(ruleFor({ title: '{output.summary}', open: { label: 'Open', item: '{output.key}' } }), { key: 'DEMO-482' })).toBeNull();
     expect(resolveGuestToolCard(rule, 'plain text')).toBeNull();
     expect(resolveGuestToolCard(rule, 42)).toBeNull();
     expect(resolveGuestToolCard(rule, null)).toBeNull();
@@ -225,7 +275,7 @@ describe('resolveGuestToolCard', () => {
     expect(resolveGuestToolCard(ruleFor(undefined), issue)).toBeNull();
   });
 
-  test('draws a list from an array or an items array, one row per item, without links', () => {
+  test('draws a list from an array or an items array, one row per item, each opening its own item and none with a link', () => {
     const second = { key: 'DEMO-477', summary: 'Rate limiter drops webhook retries', status: { name: 'Blocked' }, url: 'https://tracker.example/browse/DEMO-477' };
     const rows = [
       {
@@ -234,8 +284,12 @@ describe('resolveGuestToolCard', () => {
         status: { text: 'In Progress', tone: 'info' },
         fields: [{ label: 'Assignee', value: 'Olena K.' }, { label: 'Priority', value: 'High' }],
         link: null,
+        open: { label: 'Open in panel', value: 'DEMO-482' },
       },
-      { label: 'DEMO-477 ·', title: 'Rate limiter drops webhook retries', status: { text: 'Blocked', tone: 'error' }, fields: [], link: null },
+      {
+        label: 'DEMO-477 ·', title: 'Rate limiter drops webhook retries', status: { text: 'Blocked', tone: 'error' }, fields: [], link: null,
+        open: { label: 'Open in panel', value: 'DEMO-477' },
+      },
     ];
     expect(resolveGuestToolCard(ruleFor(issueCard), [issue, second])).toEqual({ kind: 'list', rows, hidden: 0 });
     expect(resolveGuestToolCard(ruleFor(issueCard), { summary: 'two found', items: [issue, second] })).toEqual({ kind: 'list', rows, hidden: 0 });
@@ -256,6 +310,20 @@ describe('resolveGuestToolCard', () => {
   test('caps each value at the template limit', () => {
     const result = resolveGuestToolCard(ruleFor({ title: '{output.text}' }), { text: 'x'.repeat(5000) });
     expect(result?.kind === 'card' ? result.card.title?.length : null).toBe(200);
+  });
+
+  test('the open item is the whole resolved template, absent when it does not fit the item limit or nothing resolves', () => {
+    const openOf = (item: string, output: { [key: string]: JsonValue }) => {
+      const result = resolveGuestToolCard(ruleFor({ title: '{output.title}', open: { label: 'Open', item } }), { title: 'Task', ...output });
+      return result?.kind === 'card' ? result.card.open : undefined;
+    };
+    expect(openOf('{output.project}:{output.key}', { project: 'web', key: 'a.b:c' })).toEqual({ label: 'Open', value: 'web:a.b:c' });
+    expect(openOf('{output.key}', { key: 'k'.repeat(GUEST_ITEM_TOOL_MAX) })?.value).toHaveLength(GUEST_ITEM_TOOL_MAX);
+    expect(openOf('{output.key}', { key: 'k'.repeat(GUEST_ITEM_TOOL_MAX + 1) })).toBeNull();
+    expect(openOf('id:{output.key}', { key: 'k'.repeat(GUEST_ITEM_TOOL_MAX - 2) })).toBeNull();
+    expect(openOf('{output.key}', {})).toBeNull();
+    expect(openOf('{output.key}', { key: { id: 1 } })).toBeNull();
+    expect(openOf('{output.key}', { key: '  ' })).toBeNull();
   });
 
   test('the link reads the guest settings the catalog row carries', () => {

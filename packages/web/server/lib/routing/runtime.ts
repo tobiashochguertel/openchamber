@@ -1,7 +1,7 @@
 import { OpenCode } from '@opencode/client';
 import { z } from 'zod';
 import { AUTO_MODEL_REF, BUILTIN_CATEGORIES, ZEN_JEV_PROMOTION_ACTIVE, isAutoModel } from './defaults.js';
-import { createRoutingStore, parseEffectiveConfig } from './store.js';
+import { createRoutingStore, geminiModelSchema, parseEffectiveConfig } from './store.js';
 import { buildPermissionRequest, buildProbeRequest, buildRoutingRequest, createJevClient, decidePermission, decideRouting, isProbeAnswer } from './jev.js';
 import { jsonObjectSchema, safetyActionFor } from './safety-action.js';
 import type { SafetyAction, ToolCallInput } from './safety-action.js';
@@ -97,6 +97,7 @@ const customEndpointInputSchema = z.object({
   url: z.string().trim().min(1).max(2000),
   model: z.string().trim().min(1).max(200),
   key: z.string().trim().max(4000).nullable().optional(),
+  format: z.literal('decisions').nullable().optional(),
 });
 
 const toModelRef = (model: RoutingModel, variant: string | null) => {
@@ -153,6 +154,7 @@ export function createRoutingRuntime({
   readSessionAgent = null,
   isSessionWarm = () => false,
   readToolCall = null,
+  afterAgentSwitch = null,
   now = Date.now,
 }: RoutingRuntimeOptions) {
   const hookDecisions = new Map<string, { at: number; result: Promise<HookPermissionVerdict> }>();
@@ -171,16 +173,17 @@ export function createRoutingRuntime({
   const enabledCategories = (config: RoutingConfig) => config.categories.filter((category) => category.enabled);
 
   const resolveAccess = async () => {
-    const [typesafeKey, stored, savedEndpoint, ownGeminiKey] = await Promise.all([
+    const [typesafeKey, stored, savedEndpoint, ownGeminiKey, geminiModel] = await Promise.all([
       store.readToken(),
       store.readClassifierSource(),
       store.readCustomEndpoint(),
       store.readGeminiKey().then(usableGeminiKey),
+      store.readGeminiModel(),
     ]);
     const pinned = readPinnedEndpoint();
     const customEndpoint = pinned ?? savedEndpoint;
     const providerKeys = await readProviderKeys();
-    const keys = { typesafeKey, customEndpoint, ...providerKeys, geminiKey: ownGeminiKey ?? providerKeys.geminiKey ?? null };
+    const keys = { typesafeKey, customEndpoint, ...providerKeys, geminiKey: ownGeminiKey ?? providerKeys.geminiKey ?? null, geminiModel };
     const selected = !enterpriseMode() ? stored : pinned && stored !== 'off' ? 'custom' : 'off';
     const classifier = resolveClassifier({ selected, ...keys, zenPromotionActive });
     const source = classifier.effective;
@@ -190,13 +193,21 @@ export function createRoutingRuntime({
         ? keys.geminiKey ? classifierEndpoint(source, { ...keys, geminiKey: keys.geminiKey }) : null
         : source ? classifierEndpoint(source, keys) : null;
     return {
-      classifier, endpoint, tokenPresent: Boolean(typesafeKey), geminiKeyPresent: Boolean(ownGeminiKey), customEndpoint, pinned: pinned !== null,
+      classifier, endpoint, tokenPresent: Boolean(typesafeKey), geminiKeyPresent: Boolean(ownGeminiKey), geminiModel, customEndpoint, pinned: pinned !== null,
     };
   };
 
-  const describeCustomEndpoint = (endpoint: CustomEndpoint | null, pinned: boolean): PublicCustomEndpoint | null => (endpoint
-    ? { url: endpoint.url, model: endpoint.model, keyPresent: Boolean(endpoint.key), pinned }
-    : null);
+  const describeCustomEndpoint = (endpoint: CustomEndpoint | null, pinned: boolean): PublicCustomEndpoint | null => {
+    if (!endpoint) return null;
+    const described: PublicCustomEndpoint = {
+      url: endpoint.url,
+      model: endpoint.model,
+      keyPresent: Boolean(endpoint.key),
+      pinned,
+    };
+    if (endpoint.format) described.format = endpoint.format;
+    return described;
+  };
 
   const pinnedEndpointError = () => Object.assign(
     new Error('The custom endpoint is set by your administrator and cannot be changed here'),
@@ -213,6 +224,7 @@ export function createRoutingRuntime({
       jevAvailable,
       tokenPresent: access.tokenPresent,
       geminiKeyPresent: access.geminiKeyPresent,
+      geminiModel: access.geminiModel,
       customEndpoint: describeCustomEndpoint(access.customEndpoint, access.pinned),
       enterpriseMode: enterpriseMode(),
       jevSource: access.classifier.effective === 'typesafe' ? 'typesafe' : 'zen-free',
@@ -287,18 +299,20 @@ export function createRoutingRuntime({
     agentBodySchema.safeParse(await openCodeClient(directory).session.get({ sessionID: sessionId })).data?.agent ?? null
   ));
 
-  const agentForSend = async ({ sessionId, directory, categoryAgent, composerAgent }: SessionScope & { categoryAgent: string | null; composerAgent: string | null }) => {
+  const agentForSend = async ({ sessionId, directory, categoryAgent, composerAgent, checkAgent }: SessionScope & { categoryAgent: string | null; composerAgent: string | null; checkAgent: AutoSelectionInput['checkAgent'] }) => {
+    const sending = async (agent: string | null) => { await checkAgent?.(agent); return agent; };
     const routed = routedAgents.get(sessionId);
-    if (!sessionId || (!categoryAgent && !routed)) return categoryAgent || composerAgent;
+    if (!sessionId || (!categoryAgent && !routed)) return sending(categoryAgent || composerAgent);
     let current;
     try {
       current = await readAgent({ sessionId, directory });
     } catch (error) {
       console.warn('[routing] session agent unavailable, leaving it as it is:', errorMessage(error));
-      return categoryAgent || composerAgent;
+      return sending(categoryAgent || composerAgent);
     }
     const stillRouted = routed && routed.agent === current;
     if (categoryAgent) {
+      await sending(categoryAgent);
       const previous = stillRouted ? routed.previous : current;
       routedAgents.delete(sessionId);
       if (previous && previous !== categoryAgent) {
@@ -311,10 +325,11 @@ export function createRoutingRuntime({
       return categoryAgent;
     }
     if (!stillRouted || (composerAgent && composerAgent !== routed.agent)) {
+      await sending(composerAgent);
       routedAgents.delete(sessionId);
       return composerAgent;
     }
-    return routed.previous;
+    return sending(routed.previous);
   };
 
   const readCatalog = listCatalogModels
@@ -345,7 +360,7 @@ export function createRoutingRuntime({
     };
   };
 
-  const resolveAutoSelection = async ({ sessionId, directory, model, agent, requestText }: AutoSelectionInput) => {
+  const resolveAutoSelection = async ({ sessionId, directory, model, agent, requestText, checkAgent }: AutoSelectionInput) => {
     if (!isAutoModel(model)) return null;
     const state = await describe();
     const config = state.config;
@@ -390,7 +405,7 @@ export function createRoutingRuntime({
     }
     selection = await withKnownVariant(selection, directory);
     const sendAgent = await agentForSend({
-      sessionId, directory, categoryAgent: selection.decision.agent, composerAgent: agent ?? null,
+      sessionId, directory, categoryAgent: selection.decision.agent, composerAgent: agent ?? null, checkAgent,
     });
     const completeDecision = Object.assign(decision, selection.decision);
     broadcast('openchamber:routing.decision', completeDecision);
@@ -431,6 +446,7 @@ export function createRoutingRuntime({
     });
     if (!resolved) return null;
     await applySessionSelection(sessionId, directory, resolved);
+    if (resolved.agent && directory) await afterAgentSwitch?.(sessionId, directory);
     return resolved.decision;
   };
 
@@ -447,13 +463,13 @@ export function createRoutingRuntime({
   });
 
   const classifyHookAction = async (action: SafetyAction): Promise<HookPermissionVerdict> => {
-    const [config, access] = await Promise.all([store.readConfig(), resolveAccess()]);
-    if (!access.endpoint) return { effect: 'ask', reason: 'unavailable', kind: null };
-    const { answers } = await jev.ask(buildPermissionRequest(action), access.endpoint);
-    const verdict = decidePermission(answers, { threshold: config.safetyNet.threshold });
+    const { endpoint } = await resolveAccess();
+    if (!endpoint) return { effect: 'ask', reason: 'unavailable', kind: null };
+    const { answers } = await jev.ask(buildPermissionRequest(action), endpoint);
+    const verdict = decidePermission(answers);
     return verdict.hold
-      ? { effect: 'ask', reason: 'classifier', kind: verdict.kind, score: verdict.score, message: holdMessage(verdict.kind) }
-      : { effect: 'allow', reason: 'classifier', kind: verdict.kind, score: verdict.score };
+      ? { effect: 'ask', reason: 'classifier', kind: verdict.kind, category: verdict.category, message: holdMessage(verdict.kind) }
+      : { effect: 'allow', reason: 'classifier', kind: null, category: verdict.category };
   };
 
   const evaluateHookPermission = async (event: HookPermissionEvent): Promise<HookPermissionVerdict> => {
@@ -519,6 +535,14 @@ export function createRoutingRuntime({
     return publishUpdated();
   };
 
+  const setGeminiModel = async (model: JsonValue | undefined) => {
+    if (enterpriseMode()) throw Object.assign(new Error(ENTERPRISE_MODE_ERROR), { status: 403 });
+    const parsed = geminiModelSchema.safeParse(model);
+    if (!parsed.success) throw Object.assign(new Error('Choose Gemini Decision 1 or Gemini Decision 2'), { status: 400 });
+    await store.writeGeminiModel(parsed.data);
+    return publishUpdated();
+  };
+
   const setGeminiKey = async (key: JsonValue | undefined) => {
     const parsed = geminiKeySchema.safeParse(key);
     if (!parsed.success) throw Object.assign(new Error('A Gemini API key is required, without spaces or control characters'), { status: 400 });
@@ -542,17 +566,28 @@ export function createRoutingRuntime({
     return publishUpdated();
   };
 
+  const parseCustomEndpointInput = (input: CustomEndpointInput) => {
+    const parsed = customEndpointInputSchema.safeParse(input);
+    if (!parsed.success) {
+      const message = parsed.error.issues[0]?.path[0] === 'format'
+        ? 'Unknown endpoint format'
+        : 'A URL and a model are required';
+      throw Object.assign(new Error(message), { status: 400 });
+    }
+    return parsed.data;
+  };
+
   const setCustomEndpoint = async (input: CustomEndpointInput) => {
     if (readPinnedEndpoint()) throw pinnedEndpointError();
     if (enterpriseMode()) throw Object.assign(new Error(ENTERPRISE_MODE_ERROR), { status: 403 });
-    const parsed = customEndpointInputSchema.safeParse(input);
-    if (!parsed.success) throw Object.assign(new Error('A URL and a model are required'), { status: 400 });
-    const { model, key } = parsed.data;
-    const url = parseCustomEndpointUrl(parsed.data.url);
+    const { url: rawUrl, model, key, format } = parseCustomEndpointInput(input);
+    const url = parseCustomEndpointUrl(rawUrl);
     const keepKey = key === undefined || key === '';
-    const savedKey = keepKey ? (await store.readCustomEndpoint())?.key : key;
+    const previous = keepKey ? await store.readCustomEndpoint() : null;
+    const savedKey = previous?.url === url ? previous.key : key;
     const endpoint: CustomEndpoint = { url, model };
     if (savedKey) endpoint.key = savedKey;
+    if (format) endpoint.format = format;
     await store.writeCustomEndpoint(endpoint);
     if (key !== null) await store.writeClassifierSource('custom');
     return publishUpdated();
@@ -564,21 +599,28 @@ export function createRoutingRuntime({
     return publishUpdated();
   };
 
-  const testClassifier = async (draft?: CustomEndpointInput) => {
+  const testClassifier = async (draft?: CustomEndpointInput, savedCustom = false) => {
     let source;
     let endpoint;
     if (draft !== undefined) {
       if (readPinnedEndpoint()) throw pinnedEndpointError();
       if (enterpriseMode()) throw Object.assign(new Error(ENTERPRISE_MODE_ERROR), { status: 403 });
-      const parsed = customEndpointInputSchema.safeParse(draft);
-      if (!parsed.success) throw Object.assign(new Error('A URL and a model are required'), { status: 400 });
-      const key = parsed.data.key || (await store.readCustomEndpoint())?.key;
+      const parsed = parseCustomEndpointInput(draft);
       source = 'custom';
-      const customEndpoint: CustomEndpoint = { url: parseCustomEndpointUrl(parsed.data.url), model: parsed.data.model };
+      const customEndpoint: CustomEndpoint = { url: parseCustomEndpointUrl(parsed.url), model: parsed.model };
+      const previous = parsed.key === null || parsed.key ? null : await store.readCustomEndpoint();
+      const key = parsed.key || (previous?.url === customEndpoint.url ? previous.key : undefined);
       if (key) customEndpoint.key = key;
+      if (parsed.format) customEndpoint.format = parsed.format;
       endpoint = classifierEndpoint('custom', {
         customEndpoint,
       });
+    } else if (savedCustom) {
+      const pinned = readPinnedEndpoint();
+      if (enterpriseMode() && !pinned) throw Object.assign(new Error(ENTERPRISE_MODE_ERROR), { status: 403 });
+      const customEndpoint = pinned ?? await store.readCustomEndpoint();
+      source = 'custom';
+      endpoint = customEndpoint ? classifierEndpoint('custom', { customEndpoint }) : null;
     } else {
       const access = await resolveAccess();
       source = access.classifier.effective;
@@ -616,6 +658,7 @@ export function createRoutingRuntime({
     setToken,
     clearToken,
     setGeminiKey,
+    setGeminiModel,
     clearGeminiKey,
     setClassifierSource,
     setCustomEndpoint,

@@ -12,7 +12,7 @@ import { selectConfigAgentsForDirectory, useConfigStore } from '@/stores/useConf
 import { useUIStore } from '@/stores/useUIStore';
 import { useDeviceInfo } from '@/lib/device';
 import { cn } from '@/lib/utils';
-import { dropdownTriggerVariants } from '@/components/ui/dropdown-trigger';
+import { dropdownTriggerVariants, INLINE_DROPDOWN_TRIGGER_CLASS } from '@/components/ui/dropdown-trigger';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import { MobileSheetRow } from '@/components/ui/MobileSheetList';
 import { Icon } from "@/components/icon/Icon";
@@ -28,7 +28,8 @@ interface AgentSelectorProps {
     className?: string;
     filter?: (agent: Agent) => boolean;
     dropdownPortalToBody?: boolean;
-    directory?: string;
+    directory?: string | null;
+    loadFailed?: boolean;
 }
 
 export const AgentSelector: React.FC<AgentSelectorProps> = ({
@@ -38,10 +39,13 @@ export const AgentSelector: React.FC<AgentSelectorProps> = ({
     filter,
     dropdownPortalToBody = false,
     directory,
+    loadFailed = false,
 }) => {
     const { t } = useI18n();
     const getAgentColor = useAgentColors();
-    const { isReady, isUnavailable } = useOpenCodeReadiness('agents', directory, true);
+    const readiness = useOpenCodeReadiness('agents', directory, true);
+    const isReady = readiness.isReady;
+    const isUnavailable = readiness.isUnavailable || loadFailed;
     const configAgents = useConfigStore((state) => selectConfigAgentsForDirectory(state, directory));
     const agentsStoreAgents = useAgentsStore((state) => state.agents);
     const loadAgentsStore = useAgentsStore((state) => state.loadAgents);
@@ -52,7 +56,7 @@ export const AgentSelector: React.FC<AgentSelectorProps> = ({
         return Array.isArray(agentsStoreAgents) ? agentsStoreAgents : [];
     }, [configAgents, agentsStoreAgents, directory]);
     const selectedAgent = rawAgents.find((agent) => agent.name === agentName);
-    const selectedAgentLabel = selectedAgent ? agentLabel(selectedAgent) : agentName;
+    const selectedAgentLabel = selectedAgent ? agentLabel(selectedAgent, t) : agentName;
     const agents = React.useMemo(() => {
         const visible = filterVisibleAgents(rawAgents);
         return filter ? visible.filter(filter) : visible;
@@ -106,7 +110,7 @@ export const AgentSelector: React.FC<AgentSelectorProps> = ({
                             closeMobilePanel();
                         }}
                     >
-                        {agentLabel(agent)}
+                        {agentLabel(agent, t)}
                     </MobileSheetRow>
                 ))}
             </MobileOverlayPanel>
@@ -162,13 +166,15 @@ export const AgentSelector: React.FC<AgentSelectorProps> = ({
                     <span className="typography-meta font-medium whitespace-nowrap text-muted-foreground">
                         {selectedAgentLabel || (isUnavailable ? t('common.unavailable') : t('common.loading'))}
                     </span>
+                    <Icon name="arrow-down-s" className="size-4 flex-shrink-0 text-muted-foreground" />
                 </div>
             ) : (
                 <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                         <button type="button" className={cn(
                             className,
-                            'inline-grid h-8 w-max max-w-full min-w-0 grid-flow-col auto-cols-max items-center gap-1.5 rounded-md border-0 bg-transparent dark:bg-transparent px-1.5 -ms-1.5 shadow-none cursor-pointer select-none transition-colors hover:bg-interactive-hover/50',
+                            INLINE_DROPDOWN_TRIGGER_CLASS,
+                            'gap-1.5 px-1.5 -ms-1.5 cursor-pointer hover:bg-interactive-hover/50',
                         )}>
                             <Icon
                                 name="ai-agent"
@@ -178,6 +184,7 @@ export const AgentSelector: React.FC<AgentSelectorProps> = ({
                             <span className={cn('typography-meta max-w-[min(48vw,16rem)] truncate text-start font-medium', agentName ? 'text-foreground' : 'text-muted-foreground')}>
                                 {selectedAgentLabel || t('settings.commands.agentSelector.notSelected')}
                             </span>
+                            <Icon name="arrow-down-s" className="size-4 flex-shrink-0 text-muted-foreground" />
                         </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent className="max-w-[300px]" portalToBody={dropdownPortalToBody}>
@@ -194,7 +201,7 @@ export const AgentSelector: React.FC<AgentSelectorProps> = ({
                                 onSelect={() => handleAgentChange(agent.name)}
                             >
                                  <span aria-hidden="true" className="h-1 w-1 flex-shrink-0 rounded-full" style={{ background: getAgentColor(agent.name).color }} />
-                                <span className="font-medium flex-1 truncate">{agentLabel(agent)}</span>
+                                <span className="font-medium flex-1 truncate">{agentLabel(agent, t)}</span>
                                 {agent.name === agentName ? <Icon name="check" className="size-4 flex-shrink-0 text-inherit" /> : null}
                             </DropdownMenuItem>
                         ))}

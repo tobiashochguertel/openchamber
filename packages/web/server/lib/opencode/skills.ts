@@ -1,3 +1,18 @@
+import {
+  ensureProjectSkillDir,
+  getProjectSkillDir,
+  getProjectSkillPath,
+  getUserSkillDir,
+  getUserSkillPath,
+  getClaudeSkillDir,
+  getClaudeSkillPath,
+  getUserClaudeSkillDir,
+  getUserClaudeSkillPath,
+  getUserAgentsSkillDir,
+  getUserAgentsSkillPath,
+  getProjectAgentsSkillDir,
+  getProjectAgentsSkillPath,
+} from './skill-paths.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -12,8 +27,9 @@ import {
   isPlainObject,
 } from './config-files.js';
 import { parseMdFile, parseMdFileAsync, writeMdFile } from './markdown-files.js';
+import { removeSkillDirectories } from '../skills-catalog/installed-skill-files.js';
+import { selectedSkillDirectory } from './skill-deletion.js';
 import { isString } from '../shared/guards.js';
-import type { MarkdownDocument } from './markdown-files.js';
 import type { DiscoveredSkill, SkillSupportingFile } from './skill-files.js';
 import {
   walkSkillMdFiles,
@@ -31,8 +47,7 @@ type Scope = DiscoveredSkill['scope'];
 type Source = DiscoveredSkill['source'];
 type Directory = string | null;
 export interface ListedSkill extends DiscoveredSkill { id?: string; content?: string }
-export type ParsedSkillFiles = Map<string, MarkdownDocument | null>;
-interface SkillLocation { scope: Scope; source: Source }
+interface SkillLocation { scope: Scope; source: Source; installationId?: string | undefined }
 interface SkillSelection { scope: Scope | null; path: string | null; source: Source | null }
 type MarkdownFields = { name?: unknown; description?: unknown; metadata?: unknown; 'disable-model-invocation'?: unknown };
 interface SkillConfig extends MarkdownFields {
@@ -42,7 +57,6 @@ interface SkillConfig extends MarkdownFields {
   supportingFiles?: unknown;
   disableModelInvocation?: unknown;
 }
-interface SkillSourceOptions { includeSupportingFiles?: boolean; parsedFiles?: ParsedSkillFiles }
 interface FoundSkillFile {
   exists: boolean | null;
   path: string | null;
@@ -73,74 +87,6 @@ const hasSkillPaths = (value: unknown): value is { paths?: unknown } => value !=
 const isMutableFrontmatter = (value: unknown): value is Record<string, unknown> =>
   value !== null && (typeof value === 'object' || typeof value === 'function');
 const isUnknownList = (value: unknown): value is readonly unknown[] => Array.isArray(value);
-
-function ensureProjectSkillDir(workingDirectory: string) {
-  const projectSkillDir = path.join(workingDirectory, '.opencode', 'skills');
-  if (!fs.existsSync(projectSkillDir)) {
-    fs.mkdirSync(projectSkillDir, { recursive: true });
-  }
-  return projectSkillDir;
-}
-
-function getProjectSkillDir(workingDirectory: string, skillName: string) {
-  const pluralPath = path.join(workingDirectory, '.opencode', 'skills', skillName);
-  const legacyPath = path.join(workingDirectory, '.opencode', 'skill', skillName);
-  if (fs.existsSync(legacyPath) && !fs.existsSync(pluralPath)) return legacyPath;
-  return pluralPath;
-}
-
-async function getProjectSkillPath(workingDirectory: string, skillName: string) {
-  const pluralPath = path.join(workingDirectory, '.opencode', 'skills', skillName, 'SKILL.md');
-  const legacyPath = path.join(workingDirectory, '.opencode', 'skill', skillName, 'SKILL.md');
-  if (await pathExists(legacyPath) && !(await pathExists(pluralPath))) return legacyPath;
-  return pluralPath;
-}
-
-function getUserSkillDir(skillName: string) {
-  const pluralPath = path.join(SKILL_DIR, skillName);
-  const legacyPath = path.join(OPENCODE_CONFIG_DIR, 'skill', skillName);
-  if (fs.existsSync(legacyPath) && !fs.existsSync(pluralPath)) return legacyPath;
-  return pluralPath;
-}
-
-async function getUserSkillPath(skillName: string) {
-  const pluralPath = path.join(SKILL_DIR, skillName, 'SKILL.md');
-  const legacyPath = path.join(OPENCODE_CONFIG_DIR, 'skill', skillName, 'SKILL.md');
-  if (await pathExists(legacyPath) && !(await pathExists(pluralPath))) return legacyPath;
-  return pluralPath;
-}
-
-function getClaudeSkillDir(workingDirectory: string, skillName: string) {
-  return path.join(workingDirectory, '.claude', 'skills', skillName);
-}
-
-function getClaudeSkillPath(workingDirectory: string, skillName: string) {
-  return path.join(getClaudeSkillDir(workingDirectory, skillName), 'SKILL.md');
-}
-
-function getUserClaudeSkillDir(skillName: string) {
-  return path.join(os.homedir(), '.claude', 'skills', skillName);
-}
-
-function getUserClaudeSkillPath(skillName: string) {
-  return path.join(getUserClaudeSkillDir(skillName), 'SKILL.md');
-}
-
-function getUserAgentsSkillDir(skillName: string) {
-  return path.join(os.homedir(), '.agents', 'skills', skillName);
-}
-
-function getUserAgentsSkillPath(skillName: string) {
-  return path.join(getUserAgentsSkillDir(skillName), 'SKILL.md');
-}
-
-function getProjectAgentsSkillDir(workingDirectory: string, skillName: string) {
-  return path.join(workingDirectory, '.agents', 'skills', skillName);
-}
-
-function getProjectAgentsSkillPath(workingDirectory: string, skillName: string) {
-  return path.join(getProjectAgentsSkillDir(workingDirectory, skillName), 'SKILL.md');
-}
 
 async function getSkillScope(skillName: string, workingDirectory: Directory): Promise<SkillSelection> {
   const discovered = (await discoverSkills(workingDirectory)).find((skill) => skill.name === skillName);
@@ -178,7 +124,7 @@ async function getSkillScope(skillName: string, workingDirectory: Directory): Pr
   return { scope: null, path: null, source: null };
 }
 
-async function discoverSkills(workingDirectory: Directory, { parsedFiles = new Map() }: Pick<SkillSourceOptions, 'parsedFiles'> = {}) {
+async function discoverSkills(workingDirectory: Directory) {
   const skills = new Map<string, ListedSkill>();
 
   const walkedRoots = new Map<string, ReturnType<typeof walkSkillMdFiles>>();
@@ -192,10 +138,7 @@ async function discoverSkills(workingDirectory: Directory, { parsedFiles = new M
   };
   const addSkills = async (root: string, scope: Scope, source: Source) => {
     for (const skillMdPath of await walkRoot(root)) {
-      if (!parsedFiles.has(skillMdPath)) {
-        parsedFiles.set(skillMdPath, await parseMdFileAsync(skillMdPath).catch(() => null));
-      }
-      addSkillFromMdFile(skills, skillMdPath, parsedFiles.get(skillMdPath), scope, source);
+      addSkillFromMdFile(skills, skillMdPath, await parseMdFileAsync(skillMdPath).catch(() => null), scope, source);
     }
   };
 
@@ -336,7 +279,7 @@ function applyModelInvocation(frontmatter: MarkdownFields, disabled: boolean) {
   }
 }
 
-async function getSkillSources(skillName: string, workingDirectory: Directory, discoveredSkill: ListedSkill | null = null, { includeSupportingFiles = true, parsedFiles = new Map() }: SkillSourceOptions = {}): Promise<SkillSources> {
+async function getSkillSources(skillName: string, workingDirectory: Directory, discoveredSkill: ListedSkill | null = null): Promise<SkillSources> {
   const isReadableFile = async (filePath: string | null) => {
     if (!filePath) return false;
     try {
@@ -367,7 +310,7 @@ async function getSkillSources(skillName: string, workingDirectory: Directory, d
 
   const matchedDiscovered = discoveredSkill && discoveredSkill.name === skillName
     ? discoveredSkill
-    : (await discoverSkills(workingDirectory, { parsedFiles })).find((skill) => skill.name === skillName);
+    : (await discoverSkills(workingDirectory)).find((skill) => skill.name === skillName);
   const discoveredDescription =
     matchedDiscovered && isString(matchedDiscovered.description)
       ? matchedDiscovered.description
@@ -471,7 +414,7 @@ async function getSkillSources(skillName: string, workingDirectory: Directory, d
   };
 
   if (mdExists && mdDir && mdPath) {
-    const { frontmatter, body } = parsedFiles.get(mdPath) ?? await parseMdFileAsync(mdPath);
+    const { frontmatter, body } = await parseMdFileAsync(mdPath);
     if (!hasMarkdownFields(frontmatter)) throw new TypeError('Cannot read skill frontmatter');
     sources.md.fields = Object.keys(frontmatter);
     sources.md.description = frontmatter.description || '';
@@ -484,9 +427,7 @@ async function getSkillSources(skillName: string, workingDirectory: Directory, d
       sources.md.instructions = '';
     }
   }
-  if (includeSupportingFiles) {
-    sources.md.supportingFiles = mdExists && mdDir ? await listSkillSupportingFiles(mdDir) : [];
-  }
+  sources.md.supportingFiles = mdExists && mdDir ? await listSkillSupportingFiles(mdDir) : [];
 
   return sources;
 }
@@ -504,8 +445,8 @@ function assertValidSkillName(skillName: string) {
   }
 }
 
-let skillWriteQueue: Promise<void> = Promise.resolve();
-function serializeSkillWrite(write: () => Promise<void>) {
+let skillWriteQueue: Promise<unknown> = Promise.resolve();
+function serializeSkillWrite<Result>(write: () => Promise<Result>) {
   const run = skillWriteQueue.then(write, write);
   skillWriteQueue = run.catch(() => {});
   return run;
@@ -676,6 +617,8 @@ async function updateSkillNow<Updates>(skillName: string, updates: Updates, work
 }
 
 function getSkillDirAt(location: SkillLocation, skillName: string, workingDirectory: Directory) {
+  const selected = selectedSkillDirectory(location, skillName, workingDirectory, OPENCODE_CONFIG_DIR);
+  if (selected) return selected;
   if (location.scope === SKILL_SCOPE.USER) {
     if (location.source === 'agents') return getUserAgentsSkillDir(skillName);
     if (location.source === 'claude') return getUserClaudeSkillDir(skillName);
@@ -687,66 +630,18 @@ function getSkillDirAt(location: SkillLocation, skillName: string, workingDirect
   return getProjectSkillDir(workingDirectory, skillName);
 }
 
-function deleteSkill(skillName: string, workingDirectory: Directory, location?: SkillLocation) {
-  if (location) {
-    const dir = getSkillDirAt(location, skillName, workingDirectory);
-    if (!dir || !fs.existsSync(dir)) {
-      throw new Error(`Skill "${skillName}" not found`);
-    }
-    fs.rmSync(dir, { recursive: true, force: true });
-    console.log(`Deleted skill directory: ${dir}`);
-    return;
+function deleteSkill(skillName: string, workingDirectory: Directory, location?: SkillLocation, publish?: () => void) {
+  if (!skillName || path.basename(skillName) !== skillName || skillName === '.' || skillName === '..' || /[\\\0:]/.test(skillName)) {
+    throw new Error('Invalid skill folder name');
   }
-
-  let deleted = false;
-
-  if (workingDirectory) {
-    const projectDir = getProjectSkillDir(workingDirectory, skillName);
-    if (fs.existsSync(projectDir)) {
-      fs.rmSync(projectDir, { recursive: true, force: true });
-      console.log(`Deleted project-level skill directory: ${projectDir}`);
-      deleted = true;
-    }
-    
-    const claudeDir = getClaudeSkillDir(workingDirectory, skillName);
-    if (fs.existsSync(claudeDir)) {
-      fs.rmSync(claudeDir, { recursive: true, force: true });
-      console.log(`Deleted claude-compat skill directory: ${claudeDir}`);
-      deleted = true;
-    }
-
-    const projectAgentsDir = getProjectAgentsSkillDir(workingDirectory, skillName);
-    if (fs.existsSync(projectAgentsDir)) {
-      fs.rmSync(projectAgentsDir, { recursive: true, force: true });
-      console.log(`Deleted project-level agents skill directory: ${projectAgentsDir}`);
-      deleted = true;
-    }
-  }
-
-  const userDir = getUserSkillDir(skillName);
-  if (fs.existsSync(userDir)) {
-    fs.rmSync(userDir, { recursive: true, force: true });
-    console.log(`Deleted user-level skill directory: ${userDir}`);
-    deleted = true;
-  }
-
-  const userAgentsDir = getUserAgentsSkillDir(skillName);
-  if (fs.existsSync(userAgentsDir)) {
-    fs.rmSync(userAgentsDir, { recursive: true, force: true });
-    console.log(`Deleted user-level agents skill directory: ${userAgentsDir}`);
-    deleted = true;
-  }
-
-  const userClaudeDir = getUserClaudeSkillDir(skillName);
-  if (fs.existsSync(userClaudeDir)) {
-    fs.rmSync(userClaudeDir, { recursive: true, force: true });
-    console.log(`Deleted user-level claude skill directory: ${userClaudeDir}`);
-    deleted = true;
-  }
-
-  if (!deleted) {
-    throw new Error(`Skill "${skillName}" not found`);
-  }
+  const all = (['project', 'user'] as const).flatMap((scope) =>
+    (['opencode', 'claude', 'agents'] as const).map((source) => ({ scope, source })));
+  const directories = [...new Set((location ? [location] : all)
+    .map((where) => getSkillDirAt(where, skillName, workingDirectory))
+    .filter((directory): directory is string => directory !== null && fs.existsSync(directory)))];
+  if (!directories.length) throw new Error(`Skill "${skillName}" not found`);
+  if (publish) removeSkillDirectories(directories, publish);
+  else for (const directory of directories) fs.rmSync(directory, { recursive: true, force: true });
 }
 
 function isPathInside(candidatePath: string, parentPath: string) {
@@ -878,6 +773,8 @@ async function renameSkillNow(oldName: string, newName: string, workingDirectory
 }
 
 export {
+  getSkillDirAt,
+  serializeSkillWrite,
   getSkillSources,
   discoverSkills,
   mergeDiscoveredSkills,

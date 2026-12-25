@@ -6,28 +6,12 @@ import { getRuntimeApiBaseUrl, getRuntimeKey, isSshForwardedRuntime } from '@/li
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { isVSCodeBootstrapPresent } from '@/lib/vscodeBootstrap';
 import { isUpdateChannel, type UpdateChannel } from '@/lib/updateChannel';
+import { getElectronPlatform, getElectronRuntime, isElectronShell } from '@/lib/desktopRuntime';
 
-export type UpdateInfo = {
-  available: boolean;
-  downloaded?: boolean;
-  version?: string;
-  currentVersion: string;
-  body?: string;
-  date?: string;
-  releaseUrl?: string;
-  downloadUrl?: string;
-  nextSuggestedCheckInSec?: number;
-  packageManager?: string;
-  updateCommand?: string;
-  installBlocked?: 'service-manager' | 'manual-install' | 'desktop-host' | 'opencode-version';
-  requiredOpenCodeVersion?: string;
-  openCodeVersion?: string;
-};
+export { isElectronShell } from '@/lib/desktopRuntime';
 
-export type UpdateProgress = {
-  downloaded: number;
-  total?: number;
-};
+import { transferSchema, type UpdateInfo, type UpdateProgress } from './desktop-update-info';
+export type { DesktopTransfer, UpdateInfo, UpdateProgress } from './desktop-update-info';
 
 export type { SkillCatalogConfig } from '@/lib/settings/parsers';
 
@@ -57,29 +41,9 @@ type DesktopBridgeGlobal = {
   ) => Promise<() => void>;
 };
 
-type ElectronRuntimeGlobal = {
-  runtime?: string;
-  arch?: string;
-  trayEnabled?: boolean;
-  nativeFrame?: boolean;
-};
-
-const getElectronRuntime = (): ElectronRuntimeGlobal | null => {
-  if (typeof window === 'undefined') return null;
-  return (window as unknown as { __OPENCHAMBER_ELECTRON__?: ElectronRuntimeGlobal }).__OPENCHAMBER_ELECTRON__ ?? null;
-};
-
 export const getDesktopBridge = (): DesktopBridgeGlobal | null => {
   if (typeof window === 'undefined') return null;
   return (window as unknown as { __OPENCHAMBER_DESKTOP__?: DesktopBridgeGlobal }).__OPENCHAMBER_DESKTOP__ ?? null;
-};
-
-export const isElectronShell = (): boolean => getElectronRuntime()?.runtime === 'electron';
-
-const getElectronPlatform = (): string | null => {
-  if (typeof window === 'undefined') return null;
-  const platform = (window as unknown as { __OPENCHAMBER_PLATFORM__?: string }).__OPENCHAMBER_PLATFORM__;
-  return typeof platform === 'string' ? platform : null;
 };
 
 export const DEFAULT_DESKTOP_WINDOW_CONTROLS_POSITION: DesktopWindowControlsPosition = 'right';
@@ -155,11 +119,6 @@ export const invokeDesktop = async <T = unknown>(command: string, args?: Record<
   return bridge.invoke(command, args ?? {}) as Promise<T>;
 };
 
-export const clearDesktopSessionNotifications = (sessionId: string): void => {
-  if (getElectronPlatform() !== 'darwin' || !canUseElectronDesktopIPC()) return;
-  void invokeDesktop('desktop_clear_session_notifications', { sessionId }).catch(() => {});
-};
-
 export const getMiniChatRuntimeArgs = (): { apiBaseUrl: string; clientToken: string | null; runtimeKey: string } => ({
   apiBaseUrl: getRuntimeApiBaseUrl(),
   clientToken: getRuntimeBearerTokenSync(),
@@ -182,16 +141,19 @@ type LaunchAtLoginStatus = {
   enabled: boolean;
 };
 
-type KeepAwakeStatus = {
-  supported: boolean;
-  enabled: boolean;
-  active: boolean;
-};
-
 type MinimizeToTrayStatus = {
   supported: boolean;
   enabled: boolean;
 };
+
+export const DESKTOP_KEEP_AWAKE_MODES = ['off', 'working', 'plugged', 'working-or-plugged', 'always'] as const;
+const keepAwakeModeSchema = z.enum(DESKTOP_KEEP_AWAKE_MODES);
+export type DesktopKeepAwakeMode = z.infer<typeof keepAwakeModeSchema>;
+const keepAwakeStatusSchema = z.object({
+  supportsPowerSource: z.boolean(), supported: z.boolean(), mode: keepAwakeModeSchema, active: z.boolean(),
+});
+type KeepAwakeStatus = z.infer<typeof keepAwakeStatusSchema>;
+export const isDesktopKeepAwakeMode = (value: unknown): value is DesktopKeepAwakeMode => keepAwakeModeSchema.safeParse(value).success;
 
 export const getDesktopLaunchAtLogin = async (): Promise<LaunchAtLoginStatus | null> => {
   if (!canUseElectronDesktopIPC() || !isDesktopLocalOriginActive()) {
@@ -379,39 +341,29 @@ export const setDesktopQuakeModeShortcut = (combo: string | null): Promise<Quake
 export const setDesktopQuakeModeHeight = (heightFraction: number): Promise<QuakeModeStatus | null> =>
   invokeQuakeMode('desktop_set_quake_mode_height', { heightFraction }, 'Failed to set Quake Mode height');
 
-export const getDesktopKeepAwake = async (): Promise<KeepAwakeStatus | null> => {
+const invokeKeepAwake = async (
+  command: 'desktop_get_keep_awake' | 'desktop_set_keep_awake',
+  args: Record<string, string>,
+  failureMessage: string,
+): Promise<KeepAwakeStatus | null> => {
   if (!canUseElectronDesktopIPC() || !isDesktopLocalOriginActive()) {
     return null;
   }
 
   try {
-    const result = await invokeDesktop<KeepAwakeStatus>('desktop_get_keep_awake');
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean' || typeof result.active !== 'boolean') {
-      return null;
-    }
-    return result;
+    const result = keepAwakeStatusSchema.safeParse(await invokeDesktop(command, args));
+    return result.success ? result.data : null;
   } catch (error) {
-    console.warn('Failed to get keep awake status', error);
+    console.warn(failureMessage, error);
     return null;
   }
 };
 
-export const setDesktopKeepAwake = async (enabled: boolean): Promise<KeepAwakeStatus | null> => {
-  if (!canUseElectronDesktopIPC() || !isDesktopLocalOriginActive()) {
-    return null;
-  }
+export const getDesktopKeepAwake = (): Promise<KeepAwakeStatus | null> =>
+  invokeKeepAwake('desktop_get_keep_awake', {}, 'Failed to get keep awake status');
 
-  try {
-    const result = await invokeDesktop<KeepAwakeStatus>('desktop_set_keep_awake', { enabled });
-    if (!result || typeof result.supported !== 'boolean' || typeof result.enabled !== 'boolean' || typeof result.active !== 'boolean') {
-      return null;
-    }
-    return result;
-  } catch (error) {
-    console.warn('Failed to set keep awake status', error);
-    return null;
-  }
-};
+export const setDesktopKeepAwake = (mode: DesktopKeepAwakeMode): Promise<KeepAwakeStatus | null> =>
+  invokeKeepAwake('desktop_set_keep_awake', { mode }, 'Failed to set keep awake status');
 
 const normalizeOrigin = (raw: string): string | null => {
   const trimmed = raw.trim();
@@ -743,7 +695,8 @@ export const checkForDesktopUpdates = async (): Promise<UpdateInfo | null> => {
     return null;
   }
 
-  return invokeDesktop<UpdateInfo>('desktop_check_for_updates');
+  const info = await invokeDesktop<UpdateInfo | null>('desktop_check_for_updates');
+  return info && { ...info, deferred: info.deferred === true, transfer: transferSchema.safeParse(info.transfer).data };
 };
 
 export const downloadDesktopUpdate = async (

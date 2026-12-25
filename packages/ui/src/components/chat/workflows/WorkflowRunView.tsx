@@ -4,7 +4,7 @@ import { formatTelemetryDuration } from '@/components/chat/work-status/telemetry
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import { ContextPanelHeaderToolbar } from '@/components/layout/contextPanelHeaderSlot';
-import { useToolbarFit } from '@/components/views/useDiffToolbarFit';
+import { PanelViewHeader } from '@/components/layout/PanelViewHeader';
 import { ButtonTooltip } from '@/components/ui/action-toolbar';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -38,10 +38,6 @@ const TABS: readonly { id: Tab; icon: IconName; labelKey: I18nKey; tooltipKey: I
   { id: 'script', icon: 'code-sslash', labelKey: 'workflows.panel.view.script', tooltipKey: 'contextTooltips.workspace.workflow.view.script' },
 ];
 
-const HEADER_FIT = {
-  steps: ['data-workflows-header-compact', 'data-workflows-header-tight', 'data-workflows-header-narrow'],
-} as const;
-
 const firstTab = (run: WorkflowRun): Tab => (run.state === 'completed' ? 'result' : 'progress');
 
 const RunActions: React.FC<{ run: WorkflowRun; onRunAgain: () => void }> = ({ run, onRunAgain }) => {
@@ -59,13 +55,13 @@ const RunActions: React.FC<{ run: WorkflowRun; onRunAgain: () => void }> = ({ ru
   if (run.state === 'awaiting-approval') {
     return (
       <>
-        {action('chat.workflow.action.run', 'contextTooltips.workspace.workflow.approve', 'play', () => act(run.id, 'approve'), 'default')}
-        {action('chat.workflow.action.decline', 'contextTooltips.workspace.workflow.decline', 'close', () => act(run.id, 'decline'))}
+        {action('chat.workflow.action.run', 'contextTooltips.workspace.workflow.approve', 'play', () => act(run, 'approve'), 'default')}
+        {action('chat.workflow.action.decline', 'contextTooltips.workspace.workflow.decline', 'close', () => act(run, 'decline'))}
       </>
     );
   }
-  if (run.state === 'running' || run.state === 'waiting') return action('chat.workflow.action.stop', 'contextTooltips.workspace.workflow.stop', 'stop', () => act(run.id, 'stop'));
-  if (canResumeWorkflowRun(run)) return action('chat.workflow.action.resume', 'contextTooltips.workspace.workflow.resume', 'restart', () => act(run.id, 'resume'));
+  if (run.state === 'running' || run.state === 'waiting') return action('chat.workflow.action.stop', 'contextTooltips.workspace.workflow.stop', 'stop', () => act(run, 'stop'));
+  if (canResumeWorkflowRun(run)) return action('chat.workflow.action.resume', 'contextTooltips.workspace.workflow.resume', 'restart', () => act(run, 'resume'));
   return action('workflows.panel.run.again', 'workflows.panel.run.againTooltip', 'refresh', onRunAgain);
 };
 
@@ -82,7 +78,7 @@ const RunMenu: React.FC<{ run: WorkflowRun; onRunAgain: () => void; onOpenOwner:
     });
     if (!confirmed) return;
     try {
-      await deleteWorkflowRun(run.id);
+      await deleteWorkflowRun(run);
       useWorkflowRunsStore.getState().remove(runGroupOf(run), run.id);
     } catch (error) {
       toast.error(t('workflows.panel.delete.failed'), { description: error instanceof Error ? error.message : undefined });
@@ -166,8 +162,6 @@ export const WorkflowRunView: React.FC<RunViewProps> = ({ run, directory, savedD
     setTab(openWorkflowQuestions(run).length > 0 ? 'progress' : firstTab(run));
   }
   const { detail, failed } = useWorkflowRunDetail(run, savedDirectory, tab !== 'progress' || !isWorkflowRunOpen(run));
-  const headerRef = React.useRef<HTMLDivElement | null>(null);
-  useToolbarFit(headerRef, HEADER_FIT);
   const origin = useRunOrigin(titles);
   const timeLabel = useRunTimeLabel();
   const look = workflowRunLook(openWorkflowQuestions(run).length > 0 ? 'waiting' : run.state);
@@ -186,34 +180,13 @@ export const WorkflowRunView: React.FC<RunViewProps> = ({ run, directory, savedD
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ContextPanelHeaderToolbar>
-        <div ref={headerRef} className="workflows-header flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden ps-1 pe-1">
-          {lead}
-          <Icon name={look.icon} className="size-3.5 shrink-0" style={look.color ? { color: look.color } : undefined} aria-label={t(look.labelKey)} />
-          <span className="workflows-header__run-name min-w-24 shrink truncate typography-meta font-medium text-foreground" dir="auto" title={`${run.name}\n${meta}`}>{run.name}</span>
-          {wide ? <span className="min-w-0 shrink-[2] truncate typography-micro text-muted-foreground" dir="auto">{meta}</span> : null}
-          <nav className="ms-1 flex shrink-0 items-center gap-1" aria-label={t('workflows.panel.view.label')}>
-            {TABS.map((entry) => (
-              <Tooltip key={entry.id}>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={() => setTab(entry.id)}
-                    aria-current={entry.id === tab ? 'page' : undefined}
-                    aria-label={t(entry.labelKey)}
-                    className={cn(
-                      'flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 transition-colors',
-                      entry.id === tab ? 'bg-interactive-selection text-interactive-selection-foreground' : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    <Icon name={entry.icon} className="size-3.5 shrink-0" />
-                    {wide ? <span className="workflows-header__label whitespace-nowrap typography-meta">{t(entry.labelKey)}</span> : null}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" sideOffset={6}>{t(entry.tooltipKey)}</TooltipContent>
-              </Tooltip>
-            ))}
-          </nav>
-          <div aria-hidden className="min-w-0 flex-1" />
+        <PanelViewHeader<Tab> tabs={TABS} selected={tab} onSelect={setTab} label={t('workflows.panel.view.label')} showLabels={wide}
+          leading={<>
+            {lead}
+            <Icon name={look.icon} className="size-3.5 shrink-0" style={look.color ? { color: look.color } : undefined} aria-label={t(look.labelKey)} />
+            <span className="workflows-header__run-name min-w-24 shrink truncate typography-meta font-medium text-foreground" dir="auto" title={`${run.name}\n${meta}`}>{run.name}</span>
+            {wide ? <span className="min-w-0 shrink-[2] truncate typography-micro text-muted-foreground" dir="auto">{meta}</span> : null}
+          </>}>
           {wide && openOwner ? (
             <ButtonTooltip label={owner ? ownerLabel(titles(owner)) : ''} side="bottom" className="shrink-0">
               <Button type="button" size="sm" variant="ghost" onClick={openOwner} aria-label={t('workflows.panel.agent.openSession')}>
@@ -224,7 +197,7 @@ export const WorkflowRunView: React.FC<RunViewProps> = ({ run, directory, savedD
           ) : null}
           <RunActions run={run} onRunAgain={runAgain} />
           <RunMenu run={run} onRunAgain={runAgain} onOpenOwner={wide ? null : openOwner} copyText={resultCopyText(detail)} />
-        </div>
+        </PanelViewHeader>
       </ContextPanelHeaderToolbar>
       {wide ? null : <p className="shrink-0 truncate px-3 pt-2 typography-micro text-muted-foreground" dir="auto" title={meta}>{meta}</p>}
       {tab === 'progress' ? (

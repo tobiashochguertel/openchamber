@@ -20,6 +20,8 @@
 		D0A2000000000000000000B1 /* WidgetShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1000000000000000000A1 /* WidgetShared.swift */; };
 		D0A2000000000000000000B2 /* OpenChamberWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1000000000000000000A2 /* OpenChamberWidgets.swift */; };
 		D0A2000000000000000000B3 /* OpenChamberControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1000000000000000000A3 /* OpenChamberControl.swift */; };
+		BEAC00000000000000000004 /* VoiceActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEAC00000000000000000003 /* VoiceActivity.swift */; };
+		BEAC00000000000000000005 /* VoiceActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEAC00000000000000000003 /* VoiceActivity.swift */; };
 		D0A2000000000000000000B4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D0A1000000000000000000A4 /* Assets.xcassets */; };
 		D0A2000000000000000000B5 /* OpenChamberWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = D0A1000000000000000000A7 /* OpenChamberWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D0A2000000000000000000B6 /* OpenChamberControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1000000000000000000A3 /* OpenChamberControl.swift */; };
@@ -35,12 +37,17 @@
 		D0F2000000000000000000B3 /* MobileDevTunnel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0F1000000000000000000A3 /* MobileDevTunnel.swift */; };
 		D0F2000000000000000000B4 /* KeepAwake.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0F1000000000000000000A4 /* KeepAwake.swift */; };
 		D0F2000000000000000000B5 /* PushBanners.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0F1000000000000000000A5 /* PushBanners.swift */; };
+		D0F2000000000000000000B6 /* PushSealDevices.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0F1000000000000000000A6 /* PushSealDevices.swift */; };
+		D0F2000000000000000000BF /* AccountKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0F1000000000000000000AF /* AccountKey.swift */; };
 		E0A2000000000000000000B1 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1000000000000000000A1 /* ShareViewController.swift */; };
 		E0A2000000000000000000B2 /* ShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1000000000000000000A2 /* ShareInbox.swift */; };
 		E0A2000000000000000000B3 /* ShareStrings.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1000000000000000000A3 /* ShareStrings.swift */; };
 		E0A2000000000000000000B4 /* ShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1000000000000000000A2 /* ShareInbox.swift */; };
 		E0A2000000000000000000B5 /* OpenChamberShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = E0A1000000000000000000A7 /* OpenChamberShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E0A2000000000000000000B6 /* SharedFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1000000000000000000A8 /* SharedFiles.swift */; };
+		F0A2000000000000000000B1 /* PictureSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A1000000000000000000A1 /* PictureSave.swift */; };
+		BEAC00000000000000000002 /* VoiceConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEAC00000000000000000001 /* VoiceConversation.swift */; };
+		F0A2000000000000000000B2 /* PictureBytes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A1000000000000000000A2 /* PictureBytes.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -104,6 +111,7 @@
 		D0E1000000000000000000BA /* pl */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = pl; path = pl.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		D0E1000000000000000000BB /* pt-BR */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "pt-BR"; path = "pt-BR.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		D0E1000000000000000000BC /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		D0E1000000000000000000C3 /* it */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = it; path = it.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		D0E1000000000000000000BD /* uk */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = uk; path = uk.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		D0E1000000000000000000BE /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		D0E1000000000000000000BF /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
@@ -114,6 +122,7 @@
 		D0A1000000000000000000A1 /* WidgetShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetShared.swift; sourceTree = "<group>"; };
 		D0A1000000000000000000A2 /* OpenChamberWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenChamberWidgets.swift; sourceTree = "<group>"; };
 		D0A1000000000000000000A3 /* OpenChamberControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenChamberControl.swift; sourceTree = "<group>"; };
+		BEAC00000000000000000003 /* VoiceActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceActivity.swift; sourceTree = "<group>"; };
 		D0A1000000000000000000A4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D0A1000000000000000000A5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		D0A1000000000000000000A6 /* OpenChamberWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OpenChamberWidget.entitlements; sourceTree = "<group>"; };
@@ -131,6 +140,8 @@
 		D0F1000000000000000000A3 /* MobileDevTunnel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileDevTunnel.swift; sourceTree = "<group>"; };
 		D0F1000000000000000000A4 /* KeepAwake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepAwake.swift; sourceTree = "<group>"; };
 		D0F1000000000000000000A5 /* PushBanners.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushBanners.swift; sourceTree = "<group>"; };
+		D0F1000000000000000000A6 /* PushSealDevices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushSealDevices.swift; sourceTree = "<group>"; };
+		D0F1000000000000000000AF /* AccountKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountKey.swift; sourceTree = "<group>"; };
 		FC68EB0AF532CFC21C3344DD /* Pods-App.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.debug.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig"; sourceTree = "<group>"; };
 		E0A1000000000000000000A1 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		E0A1000000000000000000A2 /* ShareInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareInbox.swift; sourceTree = "<group>"; };
@@ -139,6 +150,9 @@
 		E0A1000000000000000000A5 /* OpenChamberShare.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OpenChamberShare.entitlements; sourceTree = "<group>"; };
 		E0A1000000000000000000A7 /* OpenChamberShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = OpenChamberShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		E0A1000000000000000000A8 /* SharedFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedFiles.swift; sourceTree = "<group>"; };
+		F0A1000000000000000000A1 /* PictureSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureSave.swift; sourceTree = "<group>"; };
+		BEAC00000000000000000001 /* VoiceConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceConversation.swift; sourceTree = "<group>"; };
+		F0A1000000000000000000A2 /* PictureBytes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureBytes.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -218,7 +232,12 @@
 				D0F1000000000000000000A3 /* MobileDevTunnel.swift */,
 				D0F1000000000000000000A4 /* KeepAwake.swift */,
 				D0F1000000000000000000A5 /* PushBanners.swift */,
+				D0F1000000000000000000A6 /* PushSealDevices.swift */,
+				D0F1000000000000000000AF /* AccountKey.swift */,
 				E0A1000000000000000000A8 /* SharedFiles.swift */,
+				F0A1000000000000000000A1 /* PictureSave.swift */,
+				BEAC00000000000000000001 /* VoiceConversation.swift */,
+				F0A1000000000000000000A2 /* PictureBytes.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				D0C1000000000000000000A1 /* PrivacyInfo.xcprivacy */,
@@ -247,6 +266,7 @@
 				D0A1000000000000000000A1 /* WidgetShared.swift */,
 				D0A1000000000000000000A2 /* OpenChamberWidgets.swift */,
 				D0A1000000000000000000A3 /* OpenChamberControl.swift */,
+				BEAC00000000000000000003 /* VoiceActivity.swift */,
 				D0A1000000000000000000A4 /* Assets.xcassets */,
 				D0A1000000000000000000A5 /* Info.plist */,
 				D0A1000000000000000000A6 /* OpenChamberWidget.entitlements */,
@@ -393,6 +413,7 @@
 				es,
 				fr,
 				he,
+				it,
 				ja,
 				ko,
 				nl,
@@ -488,6 +509,7 @@
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				D0A2000000000000000000B6 /* OpenChamberControl.swift in Sources */,
+				BEAC00000000000000000004 /* VoiceActivity.swift in Sources */,
 				D0E2000000000000000000B1 /* OpenChamberAppShortcuts.swift in Sources */,
 				D0E2000000000000000000B2 /* ShortcutRequests.swift in Sources */,
 				D0F2000000000000000000B1 /* RuntimeWebSocket.swift in Sources */,
@@ -495,9 +517,14 @@
 				D0F2000000000000000000B3 /* MobileDevTunnel.swift in Sources */,
 				D0F2000000000000000000B4 /* KeepAwake.swift in Sources */,
 				D0F2000000000000000000B5 /* PushBanners.swift in Sources */,
+				D0F2000000000000000000B6 /* PushSealDevices.swift in Sources */,
+				D0F2000000000000000000BF /* AccountKey.swift in Sources */,
 				D0B2000000000000000000B3 /* PushClearing.swift in Sources */,
 				E0A2000000000000000000B4 /* ShareInbox.swift in Sources */,
 				E0A2000000000000000000B6 /* SharedFiles.swift in Sources */,
+				F0A2000000000000000000B1 /* PictureSave.swift in Sources */,
+				BEAC00000000000000000002 /* VoiceConversation.swift in Sources */,
+				F0A2000000000000000000B2 /* PictureBytes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -508,6 +535,7 @@
 				D0A2000000000000000000B1 /* WidgetShared.swift in Sources */,
 				D0A2000000000000000000B2 /* OpenChamberWidgets.swift in Sources */,
 				D0A2000000000000000000B3 /* OpenChamberControl.swift in Sources */,
+				BEAC00000000000000000005 /* VoiceActivity.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -566,6 +594,7 @@
 				D0E1000000000000000000BA /* pl */,
 				D0E1000000000000000000BB /* pt-BR */,
 				D0E1000000000000000000BC /* tr */,
+				D0E1000000000000000000C3 /* it */,
 				D0E1000000000000000000BD /* uk */,
 				D0E1000000000000000000BE /* zh-Hans */,
 				D0E1000000000000000000BF /* zh-Hant */,

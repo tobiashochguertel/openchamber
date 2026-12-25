@@ -1,3 +1,4 @@
+import { startCountingRenders, stopCountingRenders } from '@/test/componentRenders';
 import { afterAll, expect, spyOn, test } from 'bun:test';
 import { plugin } from 'bun';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -6,80 +7,14 @@ import { pathToFileURL } from 'node:url';
 import { Window } from 'happy-dom';
 import type { RuntimeAPIs } from '@/lib/api/types';
 import type { Session } from '@/lib/opencode/model';
+import { AUTO_MODEL_ID, AUTO_PROVIDER_ID } from '@/lib/routing/autoModel';
 import type { EditorView as CodeMirrorView } from '@codemirror/view';
 import type { Root } from 'react-dom/client';
-
-/**
- * Counts which components render per keystroke without instrumenting them.
- *
- * React reports every commit to the DevTools hook. The walk mirrors React
- * DevTools' own render detection: a subtree whose child pointer is unchanged
- * was skipped entirely, and a component fiber carrying the PerformedWork flag
- * actually ran its render function in this commit (a memo bailout does not).
- */
-type ComponentFunction = { name: string };
-type CommitFiber = {
-  tag: number;
-  // Read only for component tags: the function itself (0, 15), a forwardRef
-  // object with `render` (11), or a memo object with `type` (14).
-  type: (ComponentFunction & { type?: ComponentFunction; render?: ComponentFunction }) | null;
-  flags: number;
-  child: CommitFiber | null;
-  sibling: CommitFiber | null;
-  alternate: CommitFiber | null;
-};
-
-const FUNCTION_COMPONENT = 0;
-const FORWARD_REF = 11;
-const MEMO_COMPONENT = 14;
-const SIMPLE_MEMO_COMPONENT = 15;
-const COMPONENT_TAGS = new Set([FUNCTION_COMPONENT, FORWARD_REF, MEMO_COMPONENT, SIMPLE_MEMO_COMPONENT]);
-const PERFORMED_WORK = 1;
-
-const renderedByName = new Map<string, number>();
-let counting = false;
-
-const fiberName = (fiber: CommitFiber): string => {
-  if (fiber.tag === FORWARD_REF) return fiber.type?.render?.name ?? '';
-  if (fiber.tag === MEMO_COMPONENT) return fiber.type?.type?.name ?? '';
-  return fiber.type?.name ?? '';
-};
-
-const walk = (fiber: CommitFiber | null, mounted: boolean): void => {
-  for (let node = fiber; node; node = node.sibling) {
-    const isMount = mounted || node.alternate === null;
-    const didRender = isMount || (node.flags & PERFORMED_WORK) === PERFORMED_WORK;
-    if (didRender && COMPONENT_TAGS.has(node.tag)) {
-      const name = fiberName(node);
-      if (name) renderedByName.set(name, (renderedByName.get(name) ?? 0) + 1);
-    }
-    if (isMount || node.child !== node.alternate?.child) {
-      walk(node.child, isMount);
-    }
-  }
-};
-
-Object.assign(globalThis, {
-  __REACT_DEVTOOLS_GLOBAL_HOOK__: {
-    isDisabled: false,
-    supportsFiber: true,
-    renderers: new Map(),
-    inject: () => 1,
-    onScheduleFiberRoot: () => undefined,
-    onCommitFiberRoot: (_id: number, root: { current: CommitFiber }) => {
-      if (!counting) return;
-      const current = root.current;
-      walk(current.child, current.alternate === null);
-    },
-    onCommitFiberUnmount: () => undefined,
-    onPostCommitFiberRoot: () => undefined,
-    checkDCE: () => undefined,
-  },
-});
 
 const browser = new Window({ url: 'http://localhost/' });
 Object.assign(globalThis, {
   window: browser,
+  Window: browser.Window,
   document: browser.document,
   navigator: browser.navigator,
   localStorage: browser.localStorage,
@@ -117,9 +52,11 @@ Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 
-// Nothing typed here reaches a server; settings retain the admitted project.
-spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+// Nothing typed here reaches a server; settings retain the admitted project. A settings save's
+// answer can land mid-test, and the client applies it to the stores; a 204 applies nothing.
+spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
   const path = new URL(input instanceof Request ? input.url : input.toString(), 'http://localhost/').pathname;
+  if (path === '/api/config/settings' && init?.method === 'PUT') return new Response(null, { status: 204 });
   if (path === '/api/config/settings') return Response.json({ projects: [{ id: 'project', path: '/workspace' }] });
   if (path.endsWith('/location')) {
     return Response.json({ directory: '/workspace', project: { id: 'project', directory: '/workspace', canonical: '/workspace' } });
@@ -186,6 +123,16 @@ const { dispatchPromptHistorySearch } = await import('../composer/state/promptHi
 const { createInputHistoryIdentity, useInputHistoryStore } = await import('@/stores/useInputHistoryStore');
 const { getRuntimeKey } = await import('@/lib/runtime-switch');
 const { useConfigStore } = await import('@/stores/useConfigStore');
+const { useContextStore } = await import('@/stores/contextStore');
+const { useSelectionStore } = await import('@/sync/selection-store');
+const { useMessageQueueStore } = await import('@/stores/messageQueueStore');
+const { ChatColumnActionsContext, ChatColumnSessionContext } = await import('../chatColumnSession');
+const { useConnectionRecoveryStore } = await import('@/components/connection/connectionRecovery');
+const { startConnectionRecoveryWatch } = await import('@/components/connection/watchConnectionRecovery');
+const { useServerAvailabilityStore } = await import('@/lib/serverAvailability');
+const { waitForConnectionOrThrow } = await import('@/sync/session-actions');
+const { opencodeClient } = await import('@/lib/opencode/client');
+const { stopCurrentOperation } = await import('@/sync/prompt-take-back');
 
 // Stands in for the window keydown listener that useKeyboardShortcuts installs
 // for search_prompt_history: the combo match is the dispatcher's job, and the
@@ -217,6 +164,7 @@ type ComposerRun = {
 const countComposerRenders = async (
   scenario: 'session' | 'draft',
   drive: (view: InstanceType<typeof EditorView>) => Promise<void>,
+  probe?: React.ReactNode,
 ): Promise<ComposerRun> => {
   useDirectoryStore.setState({ currentDirectory: '/workspace' });
   useSessionUIStore.setState(scenario === 'session'
@@ -240,6 +188,7 @@ const countComposerRenders = async (
               <SyncProvider sdk={sdk} directory="/workspace">
                 <Profiler id="composer" onRender={(_id, _phase, actual) => { commits += 1; renderMs += actual; }}>
                   <ChatInput />
+                  {probe}
                 </Profiler>
               </SyncProvider>
             </I18nProvider>
@@ -269,13 +218,11 @@ const countComposerRenders = async (
 
     commits = 0;
     renderMs = 0;
-    renderedByName.clear();
-    counting = true;
+    startCountingRenders();
     await drive(view);
-    counting = false;
-    return { commits, renderMs, languageContextUpdates, rendersByComponent: new Map(renderedByName) };
+    return { commits, renderMs, languageContextUpdates, rendersByComponent: stopCountingRenders() };
   } finally {
-    counting = false;
+    stopCountingRenders();
     await act(async () => root.unmount());
     container.remove();
   }
@@ -378,7 +325,7 @@ test('a streaming session updating its record does not re-render the composer', 
     // The mounted provider's store, so read only once it is mounted.
     const store = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
     await act(async () => { store.setState({ session: [streamedSession(1)] }); });
-    renderedByName.clear();
+    startCountingRenders();
     for (let step = 2; step <= STREAMED_STEPS + 1; step += 1) {
       await act(async () => { store.setState({ session: [streamedSession(step)] }); });
     }
@@ -389,12 +336,51 @@ test('a streaming session updating its record does not re-render the composer', 
   expect(run.rendersByComponent.get('ComposerEditor') ?? 0).toBe(0);
 });
 
+test('the column ignores streaming timestamps and respects a legacy move pointer', async () => {
+  const { useColumnPromptReadOnly } = await import('../column/useColumnPromptReadOnly');
+  let observed: ReturnType<typeof useColumnPromptReadOnly> | undefined;
+  let renders = 0;
+  const PromptOwnershipProbe = () => {
+    renders += 1;
+    observed = useColumnPromptReadOnly({
+      currentSessionId: 'ses_typing',
+      effectiveSessionDirectory: '/workspace',
+      readOnly: false,
+    });
+    return null;
+  };
+  await countComposerRenders('session', async () => {
+    const store = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+    await act(async () => { store.setState({ session: [streamedSession(1)] }); });
+    expect(observed?.promptReadOnly).toBe(false);
+    renders = 0;
+    for (let step = 2; step <= STREAMED_STEPS + 1; step += 1) {
+      await act(async () => { store.setState({ session: [streamedSession(step)] }); });
+    }
+    expect(store.getState().session[0]?.time.updated).toBe(STREAMED_STEPS + 1);
+    expect(renders).toBe(0);
+
+    await act(async () => {
+      store.setState({ session: [{
+        ...streamedSession(STREAMED_STEPS + 1),
+        metadata: { openchamber: { movedTo: {
+          nodeId: 'machine', machine: 'Build machine', sessionId: 'ses_moved', directory: '/checkout',
+          key: '/nodes/machine/checkout', at: 20, sourceSessionId: 'ses_typing',
+        } } },
+      }] });
+    });
+    expect(observed?.promptReadOnly).toBe(true);
+    expect(renders).toBe(1);
+  }, <PromptOwnershipProbe />);
+});
+
 type MountedComposer = { container: HTMLDivElement; root: Root; view: CodeMirrorView };
 
 const SEARCH_SESSION_ID = 'ses_prompt_history_search';
+const PINNED_SESSION_ID = 'ses_pinned';
 
-/** Mounts the composer on a fixed session and sets its draft text to `draftText`. */
-const mountComposer = async (draftText: string): Promise<MountedComposer> => {
+/** Mounts the composer on a fixed session (and a pinned column when asked) and sets its draft text to `draftText`. */
+const mountComposer = async (draftText: string, { pinned = false } = {}): Promise<MountedComposer> => {
   useDirectoryStore.setState({ currentDirectory: '/workspace' });
   useSessionUIStore.setState({ currentSessionId: SEARCH_SESSION_ID, currentSessionDirectory: '/workspace' });
   const container = document.createElement('div');
@@ -407,6 +393,13 @@ const mountComposer = async (draftText: string): Promise<MountedComposer> => {
           <I18nProvider>
             <SyncProvider sdk={sdk} directory="/workspace">
               <ChatInput />
+              {pinned && (
+                <ChatColumnSessionContext.Provider value={{ sessionId: PINNED_SESSION_ID, directory: '/workspace' }}>
+                  <ChatColumnActionsContext.Provider value={{ pinned: true, openSession: () => {}, openTimelineDialog: () => {}, focusInput: () => {} }}>
+                    <div data-chat-column="pinned"><ChatInput /></div>
+                  </ChatColumnActionsContext.Provider>
+                </ChatColumnSessionContext.Provider>
+              )}
             </SyncProvider>
           </I18nProvider>
         </ThemeSystemProvider>
@@ -438,6 +431,254 @@ const pressKey = async (target: Element, key: string, init: KeyboardEventInit = 
     target.dispatchEvent(keyEvent(key, init));
   });
 };
+
+const planSwitch = 'Next message goes to Plan';
+const planSelectedOnAuto = 'Selected agent: Plan';
+
+const agentNotice = (container: Element): string | undefined => Array.from(container.querySelectorAll('[role="status"]'))
+  .map((row) => row.textContent)
+  .find((text) => text?.startsWith('Next message goes to') || text?.startsWith('Selected agent:')) ?? undefined;
+
+const recordedAgent = (agent: string, id = SEARCH_SESSION_ID): Session => ({ ...streamedSession(1), id, agent });
+
+test('the composer describes a pending pick and clears the notice when it matches the record', async () => {
+  const composer = await mountComposer('');
+  const store = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+  const selections = useSelectionStore.getState();
+  const config = useConfigStore.getState();
+  try {
+    await act(async () => {
+      store.setState({ session: [recordedAgent('build')] });
+      useConfigStore.setState({ agents: [...config.agents, {
+        id: 'review', name: 'review', displayName: 'Code Review', mode: 'primary', hidden: false,
+        request: { settings: {}, headers: {}, body: {} }, permissions: [],
+      }] });
+      selections.pickSessionAgent(SEARCH_SESSION_ID, 'plan');
+    });
+    expect(agentNotice(composer.container)).toBe(planSwitch);
+
+    await act(async () => { selections.pickSessionAgent(SEARCH_SESSION_ID, 'review'); });
+    expect(agentNotice(composer.container)).toBe('Next message goes to Code Review');
+
+    await act(async () => { selections.pickSessionAgent(SEARCH_SESSION_ID, 'build'); });
+    expect(agentNotice(composer.container)).toBeUndefined();
+  } finally {
+    await unmountComposer(composer);
+    selections.clearSessionSelections(SEARCH_SESSION_ID);
+    useConfigStore.setState({ agents: config.agents });
+  }
+});
+
+const withPendingPlanPick = async (check: (composer: MountedComposer) => Promise<void>) => {
+  const composer = await mountComposer('');
+  const config = useConfigStore.getState();
+  const selections = useSelectionStore.getState();
+  const store = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+  const { session_status } = store.getState();
+  try {
+    await act(async () => {
+      store.setState({ session: [recordedAgent('build')], session_status: { [SEARCH_SESSION_ID]: { type: 'idle' } } });
+    });
+    await act(async () => { selections.pickSessionAgent(SEARCH_SESSION_ID, 'plan'); });
+    expect(agentNotice(composer.container)).toBe(planSwitch);
+    await check(composer);
+  } finally {
+    await unmountComposer(composer);
+    store.setState({ session_status });
+    selections.clearSessionSelections(SEARCH_SESSION_ID);
+    useConfigStore.setState({
+      currentProviderId: config.currentProviderId,
+      currentModelId: config.currentModelId,
+      currentAgentName: config.currentAgentName,
+      agents: config.agents,
+    });
+  }
+};
+
+test('shell mode hides a pending agent switch', async () => {
+  await withPendingPlanPick(async (composer) => {
+    await pressKey(composer.view.contentDOM, '!');
+    expect(agentNotice(composer.container)).toBeUndefined();
+    await pressKey(composer.view.contentDOM, 'Escape');
+    expect(agentNotice(composer.container)).toBe(planSwitch);
+  });
+});
+
+test('Auto names the selected agent without promising where the next message goes', async () => {
+  await withPendingPlanPick(async (composer) => {
+    await act(async () => {
+      useConfigStore.setState({ currentProviderId: AUTO_PROVIDER_ID, currentModelId: AUTO_MODEL_ID });
+    });
+    // Routing may still send the message to a category agent other than Plan.
+    expect(agentNotice(composer.container)).toBe(planSelectedOnAuto);
+    expect(composer.container.textContent).not.toContain('Next message');
+  });
+});
+
+const replaceComposerText = (composer: MountedComposer, text: string) => act(async () => {
+  composer.view.dispatch({ changes: { from: 0, to: composer.view.state.doc.length, insert: text } });
+});
+
+test('the queue notice describes a pending pick only when the follow-up carries it', async () => {
+  await withPendingPlanPick(async (composer) => {
+    const { followUpBehavior } = useMessageQueueStore.getState();
+    const selections = useSelectionStore.getState();
+    try {
+      await act(async () => {
+        useMessageQueueStore.setState({ followUpBehavior: 'queue' });
+        useConfigStore.setState({ currentProviderId: 'fixture', currentModelId: 'fixture-model' });
+        getSyncChildStores().ensureChild('/workspace', { bootstrap: false }).setState({
+          session_status: { [SEARCH_SESSION_ID]: { type: 'busy' } },
+        });
+        selections.pickSessionAgent(SEARCH_SESSION_ID, 'review');
+      });
+      await replaceComposerText(composer, 'Follow-up question');
+      expect(agentNotice(composer.container)).toBe('Next message goes to Review');
+
+      await act(async () => { selections.pickSessionAgent(SEARCH_SESSION_ID, 'plan'); });
+      expect(agentNotice(composer.container)).toBe(planSwitch);
+
+      await act(async () => { useConfigStore.setState({ currentProviderId: '', currentModelId: '' }); });
+      expect(agentNotice(composer.container)).toBeUndefined();
+
+      await act(async () => {
+        useConfigStore.setState({ currentProviderId: 'fixture', currentModelId: 'fixture-model', currentAgentName: 'plan' });
+        selections.settleSessionAgentPick(SEARCH_SESSION_ID, 'plan');
+      });
+      expect(agentNotice(composer.container)).toBeUndefined();
+    } finally {
+      await act(async () => { useMessageQueueStore.setState({ followUpBehavior }); });
+    }
+  });
+});
+
+test('a local prompt command still shows the switch but an action does not', async () => {
+  await withPendingPlanPick(async (composer) => {
+    const { followUpBehavior } = useMessageQueueStore.getState();
+    try {
+      await act(async () => {
+        useMessageQueueStore.setState({ followUpBehavior: 'queue' });
+        useConfigStore.setState({ currentProviderId: 'fixture', currentModelId: 'fixture-model' });
+        getSyncChildStores().ensureChild('/workspace', { bootstrap: false }).setState({
+          session_status: { [SEARCH_SESSION_ID]: { type: 'busy' } },
+        });
+      });
+      await replaceComposerText(composer, 'Follow-up question');
+      expect(agentNotice(composer.container)).toBe(planSwitch);
+      await replaceComposerText(composer, '/summary the next steps');
+      expect(agentNotice(composer.container)).toBe(planSwitch);
+      await replaceComposerText(composer, '/compact');
+      expect(agentNotice(composer.container)).toBeUndefined();
+      await replaceComposerText(composer, '/btw');
+      expect(agentNotice(composer.container)).toBeUndefined();
+    } finally {
+      await act(async () => { useMessageQueueStore.setState({ followUpBehavior }); });
+    }
+  });
+});
+
+test('an existing BTW composer on Auto shows its own agent pick', async () => {
+  await withPendingPlanPick(async (composer) => {
+    const forkId = 'ses_btw_agent_notice';
+    const store = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+    const selections = useSelectionStore.getState();
+    try {
+      await act(async () => {
+        useConfigStore.setState({
+          currentProviderId: AUTO_PROVIDER_ID, currentModelId: AUTO_MODEL_ID,
+          agents: ['build', 'plan'].map((name) => ({
+            id: name, name, displayName: '', mode: 'primary', hidden: false,
+            request: { settings: {}, headers: {}, body: {} }, permissions: [],
+          })),
+        });
+        selections.pickSessionAgent(SEARCH_SESSION_ID, 'review');
+        selections.pickSessionAgent(forkId, 'plan');
+        store.setState({ session: [
+          { ...recordedAgent('build', forkId), metadata: { openchamber: { kind: 'btw', originalSessionID: SEARCH_SESSION_ID } } },
+          { ...recordedAgent('build'), metadata: { openchamber: { btwSessionID: forkId } } },
+        ] });
+      });
+      expect(agentNotice(composer.container)).toBe(planSelectedOnAuto);
+      await act(async () => { selections.pickSessionAgent(forkId, 'build'); });
+      expect(agentNotice(composer.container)).toBeUndefined();
+    } finally {
+      await act(async () => { store.setState({ session: [recordedAgent('build')] }); });
+      selections.clearSessionSelections(forkId);
+    }
+  });
+});
+
+test('an agent picked in a pinned column only changes the notice in that column', async () => {
+  const composer = await mountComposer('', { pinned: true });
+  const selections = useSelectionStore.getState();
+  try {
+    await act(async () => {
+      getSyncChildStores().ensureChild('/workspace', { bootstrap: false }).setState({
+        session: [recordedAgent('build', PINNED_SESSION_ID), recordedAgent('build')],
+      });
+      selections.pickSessionAgent(PINNED_SESSION_ID, 'plan');
+    });
+    const pinned = composer.container.querySelector('[data-chat-column="pinned"]');
+    if (!pinned) throw new Error('The pinned composer did not mount');
+    expect(agentNotice(pinned)).toBe(planSwitch);
+    for (const column of Array.from(composer.container.children)) {
+      if (column !== pinned) expect(agentNotice(column)).toBeUndefined();
+    }
+  } finally {
+    await unmountComposer(composer);
+    selections.clearSessionSelections(PINNED_SESSION_ID);
+  }
+});
+
+test('a pinned composer shows that sending its saved choice will switch the agent without a pick', async () => {
+  const composer = await mountComposer('', { pinned: true });
+  const selections = useSelectionStore.getState();
+  try {
+    await act(async () => {
+      getSyncChildStores().ensureChild('/workspace', { bootstrap: false }).setState({
+        session: [recordedAgent('build', PINNED_SESSION_ID), recordedAgent('build')],
+      });
+      selections.saveSessionAgentSelection(PINNED_SESSION_ID, 'plan');
+    });
+    expect(selections.getSessionAgentPick(PINNED_SESSION_ID)).toBeNull();
+    const pinned = composer.container.querySelector('[data-chat-column="pinned"]');
+    if (!pinned) throw new Error('The pinned composer did not mount');
+    expect(agentNotice(pinned)).toBe(planSwitch);
+  } finally {
+    await unmountComposer(composer);
+    selections.clearSessionSelections(PINNED_SESSION_ID);
+  }
+});
+
+test('a newly opened session hides the old global agent until its selection is reconciled', async () => {
+  const composer = await mountComposer('');
+  const { currentAgentName } = useConfigStore.getState();
+  const { hasHydrated } = useContextStore.getState();
+  const selections = useSelectionStore.getState();
+  try {
+    await act(async () => {
+      useContextStore.setState({ hasHydrated: false });
+      selections.clearSessionSelections(SEARCH_SESSION_ID);
+      useConfigStore.setState({ currentAgentName: 'plan' });
+      getSyncChildStores().ensureChild('/workspace', { bootstrap: false }).setState({ session: [recordedAgent('build')] });
+    });
+    expect(useConfigStore.getState().currentAgentName).toBe('plan');
+    expect(agentNotice(composer.container)).toBeUndefined();
+
+    await act(async () => { useContextStore.setState({ hasHydrated: true }); });
+    expect(useConfigStore.getState().currentAgentName).toBe('build');
+    expect(agentNotice(composer.container)).toBeUndefined();
+
+    await act(async () => { useConfigStore.getState().setAgent('plan', { keepModel: true }); });
+    expect(selections.getSessionAgentPick(SEARCH_SESSION_ID)).toBeNull();
+    expect(agentNotice(composer.container)).toBe(planSwitch);
+  } finally {
+    await unmountComposer(composer);
+    selections.clearSessionSelections(SEARCH_SESSION_ID);
+    useConfigStore.setState({ currentAgentName });
+    useContextStore.setState({ hasHydrated });
+  }
+});
 
 const openPromptHistorySearch = (composer: MountedComposer) => pressKey(composer.view.contentDOM, 'ArrowUp', { ctrlKey: true });
 
@@ -559,5 +800,147 @@ test('Enter pressed right after the last key sends the whole text', async () => 
     await unmountComposer(composer);
     useSessionUIStore.setState({ sendMessage });
     useConfigStore.setState({ currentProviderId: config.currentProviderId, currentModelId: config.currentModelId });
+  }
+});
+
+test('a stream blip without a health verdict still probes and sends the draft', async () => {
+  const sent: string[] = [];
+  const sendMessage = useSessionUIStore.getState().sendMessage;
+  const config = useConfigStore.getState();
+  let probes = 0;
+  useSessionUIStore.setState({ sendMessage: async (content: string) => {
+    await waitForConnectionOrThrow();
+    sent.push(content);
+  } });
+  useConfigStore.setState({ currentProviderId: 'provider', currentModelId: 'model', isConnected: true, hasEverConnected: true, probeConnection: async () => { probes += 1; return true; } });
+  const composer = await mountComposer('');
+  const stopWatch = startConnectionRecoveryWatch();
+  try {
+    await act(async () => {
+      useConfigStore.setState({ isConnected: false, connectionPhase: 'reconnecting' });
+      typeKeys(composer.view, 'stream blip');
+      composer.view.contentDOM.dispatchEvent(keyEvent('Enter'));
+    });
+    await flushFrames();
+    expect(useServerAvailabilityStore.getState().unavailable).toBeNull();
+    expect({ sent, probes }).toEqual({ sent: ['stream blip'], probes: 1 });
+  } finally {
+    stopWatch();
+    await unmountComposer(composer);
+    useSessionUIStore.setState({ sendMessage });
+    useConfigStore.setState({ isConnected: config.isConnected, connectionPhase: config.connectionPhase, hasEverConnected: config.hasEverConnected, currentProviderId: config.currentProviderId, currentModelId: config.currentModelId, probeConnection: config.probeConnection });
+  }
+});
+
+test('an outage blocks Enter and preserves the draft but the shared Stop path still aborts', async () => {
+  const sent: string[] = [];
+  const sendMessage = useSessionUIStore.getState().sendMessage;
+  const config = useConfigStore.getState();
+  const { followUpBehavior } = useMessageQueueStore.getState();
+  const abort = spyOn(opencodeClient, 'abortSession').mockResolvedValue(true);
+  useSessionUIStore.setState({ sendMessage: async (content: string) => { sent.push(content); } });
+  useConfigStore.setState({ currentProviderId: 'provider', currentModelId: 'model' });
+  const composer = await mountComposer('');
+  const directory = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+  const { session_status } = directory.getState();
+  try {
+    await act(async () => {
+      useMessageQueueStore.setState({ followUpBehavior: 'queue' });
+      directory.setState({ session_status: { ...session_status, [SEARCH_SESSION_ID]: { type: 'busy' } } });
+      typeKeys(composer.view, 'still here');
+    });
+    const action = (label: string) => composer.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    expect(action('Queue message')?.querySelector('use')?.getAttribute('href')).toBe('#oc-time');
+    await act(async () => {
+      useConfigStore.setState({ isConnected: false, connectionPhase: 'reconnecting' });
+      useConnectionRecoveryStore.setState({ actionsUnavailable: true });
+      composer.view.contentDOM.dispatchEvent(keyEvent('Enter'));
+      await stopCurrentOperation(SEARCH_SESSION_ID);
+    });
+    await flushFrames();
+    expect({ sent, aborts: abort.mock.calls.length }).toEqual({ sent: [], aborts: 1 });
+    expect(composer.view.state.doc.toString()).toBe('still here');
+    const reconnect = action('Reconnect to send');
+    expect(reconnect?.disabled).toBe(true);
+    expect(reconnect?.querySelector('use')?.getAttribute('href')).toBe('#oc-arrow-up');
+    await act(async () => {
+      useConfigStore.setState({ isConnected: true, connectionPhase: 'connected' });
+      useConnectionRecoveryStore.setState({ actionsUnavailable: false });
+      directory.setState({ session_status });
+    });
+    await flushFrames();
+    expect(sent).toEqual([]);
+    await act(async () => { composer.view.contentDOM.dispatchEvent(keyEvent('Enter')); });
+    await flushFrames();
+    expect(sent).toEqual(['still here']);
+  } finally {
+    await unmountComposer(composer);
+    directory.setState({ session_status });
+    abort.mockRestore();
+    useMessageQueueStore.setState({ followUpBehavior });
+    useConnectionRecoveryStore.setState({ actionsUnavailable: false });
+    useSessionUIStore.setState({ sendMessage });
+    useConfigStore.setState({ isConnected: config.isConnected, connectionPhase: config.connectionPhase, currentProviderId: config.currentProviderId, currentModelId: config.currentModelId });
+  }
+});
+
+test('a /btw question and a pinned comment recognize the snippets of the directory they send from', async () => {
+  const { useSnippetsStore } = await import('@/stores/useSnippetsStore');
+  const { CommentTextEditor } = await import('@/components/comments/CommentTextEditor');
+  const { useCommentImagePaste } = await import('@/components/comments/useCommentImagePaste');
+  const { useInputStore } = await import('@/sync/input-store');
+  const snippetsOf = (name: string) => [{ name, content: 'body', aliases: [], description: '', filePath: '', source: 'project' as const }];
+  const lists = { '/workspace': snippetsOf('mainonly'), '/side': snippetsOf('sideonly') };
+  const previous = useSnippetsStore.getState();
+  useSnippetsStore.setState({
+    loadSnippets: async () => true,
+    snippets: lists['/workspace'],
+    snippetsByDirectory: Object.fromEntries(Object.entries(lists).map(([directory, list]) => [`${getRuntimeKey()}\0${directory}`, list])),
+  });
+  const text = '#mainonly #sideonly';
+  const CommentProbe = () => (
+    <CommentTextEditor value={text} onChange={() => undefined} onSubmit={() => undefined} onCancel={() => undefined}
+      enterSubmits imagePaste={useCommentImagePaste()} placeholder="Comment" />
+  );
+  const highlighted = (scope: ParentNode) => [...new Set(Array.from(scope.querySelectorAll('.cm-line span'), (mark) => mark.textContent))];
+
+  const composer = await mountComposer(text);
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const commentRoot = createRoot(host);
+  try {
+    expect(highlighted(composer.container)).toEqual(['mainonly']);
+    const store = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+    await act(async () => {
+      store.setState({ session: [
+        { ...streamedSession(1), id: SEARCH_SESSION_ID, metadata: { openchamber: { btwSessionID: 'ses_side' } } },
+        { ...streamedSession(1), id: 'ses_side', directory: '/side' },
+      ] });
+    });
+    await replaceComposerText(composer, text);
+    expect(highlighted(composer.container)).toEqual(['sideonly']);
+    expect(useInputStore.getState().composerAddress?.snippetDirectory).toBe('/side');
+
+    await act(async () => { store.setState({ session: [recordedAgent('build')] }); });
+    expect(useInputStore.getState().composerAddress?.snippetDirectory).toBe('/workspace');
+    await act(async () => {
+      commentRoot.render(
+        <I18nProvider>
+          <div id="main-comment"><CommentProbe /></div>
+          <ChatColumnSessionContext.Provider value={{ sessionId: PINNED_SESSION_ID, directory: '/side' }}>
+            <ChatColumnActionsContext.Provider value={{ pinned: true, openSession: () => {}, openTimelineDialog: () => {}, focusInput: () => {} }}>
+              <div id="pinned-comment"><CommentProbe /></div>
+            </ChatColumnActionsContext.Provider>
+          </ChatColumnSessionContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    expect(highlighted(host.querySelector('#main-comment')!)).toEqual(['mainonly']);
+    expect(highlighted(host.querySelector('#pinned-comment')!)).toEqual(['sideonly']);
+  } finally {
+    await act(async () => commentRoot.unmount());
+    host.remove();
+    await unmountComposer(composer);
+    useSnippetsStore.setState({ loadSnippets: previous.loadSnippets, snippets: previous.snippets, snippetsByDirectory: previous.snippetsByDirectory });
   }
 });

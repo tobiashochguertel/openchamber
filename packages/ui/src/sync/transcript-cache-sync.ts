@@ -4,7 +4,9 @@ import { historyPartImageBytes } from "@/lib/opencode/history-image"
 import { captureRuntimeInstance, getRuntimeKey } from "@/lib/runtime-switch"
 import { afterDelay } from "@/lib/timing/afterDelay"
 import { reportStartupContentReady } from "@/lib/startupContentSignal"
-import { isOpencodeNotFound } from "@/lib/opencode/client"
+import { isOpencodeNotFound, opencodeClient } from "@/lib/opencode/client"
+import { nodeIdOfLocation, upstreamRootDirectory } from "@/lib/locations/location"
+import { resolveGlobalSessionDirectory, useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
 import { isLocationNotFoundError } from "@/lib/opencode/location-errors"
 import type { DirectoryStore } from "./child-store"
 import { isPendingInboxMessage, isUnechoedOptimistic } from "./optimistic"
@@ -69,18 +71,19 @@ const lastConversationRole = (messages: readonly Message[]): Message["role"] | u
   return undefined
 }
 
-const tailStart = (messages: readonly Message[], turns: number, records: number): number => {
+const tailStart = (messages: readonly Message[], turns: number, records: number): number | null => {
   const floor = Math.max(0, messages.length - CACHED_MAX_RECORDS)
-  let start = Math.max(floor, messages.length - records)
+  const recordFloor = records > 0 ? Math.max(floor, messages.length - records) : messages.length
+  let promptStart = -1
   let prompts = 0
   for (let index = messages.length - 1; index >= floor; index -= 1) {
     if (messages[index].role !== "user") continue
+    promptStart = index
     prompts += 1
-    if (prompts >= turns) {
-      start = Math.min(start, index)
-      break
-    }
+    if (prompts >= turns && index <= recordFloor) break
   }
+  if (promptStart < 0) return null
+  let start = promptStart
   while (start > 0 && messages[start - 1].role === "synthetic") start -= 1
   return start
 }
@@ -98,16 +101,27 @@ const fitsTranscriptCache = (records: readonly CachedTranscriptRecord[]): boolea
   return JSON.stringify(records).length + binaryBytes <= CACHED_MAX_CHARS
 }
 
+type TranscriptState = Pick<DirectoryStore, "message" | "part" | "session_status">
+
+const settledHistory = (state: TranscriptState, sessionID: string, messages: Message[]): boolean => {
+  const status = state.session_status[sessionID]?.type
+  return (!status || status === "idle") && lastConversationRole(messages) === "assistant" && messages.every(isSettled)
+}
+
+const recordsFrom = (state: TranscriptState, messages: Message[], start: number): CachedTranscriptRecord[] =>
+  messages.slice(start).map((info) => ({ info, parts: state.part[info.id] ?? [] }))
+
 export function buildCachedTranscript(
-  state: Pick<DirectoryStore, "message" | "part" | "session_status">,
+  state: TranscriptState,
   sessionID: string,
 ): CachedTranscriptRecord[] | "unsettled" | "too-large" {
   const messages = state.message[sessionID] ?? []
-  const status = state.session_status[sessionID]?.type
-  if ((status && status !== "idle") || lastConversationRole(messages) !== "assistant" || !messages.every(isSettled)) return "unsettled"
+  if (!settledHistory(state, sessionID, messages)) return "unsettled"
   const firstPage = getInitialPageSize()
   for (let turns = CACHED_USER_TURNS; turns >= 1; turns = turns === 1 ? 0 : Math.ceil(turns / 2)) {
-    const records = messages.slice(tailStart(messages, turns, turns === CACHED_USER_TURNS ? firstPage : 0)).map((info) => ({ info, parts: state.part[info.id] ?? [] }))
+    const start = tailStart(messages, turns, turns === CACHED_USER_TURNS ? firstPage : 0)
+    if (start === null) return "too-large"
+    const records = recordsFrom(state, messages, start)
     if (fitsTranscriptCache(records)) return records
   }
   return "too-large"
@@ -125,9 +139,6 @@ globalThis.document?.addEventListener("visibilitychange", () => {
 })
 
 const tailMessages = (messages: readonly Message[]): readonly Message[] => messages.slice(-CACHED_MAX_RECORDS)
-
-const tailParts = (state: Pick<DirectoryStore, "part">, messages: readonly Message[]): (Part[] | undefined)[] =>
-  tailMessages(messages).map((message) => state.part[message.id])
 
 const tailChanged = (part: Record<string, Part[]>, previous: Record<string, Part[]>, messages: readonly Message[]): boolean =>
   tailMessages(messages).some((message) => part[message.id] !== previous[message.id])
@@ -170,24 +181,42 @@ export function settleSessionRead(read: SessionRead, attempt = 0): void {
     const { status, error } = read.loader.getSnapshot(read.target)
     if (status !== "error") return
     if (isOpencodeNotFound(error) && !isLocationNotFoundError(error ?? undefined)) {
-      read.onMissing({ runtimeKey: read.runtimeKey, directory: read.target.directory, sessionId: read.target.sessionID })
+      const { directory, sessionID } = read.target
+      const node = nodeIdOfLocation(directory)
+      const isCurrent = captureRuntimeInstance()
+      const confirm = () => {
+        const owner = useGlobalSessionsStore.getState().entityById.get(sessionID)
+        if (isCurrent() && (!owner || resolveGlobalSessionDirectory(owner) === directory)) {
+          read.onMissing({ runtimeKey: read.runtimeKey, directory, sessionId: sessionID })
+        }
+      }
+      if (node) {
+        void opencodeClient.getSession(sessionID, upstreamRootDirectory(`node:${node}`)).catch((detailError: Error) => {
+          if (isOpencodeNotFound(detailError) && !isLocationNotFoundError(detailError)) confirm()
+          else if (isCurrent()) scheduleReadRetry(read, attempt)
+        })
+      } else confirm()
       return
     }
-    const delay = READ_RETRY_DELAYS_MS[attempt]
-    if (delay === undefined || !showsCachedRows(read)) return
-    const key = `${read.runtimeKey}\n${read.target.directory}\n${read.target.sessionID}`
-    pendingReadRetries.get(key)?.()
-    let cancelled = false
-    const cancelTimer = (read.schedule ?? afterDelay)(delay, () => {
-      if (cancelled) return
-      pendingReadRetries.delete(key)
-      if (getRuntimeKey() !== read.runtimeKey || !showsCachedRows(read)) return
-      void read.loader.ensure(read.target, { force: true, reason: "navigation" }).then(() => settleSessionRead(read, attempt + 1))
-    })
-    pendingReadRetries.set(key, () => {
-      cancelled = true
-      cancelTimer?.()
-    })
+    scheduleReadRetry(read, attempt)
+  })
+}
+
+function scheduleReadRetry(read: SessionRead, attempt: number): void {
+  const delay = READ_RETRY_DELAYS_MS[attempt]
+  if (delay === undefined || !showsCachedRows(read)) return
+  const key = `${read.runtimeKey}\n${read.target.directory}\n${read.target.sessionID}`
+  pendingReadRetries.get(key)?.()
+  let cancelled = false
+  const cancelTimer = (read.schedule ?? afterDelay)(delay, () => {
+    if (cancelled) return
+    pendingReadRetries.delete(key)
+    if (getRuntimeKey() !== read.runtimeKey || !showsCachedRows(read)) return
+    void read.loader.ensure(read.target, { force: true, reason: "navigation" }).then(() => settleSessionRead(read, attempt + 1))
+  })
+  pendingReadRetries.set(key, () => {
+    cancelled = true
+    cancelTimer?.()
   })
 }
 
@@ -201,19 +230,28 @@ export async function openSessionMessages(stores: Stores, loader: NavigationLoad
 
 export { isCachedTranscriptRecord } from "./transcript-cache"
 
-type WrittenTail = { messages: Message[]; parts: (Part[] | undefined)[]; status: unknown }
+type WrittenTail = {
+  runtimeKey: string
+  sessionID: string
+  pageSize: number
+  parts: (WeakRef<Part[]> | undefined)[]
+  start: number
+  revision: string
+}
 
-const sameTail = (written: WrittenTail | null, next: WrittenTail): boolean => Boolean(
-  written
-  && written.messages === next.messages
-  && written.status === next.status
-  && next.parts.every((value, index) => value === written.parts[index]),
-)
+const confirmed = new WeakMap<Message[], WrittenTail>()
+
+const matchesParts = (last: WrittenTail, state: TranscriptState, messages: Message[]): boolean => {
+  const offset = messages.length - last.parts.length
+  return last.parts.every((ref, i) => {
+    const parts = state.part[messages[offset + i].id]
+    return parts ? ref?.deref() === parts : !ref
+  })
+}
 
 export function watchTranscriptForCache({ stores, loader, target }: { stores: Stores; loader: HistoryCoverage; target: Target }): () => void {
   const runtimeKey = getRuntimeKey()
   const store = stores.ensureChild(target.directory, { bootstrap: false })
-  let written: WrittenTail | null = null
   let cancelPending: (() => void) | null = null
 
   const write = () => {
@@ -222,16 +260,31 @@ export function watchTranscriptForCache({ stores, loader, target }: { stores: St
     pendingFlushes.delete(write)
     if (getRuntimeKey() !== runtimeKey || !loader.coversHistory(target)) return
     const state = store.getState()
-    const messages = state.message[target.sessionID]
+    const { sessionID } = target
+    const messages = state.message[sessionID]
     if (!messages) return
-    const next = { messages, parts: tailParts(state, messages), status: state.session_status[target.sessionID] }
-    if (sameTail(written, next)) return
-    const records = messages.length === 0 ? "too-large" : buildCachedTranscript(state, target.sessionID)
+    const pageSize = getInitialPageSize()
+    const last = confirmed.get(messages)
+    if (last && last.runtimeKey === runtimeKey && last.sessionID === sessionID && last.pageSize === pageSize
+      && matchesParts(last, state, messages)) {
+      if (!settledHistory(state, sessionID, messages)) return
+      void writeCachedTranscript(runtimeKey, sessionID, recordsFrom(state, messages, last.start), last.revision)
+      return
+    }
+    const records = messages.length === 0 ? "too-large" : buildCachedTranscript(state, sessionID)
     if (records === "unsettled") return
-    written = next
-    void (records === "too-large"
-      ? forgetCachedTranscript(runtimeKey, target.sessionID)
-      : writeCachedTranscript(runtimeKey, target.sessionID, records))
+    if (records === "too-large") {
+      void forgetCachedTranscript(runtimeKey, sessionID)
+      return
+    }
+    const start = messages.length - records.length
+    const parts = tailMessages(messages).map(({ id }) =>
+      state.part[id] ? new WeakRef(state.part[id]) : undefined)
+    void writeCachedTranscript(runtimeKey, sessionID, records).then((revision) => {
+      if (revision && messages[messages.length - CACHED_MAX_RECORDS - 1]?.role !== "synthetic") {
+        confirmed.set(messages, { runtimeKey, sessionID, pageSize, parts, start, revision })
+      }
+    })
   }
 
   const schedule = () => {

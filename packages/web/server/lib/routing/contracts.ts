@@ -23,12 +23,14 @@ export interface CustomEndpointInput {
   url: JsonValue | undefined;
   model: JsonValue | undefined;
   key?: JsonValue | undefined;
+  format?: JsonValue | undefined;
 }
 
 export interface AutoSelectionInput extends SessionScope {
   model: RoutingModelRef | { providerID: string; modelID: string } | null | undefined;
   agent?: string | null | undefined;
   requestText?: string;
+  checkAgent?: ((agent: string | null) => Promise<void>) | undefined;
 }
 
 export interface Selection {
@@ -68,7 +70,7 @@ export interface HookPermissionVerdict {
   effect: 'allow' | 'ask';
   reason: 'merge' | 'classifier' | 'unavailable' | 'error';
   kind: string | null;
-  score?: number;
+  category?: string;
   message?: string;
   error?: string;
 }
@@ -107,10 +109,11 @@ export interface RoutingRuntimeOptions {
   readSessionAgent?: ((scope: SessionScope) => Promise<string | null>) | null;
   isSessionWarm?: (sessionId: string, cacheLifetimeMs: number) => boolean;
   readToolCall?: ((source: { sessionID: string; messageID: string; id: string }) => Promise<ToolCallInput | null>) | null;
+  afterAgentSwitch?: ((sessionId: string, directory: string) => Promise<boolean>) | null;
   now?: () => number;
 }
 
-export interface PublicCustomEndpoint extends Pick<CustomEndpoint, 'url' | 'model'> {
+export interface PublicCustomEndpoint extends Pick<CustomEndpoint, 'url' | 'model' | 'format'> {
   keyPresent: boolean;
   pinned: boolean;
 }

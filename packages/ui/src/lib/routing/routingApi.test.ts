@@ -42,6 +42,8 @@ describe('routingStateSchema', () => {
     expect(state.classifier?.sources.map((source) => source.id)).toContain('gemini');
     expect(state.geminiKeyPresent).toBe(true);
     expect(routingStateSchema.parse(base).geminiKeyPresent).toBe(false);
+    expect(routingStateSchema.parse(base).geminiModel).toBeNull();
+    expect(routingStateSchema.parse({ ...base, geminiModel: 'gemini-decision-2' }).geminiModel).toBe('gemini-decision-2');
     expect(parseClassifierTestResult({ ok: true, source: 'gemini', model: 'gemini-decision-1', ms: 160 })).toMatchObject({ source: 'gemini' });
   });
 
@@ -81,9 +83,28 @@ describe('routingStateSchema', () => {
     });
     expect(state.classifier?.effective).toBe('custom');
     expect(state.classifier?.sources.at(-1)).toEqual({ id: 'custom', usable: true });
-    // A server from before the environment pin sends no `pinned`: editable.
-    expect(state.customEndpoint).toEqual({ url: 'https://jev.example.com/v1/systemone', model: 'jev-latest', keyPresent: true, pinned: false });
+    // A server from before the environment pin or Decisions format sends neither: editable System One.
+    expect(state.customEndpoint).toEqual({
+      url: 'https://jev.example.com/v1/systemone',
+      model: 'jev-latest',
+      keyPresent: true,
+      pinned: false,
+      format: 'systemone',
+    });
     expect(routingStateSchema.parse(base).customEndpoint).toBeNull();
+
+    const decisions = routingStateSchema.parse({
+      ...base,
+      customEndpoint: { url: 'https://gateway.example.com/v1/decisions', model: 'openai/gpt-5-mini', keyPresent: true, pinned: false, format: 'decisions' },
+      classification: { selected: 'custom', effective: 'custom', sources: [...legacySources, { id: 'custom', usable: true }] },
+    });
+    expect(decisions.customEndpoint).toEqual({
+      url: 'https://gateway.example.com/v1/decisions',
+      model: 'openai/gpt-5-mini',
+      keyPresent: true,
+      pinned: false,
+      format: 'decisions',
+    });
   });
 });
 

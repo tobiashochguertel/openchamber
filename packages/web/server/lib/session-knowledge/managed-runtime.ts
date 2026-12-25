@@ -1,6 +1,8 @@
 import { linkedWorktreeOf } from '../openchamber-sessions/work-naming.js';
 import { isBridgePluginLoaded } from '../opencode/external-plugin-bridge.js';
+import { waitForLocationPlugins } from '../opencode/location-plugins.js';
 import { createSessionKnowledgeRuntime } from './runtime.js';
+import { remoteDirectoryKind } from '../upstreams/remote-directory.js';
 import type { createOpenCodeClient } from '../openchamber-sessions/opencode-client.js';
 import type { SessionKnowledgeDependencies } from './contracts.js';
 
@@ -8,6 +10,7 @@ interface ToolSettings {
   agentControlToolEnabled?: unknown;
   agentRenderToolEnabled?: unknown;
   agentSecretToolEnabled?: unknown;
+  leadModelApprovalEnabled?: unknown;
 }
 
 type ManagedKnowledgeDependencies = Pick<SessionKnowledgeDependencies,
@@ -19,11 +22,10 @@ type ManagedKnowledgeDependencies = Pick<SessionKnowledgeDependencies,
   readSettings: () => Promise<ToolSettings | null>;
   isAgentMemoryEnabled: () => Promise<boolean>;
   isWorkflowToolEnabled: () => Promise<boolean>;
+  hasMachinesForAgents: () => Promise<boolean>;
   listWorktrees: (directory: string) => Promise<{ path: string }[]>;
   openCodeSessionClient: (directory: string) => ReturnType<typeof createOpenCodeClient>;
 };
-
-const SPACE_DIRECTORY = /^\/spaces\/[0-9a-f]{12}(?:\/|$)/;
 
 export const createManagedSessionKnowledgeRuntime = ({
   isManagedOpenCode,
@@ -31,6 +33,7 @@ export const createManagedSessionKnowledgeRuntime = ({
   readSettings,
   isAgentMemoryEnabled,
   isWorkflowToolEnabled,
+  hasMachinesForAgents,
   listWorktrees,
   openCodeSessionClient,
   hasProjectActions,
@@ -51,17 +54,29 @@ export const createManagedSessionKnowledgeRuntime = ({
     ...dependencies,
     isAgentMemoryEnabled,
     isToolHost,
+    readAgentRules: async (sessionID, directory, nextAgent) => {
+      const client = openCodeSessionClient(directory);
+      const session = await client.session.get({ sessionID });
+      const agentID = nextAgent ?? session.agent;
+      if (!(await waitForLocationPlugins(client))) return null;
+      const agent = agentID ? (await client.agent.get({ agentID })).data : (await client.agent.list()).data[0];
+      return agent ? [...agent.permissions, ...(session.permissions ?? [])] : null;
+    },
     isMemoryToolAvailable: isAgentMemoryEnabled,
     isSessionLinkingAvailable: toolSettingOn('agentControlToolEnabled'),
+    isLeadModelApprovalEnabled: toolSettingOn('leadModelApprovalEnabled'),
     isWorkNamingAvailable: async (directory) => {
-      if (SPACE_DIRECTORY.test(directory)) return true;
+      if (remoteDirectoryKind(directory) === 'space') return true;
       return linkedWorktreeOf(directory, await listWorktrees(directory)) !== null;
     },
     isPageRenderingAvailable: toolSettingOn('agentRenderToolEnabled'),
     isSecretRequestAvailable: toolSettingOn('agentSecretToolEnabled'),
     isWorkflowAvailable: isWorkflowToolEnabled,
+    isMachineWorkAvailable: hasMachinesForAgents,
     hasProjectActions,
     instructionEntries: {
+      list: (sessionID, directory) => openCodeSessionClient(directory)
+        .experimental.session.instructions.entry.list({ sessionID }),
       put: (sessionID, directory, key, value) => openCodeSessionClient(directory)
         .experimental.session.instructions.entry.put({ sessionID, key, value }),
       remove: (sessionID, directory, key) => openCodeSessionClient(directory)

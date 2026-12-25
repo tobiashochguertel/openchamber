@@ -6,6 +6,7 @@ import type { Application, Response } from '../shared/http-contracts.js';
 import { hasMessage, hasTag } from './contracts.js';
 import type { createArchiveStore } from './archive-store.js';
 import type { SessionClient } from './opencode-client-contract.js';
+import { createArchivedSessionShellStop } from './archived-session-shells.js';
 
 const CONCURRENCY = 6;
 
@@ -52,29 +53,34 @@ export interface OpenCodeSessionArchive {
   setArchived: (sessionID: string, archived: boolean) => Promise<void>;
   readArchivedAt: (sessionID: string, options?: ArchiveReadOptions) => Promise<number | null | undefined>;
   remove: (sessionID: string, directory: string | undefined) => Promise<'removed' | 'missing'>;
+  stopShells: (sessionID: string) => void;
 }
 
-export const createOpenCodeSessionArchive = ({ clientFor }: { clientFor: (directory?: string) => SessionClient }): OpenCodeSessionArchive => ({
-  setArchived: (sessionID, archived) => clientFor().session.update({ sessionID, archived }),
-  remove: async (sessionID, directory) => {
-    try {
-      await clientFor(directory).session.remove({ sessionID });
-      return 'removed';
-    } catch (error) {
-      if (hasTag(error) && error._tag === 'SessionNotFoundError') return 'missing';
-      throw error;
-    }
-  },
-  readArchivedAt: async (sessionID, { signal } = {}) => {
-    try {
-      const session = await clientFor().session.get({ sessionID }, { signal });
-      return session.time?.archived ?? null;
-    } catch (error) {
-      if (hasTag(error) && error._tag === 'SessionNotFoundError') return undefined;
-      throw error;
-    }
-  },
-});
+export const createOpenCodeSessionArchive = ({ clientFor }: { clientFor: (directory?: string) => SessionClient }): OpenCodeSessionArchive => {
+  const archivedShells = createArchivedSessionShellStop(clientFor);
+  return {
+    setArchived: (sessionID, archived) => clientFor().session.update({ sessionID, archived }),
+    stopShells: (sessionID) => { void archivedShells.stop(sessionID); },
+    remove: async (sessionID, directory) => {
+      try {
+        await clientFor(directory).session.remove({ sessionID });
+        return 'removed';
+      } catch (error) {
+        if (hasTag(error) && error._tag === 'SessionNotFoundError') return 'missing';
+        throw error;
+      }
+    },
+    readArchivedAt: async (sessionID, { signal } = {}) => {
+      try {
+        const session = await clientFor().session.get({ sessionID }, { signal });
+        return session.time?.archived ?? null;
+      } catch (error) {
+        if (hasTag(error) && error._tag === 'SessionNotFoundError') return undefined;
+        throw error;
+      }
+    },
+  };
+};
 
 interface SessionArchiveOptions {
   store: ReturnType<typeof createArchiveStore>;
@@ -108,6 +114,7 @@ export const createSessionArchive = ({ store, openCode, announce = () => {} }: S
 
   const apply = async (id: string, archivedAt: number | null) => {
     if (await pushToOpenCode(id, archivedAt !== null) !== 'opencode') return false;
+    if (archivedAt !== null) openCode.stopShells(id);
     const hadEntry = (await store.entry(id)) !== undefined;
     const { failedIds } = await store.forget([id]);
     if (failedIds.length > 0) return false;
@@ -145,6 +152,16 @@ export const createSessionArchive = ({ store, openCode, announce = () => {} }: S
     }
   };
 
+  const unarchiveIf = (id: string, mayRestore: () => Promise<boolean>) => runForSession(id, async () => {
+    if (!await mayRestore()) return 'refused';
+    try {
+      return await apply(id, null) ? 'restored' : 'failed';
+    } catch (error) {
+      console.warn(`[openchamber-sessions] could not unarchive ${id}:`, (hasMessage(error) ? error.message : undefined) ?? error);
+      return 'failed';
+    }
+  });
+
   const deleteIfArchivedBefore = (id: string, cutoff: number, directory: string | undefined) => runForSession(id, async () => {
     const overlay = await store.getAll({ requireComplete: true });
     const entry = Object.hasOwn(overlay, id) ? overlay[id] : undefined;
@@ -179,8 +196,10 @@ export const createSessionArchive = ({ store, openCode, announce = () => {} }: S
       const { applied, failedIds } = await applyBatch(ids, null);
       return { restored: applied.map((id) => ({ id, archivedAt: null })), failedIds };
     },
+    unarchiveIf,
     archivedAt,
     deleteIfArchivedBefore,
+    runForSession,
     isArchived: async (sessionID: string) => isArchiveTimestamp(await archivedAt(sessionID)),
     archiveState,
     migrateLegacy,

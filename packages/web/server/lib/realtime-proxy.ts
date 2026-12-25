@@ -3,6 +3,8 @@ import type { IncomingHttpHeaders, IncomingMessage, OutgoingHttpHeader, Server }
 import type { Duplex } from 'node:stream';
 import type { Application, Query, Request } from './shared/http-contracts.js';
 import type { RawData } from './shared/websocket-contracts.js';
+import { trackRequestClientConnection } from './client-auth/client-connections.js';
+import { sendableCloseCode } from './nodes/upstream-socket.js';
 
 export interface DesktopRuntimeConfig {
   apiBaseUrl?: unknown;
@@ -191,6 +193,7 @@ export const attachRealtimeProxy = ({ app, server, getDesktopRuntimeConfig, getU
 
     const abort = new AbortController();
     req.on('close', () => abort.abort());
+    res.once('close', trackRequestClientConnection(req, () => res.destroy()));
     try {
       const response = await fetch(resolved.target.toString(), {
         headers: buildSseRequestHeaders(req, resolved.requestHeaders),
@@ -261,7 +264,7 @@ export const attachRealtimeProxy = ({ app, server, getDesktopRuntimeConfig, getU
     });
     upstream.on('close', (code, reason) => {
       if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) {
-        client.close(code || 1000, reason);
+        client.close(sendableCloseCode(code), reason);
       }
     });
     upstream.on('error', () => {
@@ -292,6 +295,7 @@ export const attachRealtimeProxy = ({ app, server, getDesktopRuntimeConfig, getU
           return;
         }
         wsServer.handleUpgrade(req, socket, head, (ws) => {
+          ws.once('close', trackRequestClientConnection(req, () => ws.terminate()));
           wsServer.emit('connection', ws, req);
         });
       }).catch(() => {

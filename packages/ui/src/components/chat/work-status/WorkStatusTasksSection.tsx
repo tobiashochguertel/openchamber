@@ -3,9 +3,8 @@ import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { useSessionTodos, type SessionTodo } from '@/stores/useSessionTodosStore';
-import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { TODO_STATUS_ICON } from '../todoStatus';
-import { WorkStatusCollapsibleSection, WorkStatusRow } from './WorkStatusPrimitives';
+import { WorkStatusCollapsibleSection, WorkStatusRow, WorkStatusRowFold } from './WorkStatusPrimitives';
 import { useReportWorkStatusPresence } from './presenceContext';
 
 type Props = {
@@ -19,13 +18,15 @@ const STATUS_RANK = {
   cancelled: 3,
 } satisfies Record<SessionTodo['status'], number>;
 
+const TASKS_LIMIT = 5;
+
 const TaskRow: React.FC<{ todo: SessionTodo }> = ({ todo }) => {
   const done = todo.status === 'completed';
   const icon = TODO_STATUS_ICON[todo.status];
   return (
     <WorkStatusRow
       leading={(
-        <span className="flex size-[13px] shrink-0 items-center justify-center">
+        <span className="flex size-[0.8125rem] shrink-0 items-center justify-center">
           <Icon name={icon.name} className="size-3" style={icon.color ? { color: icon.color } : undefined} />
         </span>
       )}
@@ -62,11 +63,13 @@ export const WorkStatusTasksSection: React.FC<Props> = ({ sessionId }) => {
       defaultExpanded
       collapsedContent={activeTodo ? <TaskRow todo={activeTodo} /> : null}
     >
-      <ScrollableOverlay outerClassName="max-h-72" disableHorizontal>
-        {visibleTodos.map((todo, index) => (
+      <WorkStatusRowFold
+        resetKey={sessionId}
+        limit={TASKS_LIMIT}
+        rows={visibleTodos.map((todo, index) => (
           <TaskRow key={`${index}-${todo.content}`} todo={todo} />
         ))}
-      </ScrollableOverlay>
+      />
     </WorkStatusCollapsibleSection>
   );
 };

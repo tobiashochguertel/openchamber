@@ -1,3 +1,4 @@
+import { MachineIcon } from '@/components/icon/MachineIcon';
 import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { Spinner } from '@/components/ui/spinner';
@@ -11,6 +12,7 @@ import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/short
 import { sessionEvents } from '@/lib/sessionEvents';
 import { useUIStore } from '@/stores/useUIStore';
 import { formatTimelineDate, type TimelineDay } from './timelineDates';
+import { MachineStatusMark } from './works/MachineStatus';
 
 const AddProjectButton: React.FC = () => {
   const { t } = useI18n();
@@ -55,13 +57,17 @@ export const SessionSidebarActivityHeader: React.FC<{
   const { t } = useI18n();
   const chats = activityKey === 'chats';
   const timeline = activityKey === 'timeline';
-  return <div className="relative group/chats -ms-2.5 -me-2">
+  const pagesAction = activityKey === 'pages'
+    ? t(collapsed ? 'sessions.sidebar.pages.expand' : 'sessions.sidebar.pages.collapse')
+    : undefined;
+  const toggle = (
     <button
       type="button"
       onClick={onToggle}
       data-row-drag=""
       className={cn('group flex w-full items-center gap-1 py-1 ps-4 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50', chats || timeline ? 'pe-10' : 'pe-3.5')}
       aria-expanded={!collapsed}
+      aria-label={pagesAction}
     >
       <span className="min-w-0 truncate typography-ui-label font-medium text-muted-foreground" dir="auto">
         {label ?? (isBuiltinActivityKey(activityKey) ? t(ACTIVITY_TITLE_KEY[activityKey]) : '')}
@@ -77,6 +83,12 @@ export const SessionSidebarActivityHeader: React.FC<{
       {statusIndicator ? <span className="ms-0.5 inline-flex shrink-0 items-center">{statusIndicator}</span> : null}
       {loading ? <Spinner className="size-3 text-muted-foreground" aria-label={t('sessions.sidebar.group.empty.loadingSessions')} /> : null}
     </button>
+  );
+  return <div className="relative group/chats -ms-2.5 -me-2">
+    {pagesAction ? <Tooltip>
+      <TooltipTrigger asChild>{toggle}</TooltipTrigger>
+      <TooltipContent side="top">{pagesAction}</TooltipContent>
+    </Tooltip> : toggle}
     {chats ? <button
       type="button"
       onClick={(event) => { event.stopPropagation(); onNewChat(); }}
@@ -123,6 +135,34 @@ export const SessionSidebarCaption: React.FC<{
     {addsProjects ? <AddProjectButton /> : null}
   </div>;
 };
+
+export const SessionSidebarComputerHeading: React.FC<{
+  nodeId: string | null;
+  label: string | undefined;
+  collapsed: boolean;
+  alwaysShowActions: boolean;
+  statusIndicator?: React.ReactNode;
+  onToggle: () => void;
+}> = ({ nodeId, label, collapsed, alwaysShowActions, statusIndicator = null, onToggle }) => (
+  <button
+    type="button"
+    onClick={onToggle}
+    className="group -ms-2.5 -me-2 flex w-[calc(100%+1.125rem)] items-center gap-1.5 py-1 ps-4 pe-3.5 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+    aria-expanded={!collapsed}
+  >
+    <MachineIcon nodeId={nodeId} className="size-4 shrink-0 text-muted-foreground" />
+    <span className="min-w-0 truncate typography-ui-label font-semibold text-foreground" dir="auto">{label}</span>
+    {nodeId ? <MachineStatusMark nodeId={nodeId} /> : null}
+    <Icon
+      name={collapsed ? 'arrow-right-s' : 'arrow-down-s'}
+      className={cn(
+        'h-3.5 w-3.5 shrink-0 text-muted-foreground',
+        collapsed || alwaysShowActions ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100',
+      )}
+    />
+    {statusIndicator ? <span className="inline-flex shrink-0 items-center">{statusIndicator}</span> : null}
+  </button>
+);
 
 export const SessionSidebarDateHeading: React.FC<{
   day: TimelineDay | null;

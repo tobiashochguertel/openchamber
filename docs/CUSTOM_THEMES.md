@@ -130,7 +130,7 @@ A value OpenChamber cannot use (a misspelled option, a number out of range, some
 
 ### Background
 
-`background` describes what lies behind the chat, the header and the panels beside it. Its layers stay still while the sidebar and panels open and close.
+`background` describes what lies behind the chat and the panels beside it. Its layers stay still while the sidebar and panels open and close.
 
 ```json
 {
@@ -160,6 +160,10 @@ Replacing the image file updates open windows. While a background is drawn, the 
 
 `corners` scales every corner in the app: `0` is square, `1` the app's own corners, `2` twice as round.
 
+The icon rail shares the window background. Older themes still load, but OpenChamber ignores `parts.iconRail.background`.
+
+Set `"windowTint": "#18406080"` at the top level to tint the header, sidebar, icon rail and gaps between panels blue at 50% opacity. The last two hex digits set opacity: `00` leaves the blur clear, `ff` hides it. Without blur, the tint goes over the solid window background. You can also use `rgba(24, 64, 96, 0.5)` or `transparent`, or override `windowTint` in a state. Omit it for the automatic tint. OpenChamber ignores separate header, sidebar and icon rail fills in older themes.
+
 ### The hairline edge
 
 Panels, cards, the composer and menus have a hairline edge. `colors.surface.edge` colors it everywhere at once.
@@ -170,12 +174,9 @@ Panels, cards, the composer and menus have a hairline edge. `colors.surface.edge
 
 | Part | Options |
 |---|---|
-| `header` | `background`: the bar above the chat. Without it, the bar shows the background |
-| `iconRail` | `background`: the column of panel icons at the window's edge |
-| `sidebar` | `background`; `edge` on the side facing the chat |
 | `chat` | `background`: the chat column behind the messages and the composer |
-| `contextPanel` | `background`: a side or bottom panel |
-| `workStatus` | `background`: the work status panel beside the chat (context, usage, tasks, checks) |
+| `contextPanel` | `background`: the open side or bottom card, excluding the gaps around it |
+| `workStatus` | `background` of the floating panel and mobile pane. The docked column stays transparent between cards. |
 | `userMessage` | `background`, `foreground` (its text), `border`, `accentEdge` (a stronger edge where the text starts), `corners`: `round` or `square` |
 | `composer` | `background`, `border`, `shadow`; `focusBorderColor` and `focusShadow` while you type in it |
 | `sessionRow` | `selectedBackground`, `selectedForeground`, `selectedEdge` (an edge where the open session's row starts); `busy`, `waiting` and `failed`, each with `background` and `foreground`, for rows whose session is in that state |
@@ -199,7 +200,7 @@ Keep what floats over the scrolling chat opaque, such as the composer and the wo
 
 ### Change with what the app is doing
 
-`states` changes the theme while something holds. Each state takes `colors` (any color role except `syntax`, merged over the theme's own; states fill in the derived colors the same way), `background` (`dim`, `dimColor`, `pattern`) and `parts`, all optional.
+`states` changes the theme while something holds. Each state takes `colors` (any color role except `syntax`, merged over the theme's own; states fill in the derived colors the same way), `background` (`dim`, `dimColor`, `pattern`), `windowTint` and `parts`, all optional.
 
 | Group | States |
 |---|---|
@@ -214,7 +215,7 @@ Keep what floats over the scrolling chat opaque, such as the composer and the wo
       "busy": { "parts": { "composer": { "border": { "color": "#fcee0a", "width": 2 } } } },
       "failed": { "colors": { "primary": { "base": "#ff2a6d" } } }
     },
-    "agent": { "plan": { "parts": { "header": { "background": "#003a40" } } } },
+    "agent": { "plan": { "windowTint": "#003a40" } },
     "daypart": { "night": { "background": { "dim": 0.85 } } }
   }
 }
@@ -243,6 +244,12 @@ A web page can offer an install button for the desktop app: `openchamber://theme
 ### Make a theme with an agent
 
 Type `/new-theme` and what you want in a chat, for example `/new-theme a dark forest theme with my photo ~/Pictures/forest.jpg as the background`. The agent writes the file into the themes folder; select the theme in **Settings → Appearance**, and its later edits apply live.
+
+### See-through windows on Linux
+
+On Linux, start the desktop app with `OPENCHAMBER_TRANSPARENT_WINDOW=1` and keep the default title bar (not the native one in Settings) to let the desktop show through the window. The amount comes from the theme's own colors: give `colors.surface.background`, `colors.surface.muted` or `colors.surface.elevated` an alpha, such as `#101418cc` or `rgb(16 20 24 / 0.8)`, and those surfaces show that much of the desktop. Docked panels are cards on the `surface.background` canvas, so the canvas behind a panel adds to its fill. A theme whose surface colors are opaque, or whose alpha OpenChamber cannot read (a `var()` or `color-mix()`), stays opaque.
+
+Without the environment variable, with the native title bar, and on other platforms and runtimes, the window stays opaque and the theme renders as it always has. In a see-through window text and icons drop their alpha so they stay readable, and the composer and the sidebar while it peeks over the chat keep opaque fills, because messages scroll under them.
 
 ## Tune the theme in the app
 

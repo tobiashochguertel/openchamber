@@ -1,4 +1,5 @@
 import type { Agent } from '@/lib/opencode/model';
+import { agentLabel, agentLabelById, type Translate } from '@/lib/agentLabel';
 import { getProviderModelDisplayName, type DisplayProvider } from '@/lib/modelDisplay';
 
 export type MobileControlsPanel = 'model' | 'agent' | 'variant' | null;
@@ -35,16 +36,15 @@ export const getCycledPrimaryAgentName = (
 
 const capitalizeLabel = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
-export const getAgentDisplayName = (agents: Agent[], agentName?: string) => {
+export const getAgentDisplayName = (agents: Agent[], agentName: string | undefined, t: Translate) => {
     if (agentName) {
-        const agent = agents.find((entry) => entry.name === agentName);
-        return agent ? capitalizeLabel(agent.name) : capitalizeLabel(agentName);
+        return agentLabelById(agents, agentName, t);
     }
 
     const primaryAgents = agents.filter((agent) => isPrimaryMode(agent.mode));
     const buildAgent = primaryAgents.find((agent) => agent.name === 'build');
     const fallbackAgent = buildAgent || primaryAgents[0] || agents[0];
-    return fallbackAgent ? capitalizeLabel(fallbackAgent.name) : 'Select agent';
+    return fallbackAgent ? agentLabel(fallbackAgent, t) : t('chat.modelControls.selectAgent');
 };
 
 export const getModelDisplayName = (
@@ -73,6 +73,11 @@ export const getEffortTone = (variant?: string): EffortTone => {
 };
 
 export const getEffortToneClass = (variant?: string) => EFFORT_TONE_CLASS[getEffortTone(variant)];
+
+export const shownEffortLabel = (variant?: string | null): string => {
+    const name = variant?.trim() || 'default';
+    return name[0].toLowerCase() + name.slice(1);
+};
 
 export const formatEffortLabel = (variant?: string) => {
     if (!variant || variant.trim().length === 0) {

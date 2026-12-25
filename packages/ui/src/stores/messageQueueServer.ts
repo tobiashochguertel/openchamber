@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { runtimeFetch, type RuntimeFetchOptions } from '@/lib/runtime-fetch';
+import { upstreamRootDirectory, type UpstreamKey } from '@/lib/locations/location';
 import { contextPartMetadataSchema } from '@/lib/messages/contextParts';
 import { serverAttachmentSchema } from './messageQueueAttachments';
 import { serverMentionFields } from './messageQueueMentions';
@@ -26,7 +27,7 @@ const serverContextPartSchema = z.discriminatedUnion('kind', [
         instructions: z.string().optional(),
     }),
     z.object({ kind: z.literal('instruction'), text: z.string() }),
-    z.object({ kind: z.literal('synthetic'), text: z.string() }),
+    z.object({ kind: z.literal('synthetic'), text: z.string(), id: z.string().optional() }),
 ]);
 
 const serverItemBaseSchema = z.object({
@@ -42,11 +43,23 @@ const serverItemBaseSchema = z.object({
     sendConfig: serverSendConfigSchema,
     goal: serverGoalSchema.optional(),
 });
+const serverCompactCurrentItemSchema = serverItemBaseSchema.extend({
+    action: z.literal('compact'),
+    actionSelection: z.never().optional(),
+    sendConfig: serverSendConfigSchema.partial(),
+});
+const serverCompactCapturedItemSchema = serverItemBaseSchema.extend({
+    action: z.literal('compact'),
+    actionSelection: z.literal('captured'),
+    sendConfig: serverSendConfigSchema,
+});
 
 const scheduledTaskSchema = z.object({
     projectId: z.string().min(1), taskId: z.string().min(1),
 });
 const serverItemSchema = z.union([
+    serverCompactCapturedItemSchema,
+    serverCompactCurrentItemSchema,
     serverItemBaseSchema.extend({ scheduledTask: scheduledTaskSchema, sendConfig: serverSendConfigSchema.partial() }),
     serverItemBaseSchema,
 ]);
@@ -91,8 +104,14 @@ export const requestJson = async <T,>(schema: z.ZodType<T>, path: string, init?:
 
 export const sessionPath = (sessionId: string) => `/api/message-queue/sessions/${encodeURIComponent(sessionId)}`;
 
-export const readOwnerSnapshot = (owner: string, signal?: AbortSignal) => requestJson(
+export const broadcastOwner = (spaceId: string | undefined, nodeId: string | undefined): UpstreamKey => {
+    if (spaceId) return `space:${spaceId}`;
+    if (nodeId) return `node:${nodeId}`;
+    return 'host';
+};
+
+export const readOwnerSnapshot = (owner: UpstreamKey, signal?: AbortSignal) => requestJson(
     serverSnapshotSchema,
     '/api/message-queue',
-    { directory: owner ? `/spaces/${owner}` : null, signal },
+    { directory: upstreamRootDirectory(owner), signal },
 );

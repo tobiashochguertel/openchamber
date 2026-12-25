@@ -7,7 +7,7 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { fromDirectoryKey, normalizeConfigPath as resolveConfigDirectory, toDirectoryKey } from './directories';
 import { resolveProjectDirectory } from './worktreeProjects';
 import { isChatDraftOpen, getFallbackProjectDirectory } from './projectDefaults';
-import { isSpaceDirectory } from '@/lib/spaces/space-route';
+import { traitsOf } from '@/lib/locations/traits';
 import { resolveProjectForSessionDirectory } from '@/lib/projectResolution';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -33,7 +33,9 @@ let _initializeAppInFlight: Promise<void> | null = null;
 
 export const createConfigConnection: ConfigSlice<'probeConnection' | 'checkConnection' | 'initializeApp'> = (set, get) => ({
     probeConnection: async (options?: { timeoutMs?: number }) => {
+        const runtimeContext = captureConfigRuntimeContext();
         const isHealthy = await probeOpenCodeHealth(options?.timeoutMs);
+        if (!isConfigRuntimeContextCurrent(runtimeContext)) return false;
         if (isHealthy) {
             set({ isConnected: true, hasEverConnected: true, connectionPhase: "connected" });
             return true;
@@ -155,7 +157,7 @@ export const createConfigConnection: ConfigSlice<'probeConnection' | 'checkConne
                 const initialDirectory = opencodeClient.getDirectory()
                     ?? useDirectoryStore.getState().currentDirectory
                     ?? fromDirectoryKey(get().activeDirectoryKey);
-                const resolvedProject = isSpaceDirectory(initialDirectory) ? null : resolveProjectForSessionDirectory(
+                const resolvedProject = traitsOf(initialDirectory).foreignDisk ? null : resolveProjectForSessionDirectory(
                     useProjectsStore.getState().projects,
                     useSessionUIStore.getState().availableWorktreesByProject,
                     initialDirectory ?? null,

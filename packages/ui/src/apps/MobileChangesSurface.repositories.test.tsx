@@ -1,3 +1,4 @@
+import { startCountingRenders, stopCountingRenders } from '@/test/componentRenders';
 import React, { act } from 'react';
 import { afterEach, expect, test } from 'bun:test';
 import { plugin } from 'bun';
@@ -139,6 +140,7 @@ const mountChanges = async (options: {
     openLink: (path: string) => act(async () => follow({ path, staged: false })),
     fileReads: server.fileReads,
     posted: server.posted, requests: server.requests, statusReads: server.statusReads, release: server.release, held: server.held,
+    statuses: server.statuses,
   };
 };
 
@@ -426,6 +428,53 @@ test('a sync is reported with its repository and refreshes it when another repos
   expect(view.activeName()).toBe('web');
 }, 120_000);
 
+test('after a reload, a push still running shows with Check again, and once it ended one Check again reads the repository fresh and frees Sync', async () => {
+  const root = '/phone-recovered';
+  const operationPath = '/api/git/network-operations/recovered-1';
+  const recoveredPlan = {
+    state: 'planned' as const, operationId: 'recovered-1', runtimeIdentity: { id: 'runtime-one', platform: 'web' as const },
+    target: { operation: 'push' as const, repositoryId: `repository ${root}`, bindingRevision: 0, configRevision: 'config',
+      remote: { name: 'origin', endpoint: { displayUrl: 'https://example.com/team/repo.git', fingerprint: 'f'.repeat(43) } },
+      sourceRef: 'refs/heads/main', destinationRef: 'refs/heads/main' },
+    transport: { mode: 'system' as const, verification: { status: 'unverified' as const, reason: 'system-credentials' as const } },
+    completedSteps: [],
+  };
+  const view = await mountChanges({
+    root, hold: [operationPath], routes: remoteRoutes('recovered'),
+    statuses: [[root, { ...status('main'), tracking: 'origin/main', ahead: 1 }]],
+  });
+  const sync = () => view.button('Sync Changes');
+  const checkAgain = () => [...view.container.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Check again');
+  await view.until(() => Boolean(sync()?.textContent?.includes('↑1')));
+
+  // The push this page started before the reload is only in the recovery
+  // record: the client has no tracking for it, so its end clears no cache.
+  const { getRuntimeKey } = await import('@/lib/runtime-switch');
+  const { gitOperationRecoveryOwner } = await import('@/lib/source-control/git-operation-recovery');
+  await act(async () => { await gitOperationRecoveryOwner.remember(getRuntimeKey(), recoveredPlan, root); });
+  await view.until(() => view.held(operationPath) === 1);
+  view.release(operationPath, Response.json({ ...recoveredPlan, state: 'running', completedSteps: ['validated'] }));
+  await view.until(() => Boolean(view.container.textContent?.includes('Running')));
+  expect(checkAgain()).toBeDefined();
+  expect(sync()?.disabled).toBe(true);
+  expect(view.button('More sync actions')?.disabled).toBe(true);
+
+  // The push ends on the server; a status read answered just before it is still cached.
+  view.statuses.set(root, { ...status('main'), tracking: 'origin/main', ahead: 0 });
+  const { getGitStatus } = await import('@/lib/gitApiHttp');
+  await act(async () => { await getGitStatus(root); });
+  const reads = view.statusReads.length;
+  await view.click(checkAgain());
+  await view.until(() => view.held(operationPath) === 1);
+  view.release(operationPath, Response.json({ ...recoveredPlan, state: 'succeeded', completedSteps: ['validated', 'transferred'] }));
+  await view.until(() => !checkAgain() && sync()?.disabled === false);
+  await view.until(() => !sync()?.textContent?.includes('↑'));
+
+  expect(view.statusReads.length).toBeGreaterThan(reads);
+  expect(view.container.textContent).not.toContain('Running');
+  expect(view.button('More sync actions')?.disabled).toBe(false);
+}, 60_000);
+
 test('a link to a file opens it from the repository that holds it, whichever repository is active', async () => {
   const root = '/phone-link';
   const web = `${root}/web`;
@@ -530,6 +579,36 @@ test('Commit sends the staged paths and asks for nothing more to be staged, so a
     { message: 'change the index', addAll: false, files: ['src/index.ts'], stageFiles: [] },
   ]);
 }, 120_000);
+
+test('typing a commit message renders neither the Changes pane nor the rows of its changed files', async () => {
+  const root = '/phone-commit-typing';
+  const paths = Array.from({ length: 30 }, (_, index) => `src/area-${index % 3}/file-${index}.ts`);
+  const counted = ['MobileChangesPane', 'ChangeRow'];
+  startCountingRenders();
+  cleanups.push(() => { stopCountingRenders(); });
+  // The diffs stay unanswered, so only the typing renders while renders are counted.
+  const view = await mountChanges({
+    root, hold: ['/api/git/file-diff'],
+    statuses: [[root, status('main', paths.map((path, index) => (index % 10 === 0 ? staged(path) : changed(path))))]],
+  });
+  await view.until(() => paths.every((path) => Boolean(view.container.querySelector(`button[aria-label$=" ${path}"]`)))
+    && Boolean(view.messageField()) && view.held('/api/git/file-diff') > 0);
+  const mounted = stopCountingRenders();
+  // Each counted name rendered while the pane mounted, so a zero below is not a renamed component.
+  expect(counted.filter((name) => !mounted.has(name))).toEqual([]);
+
+  const message = 'fix: typo';
+  startCountingRenders();
+  for (let length = 1; length <= message.length; length += 1) await view.writeDraft(message.slice(0, length));
+  const renders = stopCountingRenders();
+
+  expect(view.draft()).toBe(message);
+  // The commit form renders on each key, so the counter saw the typing and the zeros below are real.
+  expect(renders.size).toBeGreaterThan(0);
+  expect(counted.map((name) => [name, renders.get(name) ?? 0])).toEqual([
+    ['MobileChangesPane', 0], ['ChangeRow', 0],
+  ]);
+}, 60_000);
 
 test('a comment on a file of the one repository inside a folder is kept under its path from the folder', async () => {
   const root = '/phone-folder-label';

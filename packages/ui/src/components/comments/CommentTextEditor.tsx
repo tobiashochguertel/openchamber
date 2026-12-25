@@ -5,15 +5,16 @@ import { ComposerEditor, type ComposerEditorHandle } from '@/components/chat/com
 import type { ComposerLanguageContext } from '@/components/chat/composer/language/tokenize';
 import { isIMECompositionEvent } from '@/lib/ime';
 import { cn } from '@/lib/utils';
-import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { useInputStore } from '@/sync/input-store';
 import type { CommentImagePaste } from './useCommentImagePaste';
+import { useCommentSnippetTriggers } from './commentSnippets';
 import { useCommentFieldPicker } from './useCommentFieldPicker';
 import { useCommentEnterSubmit } from './useCommentEnterSubmit';
 
 const EMPTY_NAMES: ReadonlySet<string> = new Set();
 
 export interface CommentTextEditorProps {
+    ref?: React.Ref<HTMLDivElement>;
     value: string;
     onChange: (value: string) => void;
     onSubmit: () => void;
@@ -28,6 +29,7 @@ export interface CommentTextEditorProps {
 }
 
 export function CommentTextEditor({
+    ref,
     value,
     onChange,
     onSubmit,
@@ -42,27 +44,20 @@ export function CommentTextEditor({
 }: CommentTextEditorProps) {
     const editorRef = React.useRef<ComposerEditorHandle>(null);
 
-    const snippets = useSnippetsStore((state) => state.snippets);
+    const knownSnippetTriggers = useCommentSnippetTriggers();
     const attachedFiles = useInputStore((state) => state.attachedFiles);
     const themeVariant = useOptionalThemeSystem()?.currentTheme.metadata.variant === 'light' ? 'light' : 'dark';
     const { pendingFilenames } = imagePaste;
-    const languageContext = React.useMemo<ComposerLanguageContext>(() => {
-        const knownSnippetTriggers = new Set<string>();
-        for (const snippet of snippets) {
-            knownSnippetTriggers.add(snippet.name.toLowerCase());
-            for (const alias of snippet.aliases ?? []) knownSnippetTriggers.add(alias.toLowerCase());
-        }
-        return {
-            inputMode: 'normal',
-            knownAgentNames: EMPTY_NAMES,
-            confirmedMentions: EMPTY_NAMES,
-            knownSlashNames: EMPTY_NAMES,
-            knownSnippetTriggers,
-            attachmentFilenames: attachedFiles.map((file) => file.filename),
-            pendingAttachmentFilenames: pendingFilenames,
-            fileIconVariant: themeVariant,
-        };
-    }, [attachedFiles, pendingFilenames, snippets, themeVariant]);
+    const languageContext = React.useMemo<ComposerLanguageContext>(() => ({
+        inputMode: 'normal',
+        knownAgentNames: EMPTY_NAMES,
+        confirmedMentions: EMPTY_NAMES,
+        knownSlashNames: EMPTY_NAMES,
+        knownSnippetTriggers,
+        attachmentFilenames: attachedFiles.map((file) => file.filename),
+        pendingAttachmentFilenames: pendingFilenames,
+        fileIconVariant: themeVariant,
+    }), [attachedFiles, knownSnippetTriggers, pendingFilenames, themeVariant]);
 
     const getCaret = React.useCallback(() => editorRef.current?.getSelection().start ?? 0, []);
     const replaceRange = React.useCallback((from: number, to: number, insert: string) => {
@@ -106,7 +101,7 @@ export function CommentTextEditor({
     };
 
     return (
-        <div className={cn('relative min-w-0 flex-1', className)}>
+        <div ref={ref} className={cn('relative min-w-0 flex-1', className)}>
             {fieldPicker.picker}
             <ComposerEditor
                 ref={editorRef}

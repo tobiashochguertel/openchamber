@@ -7,6 +7,7 @@ import { resolveGlobalSessionDirectory, useGlobalSessionsStore } from '@/stores/
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { getAdmissionNavigationRevision, useSessionUIStore } from './session-ui-store';
 import { subscribeGlobalSessionMoves } from './session-moves';
+import { setSessionReadDirectoryResolver } from './session-read-directory';
 import { isSessionDirectoryAdmitted, resolveAdmittedLineageDirectory } from './session-admission-rule';
 import { ensureChatsRootDirectory } from '@/lib/chatDirectories';
 import { isVSCodeRuntime } from '@/lib/desktop';
@@ -14,10 +15,18 @@ import type { ProjectEntry } from '@/lib/api/types';
 import { git } from '@/lib/gitApi';
 import { listedLinkedWorktrees } from '@/lib/worktrees/readOnlySessionAssociation';
 import { checkoutHoldsDirectory } from '@/lib/worktrees/worktreePaths';
+import { isMachineWorktreeOf, machineCheckoutOf } from '@/lib/locations/machineCheckout';
+import { nodeIdOfLocation } from '@/lib/locations/location';
+import { useFolderPresenceStore } from '@/lib/locations/folderPresence';
 
 export const isSessionAdmitted = (directory: string | null | undefined): boolean => isSessionDirectoryAdmitted(
   directory, useProjectsStore.getState().projects, useSessionUIStore.getState().availableWorktreesByProject,
-);
+) || isGoneFolder(directory);
+
+const isGoneFolder = (directory: string | null | undefined): boolean => {
+  const normalized = normalizePath(directory);
+  return Boolean(normalized && useFolderPresenceStore.getState().missing.has(normalized));
+};
 
 function nestedSessionProject(sessionId: string, directory: string) {
   if (isVSCodeRuntime()) return null;
@@ -67,14 +76,24 @@ export const resolveProjectRefForWorktreeDirectory = (directory: string | null, 
   const projects = useProjectsStore.getState().projects;
   if (projectId) {
     const project = projects.find((entry) => entry.id === projectId);
-    if (project?.path) return { id: project.id, path: project.path };
+    if (project?.path) return { id: project.id, path: machineCheckoutOf(directory, project.path) ?? project.path };
   }
   const resolved = resolveProjectForSessionDirectory(projects, useSessionUIStore.getState().availableWorktreesByProject, directory);
   return resolved?.path ? { id: resolved.id, path: resolved.path } : null;
 };
 
+export const isMachineWorktreeOfProject = (directory: string | null, projectId: string | null | undefined): boolean => (
+  isMachineWorktreeOf(directory, useProjectsStore.getState().projects.find((entry) => entry.id === projectId)?.path)
+);
+
 export const withAdmittedLineage = (sessionId: string, directory: string | null): string | null => (
   directory && !isSessionAdmitted(directory) ? admittedLineageDirectory(sessionId) ?? directory : directory
+);
+
+setSessionReadDirectoryResolver(withAdmittedLineage);
+
+export const detachedChildReadDirectory = (parentId: string | null | undefined, directory: string | null): string | null => (
+  parentId && directory && !isSessionAdmitted(directory) ? admittedLineageDirectory(parentId) : null
 );
 
 const ADMISSION_WAIT_MS = 10_000;
@@ -111,7 +130,7 @@ const waitUntilRecordedIn = (sessionId: string, directory: string) => waitForAdm
 }, (check) => useGlobalSessionsStore.subscribe((state, previous) => { if (state.entityById !== previous.entityById) check(); }));
 
 type AdmissionOwner = { indexed: boolean; isOpenCurrent?: () => boolean };
-const pending = new Map<string, { sessionIds: Map<string, AdmissionOwner>; request: Promise<string | null> }>();
+const pending = new Map<string, { sessionIds: Map<string, AdmissionOwner>; openers: Array<() => boolean>; request: Promise<string | null> }>();
 let generation = 0;
 subscribeRuntimeEndpointWillChange(() => { generation += 1; pending.clear(); });
 
@@ -130,9 +149,12 @@ const tryAdmitSession = (sessionId: string, directory: string, deliberate = fals
   };
   if (existing) {
     existing.sessionIds.set(sessionId, open);
+    if (deliberate) existing.openers.push(isOpenCurrent ?? (() => true));
     return existing.request;
   }
   const sessionIds = new Map([[sessionId, open]]);
+  const openers: Array<() => boolean> = [];
+  const wantsPrompt = () => deliberate || openers.some((isOpen) => isOpen());
   const currentSession = (canonical: string | null = null, sessionId?: string): string | null => {
     if (runtimeKey !== getRuntimeKey() || version !== generation) return null;
     for (const [id, owner] of sessionIds) {
@@ -151,7 +173,7 @@ const tryAdmitSession = (sessionId: string, directory: string, deliberate = fals
     if (!isVSCodeRuntime()) await ensureChatsRootDirectory();
     if (!currentSession()) return null;
     if (isSessionAdmitted(normalized)) return normalized;
-    if (!await requestOpenCodeTrust(normalized, { deliberate, background: !deliberate, throwOnError: true })) return null;
+    if (!await requestOpenCodeTrust(normalized, { deliberate, wantsPrompt, background: !wantsPrompt(), throwOnError: true })) return null;
     const admittedBy = (id: string) => isSessionAdmitted(normalized) || Boolean(nestedLineageProject(id, normalized));
     let currentId = currentSession();
     if (currentId === null) return null;
@@ -177,7 +199,7 @@ const tryAdmitSession = (sessionId: string, directory: string, deliberate = fals
     for (let ownerId: string | null = currentId; ownerId !== null; ownerId = currentSession()) {
       const id = ownerId;
       const ownsRegistration = (directory: string) => currentSession(normalizePath(directory), id) !== null;
-      const confirmed = normalizePath(await useProjectsStore.getState().adoptSessionProject(id, normalized, ownsRegistration, deliberate));
+      const confirmed = normalizePath(await useProjectsStore.getState().adoptSessionProject(id, normalized, ownsRegistration, wantsPrompt));
       if (!confirmed) {
         if (ownsRegistration(normalized)) return null;
         continue;
@@ -188,7 +210,7 @@ const tryAdmitSession = (sessionId: string, directory: string, deliberate = fals
     }
     return null;
   })().finally(() => { if (pending.get(key)?.request === request) pending.delete(key); });
-  pending.set(key, { sessionIds, request });
+  pending.set(key, { sessionIds, openers, request });
   return request;
 };
 
@@ -250,19 +272,32 @@ export const subscribeSessionAdmission = (): (() => void) => {
       }
     }
     const selectedRecord = ui.currentSessionId ? records.get(ui.currentSessionId) : null;
-    const selectedDirectory = selectedRecord ? resolveGlobalSessionDirectory(selectedRecord) : ui.currentSessionDirectory;
+    const selectedDirectory = selectedRecord && !nodeIdOfLocation(ui.currentSessionDirectory)
+      ? resolveGlobalSessionDirectory(selectedRecord) : ui.currentSessionDirectory;
     if (ui.currentSessionId && selectedDirectory && !isSessionAdmitted(selectedDirectory) && !nestedSessionProject(ui.currentSessionId, selectedDirectory) && !admittedLineageDirectory(ui.currentSessionId)) {
       const id = ui.currentSessionId;
       ui.setCurrentSession(null);
       parked = { id, revision: getAdmissionNavigationRevision() };
     }
   };
+  const followOpenChild = () => {
+    const { currentSessionId, currentSessionDirectory, setCurrentSession } = useSessionUIStore.getState();
+    const record = currentSessionId ? useGlobalSessionsStore.getState().entityById.get(currentSessionId) : null;
+    if (!current() || !currentSessionId || !record?.parentID) return;
+    const directory = withAdmittedLineage(currentSessionId, resolveGlobalSessionDirectory(record));
+    if (directory !== currentSessionDirectory && isSessionAdmitted(directory)) void setCurrentSession(currentSessionId, directory);
+  };
   const stopSessions = useGlobalSessionsStore.subscribe((state, previous) => {
     if (state.entityById !== previous.entityById) gateSelection();
   });
-  const stopProjects = useProjectsStore.subscribe((state, previous) => { if (state.projects !== previous.projects) gateSelection(); });
+  const stopProjects = useProjectsStore.subscribe((state, previous) => {
+    if (state.projects === previous.projects) return;
+    gateSelection();
+    followOpenChild();
+  });
   const stopUI = useSessionUIStore.subscribe((state, previous) => {
     if (state.currentSessionId !== previous.currentSessionId || state.currentSessionDirectory !== previous.currentSessionDirectory || state.availableWorktreesByProject !== previous.availableWorktreesByProject || state.nestedSessionOwners !== previous.nestedSessionOwners) gateSelection();
+    if (state.availableWorktreesByProject !== previous.availableWorktreesByProject) followOpenChild();
   });
   gateSelection();
   return () => {

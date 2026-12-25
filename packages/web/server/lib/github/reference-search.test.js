@@ -363,6 +363,12 @@ describe('parseReferenceLookup', () => {
     expect(parseReferenceLookup('https://github.com/other/repo/issues/3', repos)).toEqual({ number: 3, repos: [], family: 'item' });
   });
 
+  it('looks a link up in a renamed repo under its old or new name', () => {
+    const renamed = { owner: 'acme', repo: 'app-renamed', source: 'origin', renamedFrom: { owner: 'acme', repo: 'app' } };
+    expect(parseReferenceLookup('https://github.com/acme/app/pull/7', [renamed])).toEqual({ number: 7, repos: [renamed], family: 'item' });
+    expect(parseReferenceLookup('https://github.com/acme/app-renamed/pull/7', [renamed])).toEqual({ number: 7, repos: [renamed], family: 'item' });
+  });
+
   it('looks a discussion link up only in the discussions list, and searches a link of the other family as text', () => {
     expect(parseReferenceLookup('https://github.com/acme/app/discussions/5#discussioncomment-1', repos, 'discussion'))
       .toEqual({ number: 5, repos: [origin], family: 'discussion' });
@@ -396,6 +402,7 @@ describe('toReference', () => {
     });
     expect(toReference({ __typename: 'Issue', ...common(2), state: 'CLOSED', stateReason: 'NOT_PLANNED' }, repos)?.state).toBe('not_planned');
     expect(toReference({ __typename: 'Issue', ...common(3), state: 'CLOSED', stateReason: 'COMPLETED' }, repos)?.state).toBe('completed');
+    expect(toReference({ __typename: 'Issue', ...common(4), state: 'CLOSED', stateReason: 'DUPLICATE' }, repos)?.state).toBe('duplicate');
   });
 
   it('maps a PR with its branches and head repo', () => {
@@ -561,6 +568,23 @@ describe('fetchReferenceDetail', () => {
     expect(pullDetail.pull?.canDismissReviews).toBe(canDismissReviews);
     const closed = await fetchReferenceDetail({ octokit: octokitWith({ ...pull(), state: 'CLOSED' }), owner: 'acme', repo: 'app', number: 9 });
     expect(closed.pull?.canDismissReviews).toBe(canDismissReviews === undefined ? undefined : false);
+  });
+
+  it('carries the bypass GitHub allows the viewer, and leaves it out when that read fails', async () => {
+    const answering = (bypass) => ({
+      graphql: async (query) => {
+        if (query.includes('query MergeBypassHolds')) throw new Error('not allowed');
+        if (query.includes('query MergeBypass(')) return bypass();
+        return query.includes('query ReferenceThreads') ? threadAnswer(pull()) : { repository: { issueOrPullRequest: pull() } };
+      },
+    });
+    const allowed = () => ({ repository: { pullRequest: {
+      state: 'OPEN', isDraft: false, headRefOid: 'abc1234', mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED',
+      viewerCanMergeAsAdmin: true, isInMergeQueue: false, mergeQueue: null,
+    } } });
+    const read = (bypass) => fetchReferenceDetail({ octokit: answering(bypass), owner: 'acme', repo: 'app', number: 9 });
+    expect((await read(allowed)).pull.mergeBypass).toEqual({ headSha: 'abc1234', holds: [{ kind: 'unknown' }] });
+    expect((await read(() => { throw new Error('timeout'); })).pull).not.toHaveProperty('mergeBypass');
   });
 
   it('merges a PR review into its comments, oldest first, with size and review', async () => {

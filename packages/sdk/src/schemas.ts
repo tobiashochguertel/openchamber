@@ -1,5 +1,7 @@
 export {
-  guestToolCardSchema,
+  actionsSchema,
+  commandsSchema,
+  guestLinksSchema,
   openChamberManifestSchema,
   PACKAGE_VERSION_PATTERN,
   packageManifestSchema,
@@ -8,12 +10,28 @@ export {
   sourceControlServiceLoginSchema,
 } from './parse.ts';
 export type { ManifestDocument } from './parse.ts';
+export { guestSettingsSectionsSchema } from './settings-schemas.ts';
+export { guestProviderLogosSchema, guestIconPackSchema, guestIconPacksSchema, ICON_PNG_HEADER_BYTES, isIconPngHeader } from './icon-schemas.ts';
+export { guestBlockArgNamesSchema } from './block-contribution-schema.ts';
+export { guestInlineWidgetContributionSchema, guestInlineWidgetSchema, guestInlineWidgetTemplateSchema } from './inline-widget-schemas.ts';
+export { guestToolAccentsSchema, guestToolCardSchema, guestToolInputCodeSchema, guestToolsSchema } from './tool-presentation-schemas.ts';
 export { guestStorageRequestSchema, guestStorageResultSchema, guestWorkspaceSnapshotSchema, guestProjectIconSchema } from './workspace-schemas.ts';
 export { guestStatusControlsSchema, guestStatusControlEventSchema } from './status-control-schemas.ts';
 export { guestStatusViewSchema } from './status-view-schemas.ts';
 export { mentionItemSchema, mentionsResolveResultSchema, serviceHostCallSchema } from './service-host-schemas.ts';
+export {
+  openCodePluginContributionObjectSchema,
+  openCodePluginContributionSchema,
+  openCodePluginOptionFieldSchema,
+  openCodePluginOptionsObjectSchema,
+  openCodePluginOptionsResultSchema,
+  openCodePluginOptionsSetPayloadSchema,
+  openCodePluginOptionsSnapshotSchema,
+} from './opencode-plugin-schemas.ts';
 export type { ServiceHostCall } from './service-host-schemas.ts';
 export { guestPopoverClosedEventSchema, guestPopoverRequestSchema } from './popover-schemas.ts';
+export { guestTrackerRequestSchema, guestTrackerResultSchema } from './tracker-reads-schemas.ts';
+export { guestItemSchema } from './item-schemas.ts';
 export {
   decodeServiceTransfer,
   encodeServiceTransfer,
@@ -23,8 +41,10 @@ export {
 } from './service-bytes-schemas.ts';
 export type { ServiceTransferRequestHead } from './service-bytes-schemas.ts';
 export {
-  guestItemSchema,
   guestMessageSchema,
+  guestNotifyRequestSchema,
+  guestNotifyResultSchema,
+  guestTrackerEnvelopeSchema,
   hostMessageSchema,
   parseGuestMessage,
   parseHostMessage,

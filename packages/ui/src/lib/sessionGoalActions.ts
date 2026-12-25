@@ -1,12 +1,15 @@
-import { abortCurrentOperation, patchSessionMetadata } from '@/sync/session-actions';
+import { abortCurrentOperation, applyModelPickToRetry, patchSessionMetadata, type MetadataWriteCondition } from '@/sync/session-actions';
+import { captureRuntimeInstance, getRuntimeKey } from '@/lib/runtime-switch';
+import { opencodeClient } from '@/lib/opencode/client';
 import type { Metadata } from '@/lib/opencode/model';
 import { distillGoalObjective } from '@/lib/smallModel';
 import { formatMessage, useI18nStore } from '@/lib/i18n';
 import { toast } from '@/components/ui';
-import { deleteGoalObjectiveFile, writeGoalObjectiveFile } from '@/lib/goalObjectiveFiles';
+import { deleteGoalObjectiveFile, writeEditedGoalObjectiveFile, writeGoalObjectiveFile } from '@/lib/goalObjectiveFiles';
 import { wrapSystemReminder } from '@/lib/systemReminder';
 import {
   SESSION_GOAL_OBJECTIVE_CHAR_LIMIT,
+  getSessionGoal,
   type SessionGoalPayload,
   type SessionGoalStatus,
 } from '@/lib/sessionGoalMetadata';
@@ -17,11 +20,23 @@ const isRecord = (value: unknown): value is Metadata =>
 const createGoalId = (): string =>
   `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
+const goalChanged = () => new Error('Goal changed before the edit was saved');
+
+const assertRuntime = (isCurrentRuntime: () => boolean): void => {
+  if (!isCurrentRuntime()) throw new Error('Goal was not updated because the runtime changed.');
+};
+
+const assertGoalEditable = async (sessionId: string, directory: string | undefined, goalId: string): Promise<void> => {
+  const current = getSessionGoal(await opencodeClient.getSession(sessionId, directory));
+  if (current?.id !== goalId || current.status === 'complete') throw goalChanged();
+};
+
 const writeGoal = (
   sessionId: string,
   directory: string | undefined,
   update: (currentGoal: Metadata | null) => Metadata | null,
-  expectedRuntimeKey?: string,
+  isCurrentRuntime?: () => boolean,
+  condition?: MetadataWriteCondition,
 ) =>
   patchSessionMetadata(sessionId, directory, (metadata) => {
     const namespace = isRecord(metadata.openchamber) ? metadata.openchamber : {};
@@ -34,7 +49,7 @@ const writeGoal = (
       delete nextNamespace.goal;
     }
     return { ...metadata, openchamber: nextNamespace };
-  }, expectedRuntimeKey);
+  }, undefined, condition, isCurrentRuntime);
 
 export interface SetSessionGoalInput {
   objective: string;
@@ -89,18 +104,30 @@ export async function setSessionGoal(
   existing: SessionGoalPayload | null,
   expectedRuntimeKey?: string,
 ): Promise<void> {
+  const isCurrentRuntime = captureRuntimeInstance();
+  assertRuntime(() => expectedRuntimeKey === undefined || getRuntimeKey() === expectedRuntimeKey);
   const rawObjective = input.objective.trim();
   if (!rawObjective) {
     throw new Error('Goal objective must not be empty');
   }
   const objective = await fitObjective(rawObjective);
+  assertRuntime(isCurrentRuntime);
   const tokenBudget = typeof input.tokenBudget === 'number' && Number.isFinite(input.tokenBudget) && input.tokenBudget > 0
     ? Math.floor(input.tokenBudget)
     : null;
-  const objectiveFile = await writeGoalObjectiveFile(sessionId, objective);
+  if (existing && existing.status !== 'active') {
+    await assertGoalEditable(sessionId, directory, existing.id);
+    assertRuntime(isCurrentRuntime);
+    await applyModelPickToRetry(sessionId, directory);
+    assertRuntime(isCurrentRuntime);
+  }
+  const editWrite = existing ? await writeEditedGoalObjectiveFile(sessionId, objective, existing.id) : null;
+  if (editWrite === 'refused') throw goalChanged();
+  const objectiveFile = editWrite ? editWrite !== 'failed' : await writeGoalObjectiveFile(sessionId, objective);
   const now = Date.now();
   await writeGoal(sessionId, directory, (currentGoal): Metadata => {
-    if (existing && currentGoal && currentGoal.id === existing.id && existing.status !== 'complete') {
+    if (existing) {
+      if (currentGoal?.id !== existing.id || currentGoal.status === 'complete') throw goalChanged();
       return {
         ...currentGoal,
         objective: objectiveFile ? '' : objective,
@@ -127,7 +154,7 @@ export async function setSessionGoal(
       createdAt: now,
       updatedAt: now,
     };
-  }, expectedRuntimeKey);
+  }, isCurrentRuntime, editWrite === 'checked' ? 'required' : undefined);
 }
 
 export async function setSessionGoalStatus(
@@ -135,8 +162,13 @@ export async function setSessionGoalStatus(
   directory: string | undefined,
   status: Extract<SessionGoalStatus, 'active' | 'paused' | 'complete'>,
 ): Promise<void> {
+  const isCurrentRuntime = captureRuntimeInstance();
   if (status === 'paused') {
     void abortCurrentOperation(sessionId);
+  }
+  if (status === 'active') {
+    await applyModelPickToRetry(sessionId, directory);
+    assertRuntime(isCurrentRuntime);
   }
   await writeGoal(sessionId, directory, (currentGoal) => {
     if (!currentGoal) return null;
@@ -148,7 +180,7 @@ export async function setSessionGoalStatus(
       ...(status === 'active' ? { turnsUsed: 0 } : {}),
       updatedAt: Date.now(),
     };
-  });
+  }, isCurrentRuntime);
 }
 
 export async function clearSessionGoal(sessionId: string, directory: string | undefined): Promise<void> {

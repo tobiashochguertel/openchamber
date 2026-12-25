@@ -5,7 +5,7 @@ import { checkContextSchema, isGraphqlRateLimitError, parseSummaryRefs, summariz
 import { DETAIL_COMMENT_LIMIT, DETAIL_QUERY, DETAIL_THREAD_COMMENT_LIMIT, DETAIL_THREADS_QUERY } from './detail-query.js';
 import { readPullReviewSurface, readReferenceReviews } from './review-summaries.js';
 import { referencesField } from './references.js';
-import { fetchPullStack } from './pull-stack.js';
+import { readPullSideReads } from './pull-side-reads.js';
 import { graphqlAliasesSchema, hasProperty, retainedEntry, referenceDirectory, livePage, referenceNodeAt } from './contracts.js';
 import { parseReferenceLookup, repoKey } from './reference-links.js';
 import { USER_PEOPLE_QUALIFIERS, searchTextNamesState } from './search-qualifiers.js';
@@ -401,7 +401,7 @@ export function toReference(value: GitHubEnvelope['data'], repos: ReferenceRepo[
   if (node.__typename === 'Issue') {
     const state = node.state === 'OPEN'
       ? 'open'
-      : node.stateReason === 'NOT_PLANNED' || node.stateReason === 'DUPLICATE' ? 'not_planned' : 'completed';
+      : node.stateReason === 'DUPLICATE' ? 'duplicate' : node.stateReason === 'NOT_PLANNED' ? 'not_planned' : 'completed';
     return { kind: 'issue', ...common, state };
   }
   if (node.__typename === 'Discussion') {
@@ -459,9 +459,9 @@ const editableText = (item: { body?: string | undefined; viewerCanUpdate?: boole
 export async function fetchReferenceDetail({ octokit, owner, repo, number, includeReferences = false }: PullRequestQuery & { includeReferences?: boolean }) {
   const threadRead = octokit.graphql(DETAIL_THREADS_QUERY, { owner, repo, number }).catch(() => undefined);
   const rosterRead = readReferenceReviews(octokit, owner, repo, number).catch(() => undefined);
-  const [response, stack, references] = await Promise.all([
+  const [response, sideReads, references] = await Promise.all([
     octokit.graphql(DETAIL_QUERY, { owner, repo, number }),
-    fetchPullStack({ octokit, owner, repo, number }).catch(() => undefined),
+    readPullSideReads({ octokit, owner, repo, number }),
     includeReferences ? referencesField(octokit, owner, repo, number) : {},
   ]);
   const parsed = detailSchema.parse(response);
@@ -546,9 +546,9 @@ export async function fetchReferenceDetail({ octokit, owner, repo, number, inclu
         url: commit.url,
       })),
       commitTotal: item.commits.totalCount,
+      ...sideReads,
     },
   };
-  if (stack !== undefined && detail.pull) detail.pull.stack = stack;
   if (threads === undefined) detail.threadsUnavailable = true;
   return { ...detail, ...pullAccessOf(parsed.repository?.viewerPermission), ...references };
 }

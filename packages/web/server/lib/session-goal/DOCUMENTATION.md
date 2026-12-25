@@ -105,8 +105,13 @@ before touching the filesystem). Rationale: metadata rides every
 - `routes.js` — `PUT/GET/DELETE /api/goals/objective/:sessionId`
   (OpenChamber-owned, registered before the generic proxy; JSON parsing via
   the `/api/goals` family in core-routes). The UI writes the file BEFORE
-  patching the goal metadata and falls back to an inline objective when the
-  write fails; `clearSessionGoal` deletes the file best-effort.
+  patching the goal metadata, because the loop reads the file as soon as the
+  metadata lets it run, and falls back to an inline objective when the
+  write fails; `clearSessionGoal` deletes the file best-effort. An edit sends
+  `goalId` with the PUT, and the route writes the file only while that goal is
+  the stored one and not complete (`409` otherwise) and answers with the
+  `goalId` it checked. A server without the check ignores the field and answers
+  without it, so the UI knows which servers decide the edit at the write.
 - The tick resolves the effective objective fresh on every cycle (the file
   is live-editable mid-goal) and falls back to the inline `objective` when
   the file is unreadable — a goal never dies because a file went away.
@@ -237,6 +242,11 @@ before touching the filesystem). Rationale: metadata rides every
     - terminal checks, cheapest first: assistant turn error → `blocked`;
       `tokensUsed >= tokenBudget` → `budgetLimited`;
       `turnsUsed >= ` the turn limit (Settings → Goal, `sessionGoalMaxAutoTurns`, 1–200, default 20; read on every tick) → `blocked`;
+    - the progress audit's deadline is Settings → Goal, `sessionGoalAuditTimeout` (`default` or `custom`) with
+      `sessionGoalAuditTimeoutSeconds` (1–3600), read on every tick. `default` keeps today's deadlines (15 s on the
+      classifier path, the prompt-size budget on the small-model path); `custom` sets one
+      budget for the primary check and any fallback, starting at 60 s if only
+      the mode was saved;
     - error classification is independent of `finish`: `aborted` and `MessageAbortedError`
       keeps the pause/resume behavior; only a `finish: "length"` with no
       error, or `MessageOutputLengthError`, is an in-progress truncation that
@@ -357,6 +367,11 @@ kickoff for each one whose goal is active and has no timer or tick. The tick
 re-reads the goal from the store and checks the session is idle, so a busy
 session or a settled goal costs one read.
 
+If the session list fails or is malformed, recovery retries up to 6 times on
+an unref'd timer, beginning at 1 second and doubling the delay each time. An
+authoritative empty list ends recovery. A disconnect, new connection or
+runtime stop aborts the current read and clears the retry timer.
+
 ## UI consumers (packages/ui)
 
 - `lib/sessionGoalMetadata.ts` — payload parsing/types.
@@ -420,6 +435,12 @@ preserve the objective-file-before-metadata and metadata-before-dispatch
 ordering used by create and scheduled goals.
 
 ## Limitations
+
+- An edit's objective file is live as soon as the server accepts it, because
+  the file is keyed by session. When the goal completes, or another client
+  replaces it, between that file write and the edit's metadata write, the Save
+  fails and the goal keeps its status, id, budget and turn count, while its
+  objective already reads the edited text.
 
 - If goal metadata cannot be read or saved at retry exhaustion, settlement
   cannot be persisted or notified. The tick logs the failure and stops until
@@ -574,3 +595,20 @@ The predicate also rejects a retry window invalidated by a goal change, session
 status event, user abort or runtime stop.
 A rejected write returns `false` and emits no settlement notification. Direct
 OpenCode writes outside this store still lack a cross-process compare-and-set.
+
+### Why the audit deadline is configurable and not longer by default
+
+A local, single-slot evaluator endpoint queues the audit behind other work for
+longer than the default deadline (#7383). Custom gives the goal audit a single
+budget. It starts before evaluator selection, and fallback receives only the
+remaining time after an early failure or unusable answer. A goal's Jev request
+does not linger after a timeout. The connection to OpenCode or the classifier
+uses a request-local transport deadline for Custom; upstream providers and
+proxies may still end a request sooner. Default keeps the built-in budgets.
+
+Pausing, stopping, clearing or editing the goal invalidates the current audit.
+Its signal aborts the evaluator request, and a late answer cannot settle the
+goal or start fallback. Only audit failures or expiration count toward the
+two-failure rule. Expiration or cancellation stops waiting for the classifier
+endpoint without cancelling the underlying credential read. A late lookup
+cannot start an evaluator or keep the next tick parked.

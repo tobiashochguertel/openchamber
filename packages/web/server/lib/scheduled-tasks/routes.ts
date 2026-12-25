@@ -1,6 +1,9 @@
 import { asNonEmptyString } from '../shared/guards.js';
 import { randomUUID } from 'node:crypto';
 import { controlErrorFields } from '../openchamber-control/error.js';
+import { hubServerIdOfRequest, wantsOwnState, markOwnOriginClient } from '../upstreams/own-origin.js';
+import { registerToolView } from '../nodes/tool-view.js';
+import { areRemoteMachinesBlocked } from '../enterprise-mode.js';
 import type { ControlErrorFields } from '../openchamber-control/error.js';
 import type { Application, Request, Response } from '../shared/http-contracts.js';
 import type { createScheduledTasksRuntime } from './runtime.js';
@@ -18,6 +21,7 @@ export interface ScheduledTaskRouteDependencies extends ScheduledTaskServiceDepe
   scheduledTasksRuntime: ReturnType<typeof createScheduledTasksRuntime>;
   getOpenChamberEventClients: () => Set<ScheduledTaskEventClient>;
   writeSseEvent: ReturnType<typeof createNotificationEmitterRuntime>['writeSseEvent'];
+  readWaitingPages: (sessionId: string) => readonly { id: string; sessionID: string; title: string }[];
   scheduledTaskService?: ReturnType<typeof createScheduledTaskService>;
 }
 
@@ -53,6 +57,7 @@ export const registerScheduledTaskRoutes = (app: Application, dependencies: Sche
     scheduledTasksRuntime,
     getOpenChamberEventClients,
     writeSseEvent,
+    readWaitingPages,
     scheduledTaskService = createScheduledTaskService(dependencies),
   } = dependencies;
 
@@ -85,7 +90,7 @@ export const registerScheduledTaskRoutes = (app: Application, dependencies: Sche
     }
 
     try {
-      return res.json(await scheduledTaskService.upsert(projectID, taskInput));
+      return res.json(await scheduledTaskService.upsert(projectID, taskInput, { origin: 'user' }));
     } catch (error) {
       const fields = controlErrorFields(error);
       if (isStatusCode(fields?.statusCode)) return res.status(fields.statusCode).json({ error: fields.message });
@@ -136,7 +141,7 @@ export const registerScheduledTaskRoutes = (app: Application, dependencies: Sche
     }
 
     try {
-      return res.json({ tasks: await scheduledTaskService.remove(projectID, taskID) });
+      return res.json({ tasks: await scheduledTaskService.remove(projectID, taskID, { origin: 'user' }) });
     } catch (error) {
       const fields = controlErrorFields(error);
       if (isStatusCode(fields?.statusCode)) return res.status(fields.statusCode).json({ error: fields.message });
@@ -188,7 +193,7 @@ export const registerScheduledTaskRoutes = (app: Application, dependencies: Sche
     }
 
     try {
-      return res.json({ ok: true, ...await scheduledTaskService.run(projectID, taskID) });
+      return res.json({ ok: true, ...await scheduledTaskService.run(projectID, taskID, { restoreArchived: true }) });
     } catch (error) {
       const fields = controlErrorFields(error);
       if (isStatusCode(fields?.statusCode)) {
@@ -205,6 +210,15 @@ export const registerScheduledTaskRoutes = (app: Application, dependencies: Sche
     }
   });
 
+  app.get('/api/openchamber/scheduled-tasks/counts', async (_req, res) => {
+    try {
+      return res.json({ counts: await scheduledTaskService.counts() });
+    } catch (error) {
+      console.error('[ScheduledTasks] failed to count scheduled tasks:', error);
+      return res.status(500).json({ error: 'Failed to count scheduled tasks' });
+    }
+  });
+
   app.get('/api/openchamber/scheduled-tasks/status', async (_req, res) => {
     try {
       return res.json(await scheduledTaskService.status());
@@ -214,8 +228,19 @@ export const registerScheduledTaskRoutes = (app: Application, dependencies: Sche
     }
   });
 
-  app.get('/api/openchamber/events', (req, res) => {
+  app.get(['/api/openchamber/events', '/api/openchamber/sessions/:toolSession/tool-events'], async (req, res) => {
     const client: ScheduledTaskEventClient = res;
+    if (await wantsOwnState(req)) markOwnOriginClient(res);
+    let pages: { id: string; title: string }[] | undefined;
+    if (req.params.toolSession !== undefined) {
+      const id = asNonEmptyString(req.params.toolSession);
+      const hub = hubServerIdOfRequest(req);
+      if (!hub || !id || !/^ses_[A-Za-z0-9]{8,64}$/.test(id)) {
+        return res.status(403).json({ error: 'A tool view needs a paired hub and a session.' });
+      }
+      req.once('close', registerToolView(client, id, hub));
+      if (!areRemoteMachinesBlocked()) pages = readWaitingPages(id).map((page) => ({ id: page.id, title: page.title }));
+    }
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -234,6 +259,7 @@ export const registerScheduledTaskRoutes = (app: Application, dependencies: Sche
         properties: {
           connectedAt: Date.now(),
           connectionId: client.openchamberConnectionId,
+          pages,
         },
       });
     } catch {

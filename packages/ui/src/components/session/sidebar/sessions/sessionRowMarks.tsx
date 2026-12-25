@@ -1,6 +1,8 @@
 import React from 'react';
 import { Icon } from '@/components/icon/Icon';
+import { PendingRequestIcon } from '@/components/session/PendingRequestIcon';
 import { useI18n } from '@/lib/i18n';
+import { useFolderGoneLabel } from './useFolderGoneLabel';
 import type { SessionGoalPayload } from '@/lib/sessionGoalMetadata';
 import { sessionGoalMarkLabelKey, sessionGoalStatusColor } from '@/lib/sessionGoalPresentation';
 import { cn } from '@/lib/utils';
@@ -26,6 +28,30 @@ export function PinnedMark(): React.ReactNode {
     <RowMarkTooltip label={pinnedLabel}>
       <span className="inline-flex flex-shrink-0 items-center" aria-label={pinnedLabel}>
         <Icon name="pushpin" className="h-3 w-3 text-muted-foreground" />
+      </span>
+    </RowMarkTooltip>
+  );
+}
+
+export function FolderGoneMark({ directory }: { directory: string | null | undefined }): React.ReactNode {
+  const label = useFolderGoneLabel(directory);
+  if (!label) return null;
+  return (
+    <RowMarkTooltip label={label}>
+      <span className="inline-flex flex-shrink-0 items-center" role="img" aria-label={label}>
+        <Icon name="alert" className="h-3 w-3 text-status-warning" />
+      </span>
+    </RowMarkTooltip>
+  );
+}
+
+export function HubOwnedMark({ hub }: { hub: string }): React.ReactNode {
+  const { t } = useI18n();
+  const label = t('sessions.sidebar.session.fromHub', { hub });
+  return (
+    <RowMarkTooltip label={label}>
+      <span className="inline-flex flex-shrink-0 items-center" aria-label={label}>
+        <Icon name="machine" className="h-3 w-3 text-muted-foreground" />
       </span>
     </RowMarkTooltip>
   );
@@ -57,8 +83,8 @@ export function DoneHintMark({ className }: { className?: string }): React.React
 type PendingRequestBadgeKind = 'permission' | 'form';
 
 const PENDING_REQUEST_BADGES = [
-  { kind: 'permission', icon: 'shield', labelKey: 'sessions.sidebar.session.status.permissionRequired', openLabelKey: 'sessions.sidebar.session.status.permissionRequiredOpen' },
-  { kind: 'form', icon: 'question', labelKey: 'sessions.sidebar.session.status.questionPending', openLabelKey: 'sessions.sidebar.session.status.questionPendingOpen' },
+  { kind: 'permission', labelKey: 'sessions.sidebar.session.status.permissionRequired', openLabelKey: 'sessions.sidebar.session.status.permissionRequiredOpen' },
+  { kind: 'form', labelKey: 'sessions.sidebar.session.status.questionPending', openLabelKey: 'sessions.sidebar.session.status.questionPendingOpen' },
 ] as const;
 
 const BADGE_BUTTON_STYLE: React.CSSProperties = { minHeight: 0, minWidth: 0 };
@@ -69,14 +95,14 @@ export function PendingRequestBadges({ hasPermission, hasForm, onOpen }: {
   onOpen?: (kind: PendingRequestBadgeKind, target: HTMLElement) => void;
 }): React.ReactNode {
   const { t } = useI18n();
-  return PENDING_REQUEST_BADGES.map(({ kind, icon, labelKey, openLabelKey }) => {
+  return PENDING_REQUEST_BADGES.map(({ kind, labelKey, openLabelKey }) => {
     if (!(kind === 'permission' ? hasPermission : hasForm)) return null;
     if (!onOpen) {
       const label = t(labelKey);
       return (
         <RowMarkTooltip key={kind} label={label}>
           <span className="inline-flex flex-shrink-0 items-center text-status-warning" aria-label={label}>
-            <Icon name={icon} className="h-3 w-3" />
+            <PendingRequestIcon kind={kind} />
           </span>
         </RowMarkTooltip>
       );
@@ -100,7 +126,7 @@ export function PendingRequestBadges({ hasPermission, hasForm, onOpen }: {
             onOpen(kind, event.currentTarget);
           }}
         >
-          <Icon name={icon} className="h-3 w-3" />
+          <PendingRequestIcon kind={kind} />
         </button>
       </RowMarkTooltip>
     );

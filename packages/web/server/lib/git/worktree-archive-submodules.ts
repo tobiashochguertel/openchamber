@@ -2,13 +2,19 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 
+import { directoryReachability } from '../directory-reachability/index.js';
+import { spawnGit } from '../git-process/index.js';
+import { GIT_LAUNCH_DIRECTORY, gitArgsIn } from './git-launch.js';
 import type { GitCommandOptions, GitCommandResult } from './service-contracts.js';
+import type { createWorktreeSnapshots, WorktreeState } from './worktree-snapshot.js';
 
 type RunGit = (cwd: string, args: string[], options?: GitCommandOptions) => Promise<GitCommandResult>;
 
 interface Dependencies {
   runGit: RunGit;
-  readStateTree: (directory: string) => Promise<{ head: string; tree: string }>;
+  getGitBinary: () => string;
+  gitEnv: (directory: string) => Promise<NodeJS.ProcessEnv>;
+  snapshots: Pick<ReturnType<typeof createWorktreeSnapshots>, 'readState' | 'commit' | 'stageAgainWhatNeitherIndexNorFilesHold'>;
   commitEnv: (directory: string) => Promise<NodeJS.ProcessEnv>;
   canonicalPath: (input: string) => Promise<string>;
 }
@@ -35,6 +41,9 @@ const QUIET_CONFIG = [
 ];
 const SAVE_REF_PREFIX = 'refs/openchamber/archive-save/';
 const RESTORE_REF_PREFIX = 'refs/openchamber/archive-restore/';
+const GITLINK_MODE = Buffer.from('160000 ');
+const MAX_TREE_RECORD_BYTES = 1024 * 1024;
+const MAX_TREE_ERROR_BYTES = 4096;
 
 class SubmoduleWorkError extends Error {
   readonly code = 'WORKTREE_ARCHIVE_SUBMODULE';
@@ -47,7 +56,8 @@ class SubmoduleWorkError extends Error {
 
 const lines = (text: string) => String(text || '').split('\n').map((line) => line.trim()).filter(Boolean);
 
-export const createSubmoduleArchive = ({ runGit, readStateTree, commitEnv, canonicalPath }: Dependencies) => {
+export const createSubmoduleArchive = ({ runGit, getGitBinary, gitEnv, snapshots, commitEnv, canonicalPath }: Dependencies) => {
+  const { readState: readStateTree, commit: commitState, stageAgainWhatNeitherIndexNorFilesHold: stageAgain } = snapshots;
   const git = async (cwd: string, args: string[], options?: GitCommandOptions) => {
     const result = await runGit(cwd, [...QUIET_CONFIG, ...args], options);
     if (!result.success) throw new Error(result.message || `git ${args[0]} failed`);
@@ -59,16 +69,72 @@ export const createSubmoduleArchive = ({ runGit, readStateTree, commitEnv, canon
   };
 
   const ownsRepository = async (directory: string) => {
-    if (!await fsp.lstat(path.join(directory, '.git')).then(() => true, () => false)) return false;
-    const top = await probe(directory, ['rev-parse', '--show-toplevel']);
-    return Boolean(top) && await canonicalPath(top) === await canonicalPath(directory);
+    const entry = await fsp.lstat(path.join(directory, '.git')).catch((error) => {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!entry) return false;
+    const top = (await git(directory, ['rev-parse', '--show-toplevel'])).replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, '');
+    if (!top.trim()) throw new Error('git rev-parse did not report the submodule checkout root');
+    return await canonicalPath(top) === await canonicalPath(directory);
   };
 
   const gitlinkPaths = async (directory: string, tree: string) => {
-    const listing = await git(directory, ['ls-tree', '-r', '-z', tree]);
-    return listing.split('\0').flatMap((entry) => {
-      const tab = entry.indexOf('\t');
-      return entry.startsWith('160000 ') && tab !== -1 ? [entry.slice(tab + 1)] : [];
+    await directoryReachability.assertReachable(directory);
+    const child = spawnGit(getGitBinary(), gitArgsIn(directory, [...QUIET_CONFIG, 'ls-tree', '-r', '-z', tree]), {
+      cwd: GIT_LAUNCH_DIRECTORY,
+      env: await gitEnv(directory),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return new Promise<string[]>((resolve, reject) => {
+      const paths: string[] = [];
+      const stderr = Buffer.alloc(MAX_TREE_ERROR_BYTES);
+      const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+      let stderrLength = 0;
+      let remainder: Buffer = Buffer.alloc(0);
+      let readError: Error | undefined;
+      const stop = (error: Error) => {
+        if (readError) return;
+        readError = error;
+        child.kill('SIGKILL');
+      };
+      child.on('error', reject);
+      child.stdout?.on('error', stop);
+      child.stderr?.on('error', stop);
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (stderrLength < stderr.length) stderrLength += chunk.copy(stderr, stderrLength);
+      });
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (readError) return;
+        const input = remainder.length ? Buffer.concat([remainder, chunk]) : chunk;
+        let start = 0;
+        try {
+          for (let end; (end = input.indexOf(0, start)) !== -1; start = end + 1) {
+            if (end - start > MAX_TREE_RECORD_BYTES) throw new Error('git ls-tree produced an oversized record');
+            if (!input.subarray(start, Math.min(end, start + GITLINK_MODE.length)).equals(GITLINK_MODE)) continue;
+            const tab = input.indexOf('\t', start + GITLINK_MODE.length);
+            if (tab === -1 || tab >= end - 1) throw new Error('git ls-tree produced an invalid gitlink record');
+            try {
+              paths.push(decoder.decode(input.subarray(tab + 1, end)));
+            } catch {
+              throw new Error('git ls-tree listed a submodule path that is not valid UTF-8');
+            }
+          }
+          remainder = input.subarray(start);
+          if (remainder.length > MAX_TREE_RECORD_BYTES) throw new Error('git ls-tree produced an oversized record');
+        } catch (error) {
+          stop(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+      child.once('close', (code: number | null, signal: string | null) => {
+        if (readError) return reject(readError);
+        if (code !== 0 || signal) {
+          const diagnostic = stderr.toString('utf8', 0, stderrLength).trim();
+          return reject(new Error(diagnostic || `git ls-tree failed (${signal ?? code ?? 'unknown status'})`));
+        }
+        if (!child.stdout || remainder.length) return reject(new Error('git ls-tree produced an incomplete listing'));
+        resolve(paths);
+      });
     });
   };
 
@@ -77,8 +143,8 @@ export const createSubmoduleArchive = ({ runGit, readStateTree, commitEnv, canon
     if (refs.length > 0) await git(directory, ['update-ref', '--stdin'], { input: refs.map((ref) => `delete ${ref}\n`).join('') });
   };
 
-  const describe = async (directory: string, recordPath: string, head: string, tree: string): Promise<SubmoduleRecord> => {
-    const snapshot = (await git(directory, ['commit-tree', tree, '-p', head, '-m', 'OpenChamber submodule archive'], { env: await commitEnv(directory) })).trim();
+  const describe = async (directory: string, recordPath: string, state: WorktreeState): Promise<SubmoduleRecord> => {
+    const snapshot = await commitState(directory, state, 'OpenChamber submodule archive');
     const branches = lines(await git(directory, [
       'for-each-ref', '--format=%(refname:short)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)', 'refs/heads/',
     ])).map((line) => {
@@ -101,7 +167,7 @@ export const createSubmoduleArchive = ({ runGit, readStateTree, commitEnv, canon
     });
     return {
       path: recordPath,
-      head,
+      head: state.head,
       branch: await probe(directory, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
       snapshot,
       branches,
@@ -135,15 +201,15 @@ export const createSubmoduleArchive = ({ runGit, readStateTree, commitEnv, canon
     for (const gitlink of await gitlinkPaths(directory, tree)) {
       const childDirectory = path.join(directory, gitlink);
       const recordPath = prefix ? `${prefix}/${gitlink}` : gitlink;
-      if (!await ownsRepository(childDirectory)) continue;
       try {
+        if (!await ownsRepository(childDirectory)) continue;
         const state = await readStateTree(childDirectory);
         const nested = await collect(childDirectory, state.tree, recordPath);
-        const dirty = (await git(childDirectory, ['rev-parse', `${state.head}^{tree}`])).trim() !== state.tree;
-        const local = Boolean(await probe(childDirectory, ['rev-list', '-n1', '--all', '--not', '--remotes']));
+        const dirty = Boolean(state.staged) || (await git(childDirectory, ['rev-parse', `${state.head}^{tree}`])).trim() !== state.tree;
+        const local = Boolean((await git(childDirectory, ['rev-list', '-n1', '--all', '--not', '--remotes'])).trim());
         const recorded = await probe(directory, ['rev-parse', '--verify', '--quiet', `HEAD:${gitlink}`]);
         if (!dirty && !local && nested.length === 0 && recorded === state.head) continue;
-        const record = await describe(childDirectory, recordPath, state.head, state.tree);
+        const record = await describe(childDirectory, recordPath, state);
         await assertNothingElseUnpushed(childDirectory, recordTips(record));
         records.push(record, ...nested);
       } catch (error) {
@@ -185,7 +251,7 @@ export const createSubmoduleArchive = ({ runGit, readStateTree, commitEnv, canon
     primaryWorktree: string,
     id: string,
     worktreeDirectory: string,
-    write: (state: { head: string; tree: string }, submodules: SubmoduleRecord[]) => Promise<Written>,
+    write: (state: WorktreeState, submodules: SubmoduleRecord[]) => Promise<Written>,
   ) => {
     const store = await storeFor(primaryWorktree, id);
     if (await fsp.lstat(store).then(() => true, () => false)) throw new Error('This archive id is already used');
@@ -247,8 +313,11 @@ export const createSubmoduleArchive = ({ runGit, readStateTree, commitEnv, canon
       await git(directory, ['checkout', '--quiet', '--detach', record.head]);
       const branch = await restoreRefs(directory, record);
       if (branch) await git(directory, ['checkout', '--quiet', branch]);
-      const [snapshotTree, headTree] = (await git(directory, ['rev-parse', `${record.snapshot}^{tree}`, `${record.head}^{tree}`])).trim().split('\n');
-      if (snapshotTree !== headTree) {
+      const [snapshotTree, headTree, , stagedParent] = (await git(directory, ['rev-parse', `${record.snapshot}^{tree}`, `${record.head}^{tree}`, `${record.snapshot}^@`])).trim().split('\n');
+      if (stagedParent) {
+        await git(directory, ['-c', 'apply.whitespace=nowarn', 'stash', 'apply', '--quiet', '--index', record.snapshot]);
+        await stageAgain(directory, record.head, stagedParent);
+      } else if (snapshotTree !== headTree) {
         await git(directory, ['cherry-pick', '--no-commit', record.snapshot], { env: await commitEnv(directory) });
         await git(directory, ['reset', '--quiet']);
       }

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { opencodeClient } from '@/lib/opencode/client';
 import type { McpServerStatus } from '@/lib/opencode/model';
 import { useMcpStore } from './useMcpStore';
+import { useDirectoryStore } from './useDirectoryStore';
 import { useMcpConfigStore, type McpDraft } from './useMcpConfigStore';
+import { writeMcpSwitchRuntimeOnly } from './useMcpSwitchModeStore';
 
 const DIRECTORY = '/workspace/project';
 
@@ -60,6 +62,25 @@ const testFrom = async (before: ServerState | null) => {
 };
 
 describe('testConnection', () => {
+  test('explicit Global keeps its status and actions separate from a same-named checkout server', async () => {
+    const previous = useDirectoryStore.getState().currentDirectory;
+    useDirectoryStore.setState({ currentDirectory: DIRECTORY });
+    const store = useMcpStore.getState();
+    try {
+      server = { status: 'disabled' };
+      await store.refresh();
+      server = { status: 'connected' };
+      await store.refresh({ directory: null });
+      expect(store.getStatusForDirectory(null).lab.status.status).toBe('connected');
+      expect(store.getStatusForDirectory().lab.status.status).toBe('disabled');
+      await store.disconnect('lab', null);
+      await store.testConnection('lab', null);
+      expect(spyOn(opencodeClient, 'disconnectMcpServer').mock.calls.at(-1)).toEqual(['lab', null]);
+      expect(spyOn(opencodeClient, 'connectMcpServer').mock.calls.at(-1)).toEqual(['lab', null]);
+    } finally {
+      useDirectoryStore.setState({ currentDirectory: previous });
+    }
+  });
   const repairable: ServerState[] = [
     { status: 'failed', error: 'process exited with code 1' },
     { status: 'needs_auth', error: 'sign in required' },
@@ -264,6 +285,16 @@ describe('setEnabled', () => {
     expect(disconnects).toBe(1);
   });
 
+  test('a runtime switch during the config write cannot disconnect the next server', async () => {
+    withConfig({});
+    useMcpConfigStore.setState({ updateMcp: async () => {
+      useMcpStore.getState().resetForRuntimeSwitch();
+      return { ok: true };
+    } });
+    await useMcpStore.getState().setEnabled('lab', false, DIRECTORY);
+    expect(disconnects).toBe(0);
+  });
+
   test('switching on a server its config turns off writes it on', async () => {
     withConfig({ disabled: true });
     server = { status: 'disabled' };
@@ -289,5 +320,30 @@ describe('setEnabled', () => {
 
     expect(updates).toEqual([]);
     expect(disconnects).toBe(1);
+  });
+
+  describe('with the switch set to the running OpenCode only', () => {
+    beforeEach(() => { writeMcpSwitchRuntimeOnly(true); });
+    afterEach(() => { writeMcpSwitchRuntimeOnly(false); });
+
+    test('switching on a server its config turns off connects it and leaves the file alone', async () => {
+      withConfig({ disabled: true });
+      server = { status: 'disabled' };
+      await useMcpStore.getState().setEnabled('lab', true, DIRECTORY);
+
+      expect(updates).toEqual([]);
+      expect(connects).toBe(1);
+      expect(useMcpStore.getState().getStatusForDirectory(DIRECTORY).lab?.status.status).toBe('connected');
+    });
+
+    test('switching off a configured server disconnects it and leaves the file alone', async () => {
+      withConfig({});
+      server = { status: 'connected' };
+      await useMcpStore.getState().setEnabled('lab', false, DIRECTORY);
+
+      expect(updates).toEqual([]);
+      expect(disconnects).toBe(1);
+      expect(useMcpStore.getState().getStatusForDirectory(DIRECTORY).lab?.status.status).toBe('disabled');
+    });
   });
 });

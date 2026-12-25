@@ -1,9 +1,9 @@
 import React from 'react';
 
 import { CHAT_DRAFT_PROJECT_ID, getChatsRoot, getChatsRootFromDirectory } from '@/lib/chatDirectories';
+import { traitsOf } from '@/lib/locations/traits';
 import { normalizePath } from '@/lib/pathNormalization';
 import { resolveProjectForSessionDirectory } from '@/lib/projectResolution';
-import { isSpaceDirectory } from '@/lib/spaces/space-route';
 import { resolveProjectContextId, type ProjectRef } from '@/lib/projectContextApi';
 import { useChatsRoot } from '@/hooks/useChatsRoot';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -33,17 +33,16 @@ export const resolveProjectContextOwner = ({
   const chatsRoot = getChatsRootFromDirectory(directory) ?? knownChatsRoot;
   const normalizedDirectory = normalizePath(directory);
   const normalizedChatsRoot = normalizePath(chatsRoot);
-  const ownsChats = chatDraftOpen
-    ? chatDraftTarget === 'chat'
-    : Boolean(normalizedDirectory && normalizedChatsRoot && (
-      normalizedDirectory === normalizedChatsRoot || normalizedDirectory.startsWith(`${normalizedChatsRoot}/`)
-    ));
+  const insideChatsRoot = Boolean(normalizedDirectory && normalizedChatsRoot && (
+    normalizedDirectory === normalizedChatsRoot || normalizedDirectory.startsWith(`${normalizedChatsRoot}/`)
+  ));
+  const ownsChats = insideChatsRoot || (!normalizedDirectory && chatDraftOpen && chatDraftTarget === 'chat');
 
   if (ownsChats && chatsRoot) {
     return { id: CHAT_DRAFT_PROJECT_ID, path: chatsRoot };
   }
 
-  if (isSpaceDirectory(directory)) return null;
+  if (traitsOf(directory).foreignDisk) return null;
 
   const sessionProject = resolveProjectForSessionDirectory(projects, worktreesByProject, directory);
   if (sessionProject) {

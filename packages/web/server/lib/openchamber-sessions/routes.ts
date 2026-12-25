@@ -11,7 +11,6 @@ import {
   getWorktreeBootstrapStatus as getWorktreeBootstrapStatusDefault,
   listStashes as listStashesDefault,
   listWorktreeArchives as listWorktreeArchivesDefault,
-  removeWorktree as removeWorktreeDefault,
   resolvePrimaryWorktreeRoot,
   resolveWorktreeTopLevel as resolveWorktreeTopLevelDefault,
   stashApply as stashApplyDefault,
@@ -20,8 +19,10 @@ import {
   validateWorktreeDirectory as validateWorktreeDirectoryDefault,
   waitForActiveWorktreeBootstrap as waitForActiveWorktreeBootstrapDefault,
 } from '../git/index.js';
+import { createWorktreeBootstrapWaiter } from './worktree-bootstrap-wait.js';
 import { expandSnippets } from '../snippets/snippets.js';
 import { AUTO_MODEL_REF, isAutoModel } from '../routing/defaults.js';
+import { readCommandPosition } from './command-position.js';
 import { parseScheduledCommandPrompt } from '../scheduled-tasks/runtime.js';
 import { CHATS_SCOPE_PUBLIC_ID, readChatsDefaults } from '../scheduled-tasks/chats-scope.js';
 import { buildGoalIntroText, createSessionGoal } from '../session-goal/create.js';
@@ -31,10 +32,11 @@ import { worktreeSetupOf } from '../projects/worktree-setup.js';
 import { createArchiveStore } from './archive-store.js';
 import { createOpenCodeSessionArchive, createSessionArchive, registerArchivedSessionDeleteRoute } from './session-archive.js';
 import { applyForkInheritance, listForkMessages } from './fork-inheritance.js';
-import { createOpenCodeClient as defaultCreateOpenCodeClient } from './opencode-client.js';
+import { assertOpenCodeDirectoryTrusted, createOpenCodeClient as defaultCreateOpenCodeClient, type DirectoryTrustCheck } from './opencode-client.js';
 import { createSessionMetadataStore, createOpenCodeSessionMetadata, isSessionNotFound, type SessionMetadata, type MetadataDecider } from './session-metadata-store.js';
 import { compareAndSetSessionMetadata, registerConditionalMetadataRoute, setSessionMetadata } from './session-metadata-route.js';
 import { createSession, type CreateSessionOptions } from './create-session.js';
+import { dispatchInitialPrompt, promptReceipt, type InitialPromptResult } from './initial-prompt.js';
 import { mayBeReloading, readCatalogListing } from './catalog-reload.js';
 import { findCatalogModel, isMissingFromCatalog, isModelHidden, requireListedDefault, resolveFallbackModel } from './catalog-models.js';
 import type { ModelSelection } from './catalog-models.js';
@@ -47,9 +49,10 @@ import { withSessionLocation } from './session-location-gate.js';
 import { createSessionWorktreeMover, type SessionMoveWorktree } from './worktree-move.js';
 import { restoreAfterSend } from './archived-subsessions.js';
 import { createStartDirectoryResolver, type StartDirectoryResult } from './worktree-start-directory.js';
-import { assertExistingBranchAvailable, resolvePullRequestInput, resolveWorktreeInput, worktreeFields } from './worktree-input.js';
+import { assertExistingBranchAvailable, resolvePullRequestInput, resolveWorktreeInputIn, worktreeFields } from './worktree-input.js';
 import { hasMessage } from './contracts.js';
 import { readPromptOrigin, readSessionTitle } from './session-title.js';
+import { isCommandNotFoundError } from '@opencode/client';
 import type { AgentInfo, ModelInfo, SessionPromptInput, SessionForkInput, SessionSwitchModelInput } from '@opencode/client';
 import type { SessionClient } from './opencode-client-contract.js';
 import type { Application, Request, Response } from '../shared/http-contracts.js';
@@ -114,7 +117,7 @@ export interface SessionServiceDependencies {
   getOpenCodeAuthHeaders: Parameters<typeof createOpenCodeSessionMetadata>[0]['getOpenCodeAuthHeaders'];
   waitForOpenCodeReady?: (timeout: number, interval: number) => Promise<void>;
   emitSessionCreatedEvent?: (event: SessionCreatedEvent) => void;
-  broadcastGlobalUiEvent?: (event: { type: string; properties: { sessionID: string; archivedAt?: number | null; metadata?: SessionMetadata | undefined } }) => void;
+  broadcastGlobalUiEvent?: (event: { type: string; properties: { sessionID: string; archivedAt?: number | null; metadata?: SessionMetadata | undefined } }, options?: { directory?: string }) => void;
   onSessionArchived?: ((sessionID: string, archivedAt: number | null) => void) | null;
   createSessionGoal?: typeof createSessionGoal;
   sessionKnowledgeRuntime?: { sync: (sessionID: string, directory: string, responseStyle?: string) => Promise<boolean | void> } | null;
@@ -130,8 +133,8 @@ export interface SessionServiceDependencies {
   createOpenCodeClient?: typeof defaultCreateOpenCodeClient;
   createWorktree?: typeof createWorktreeDefault;
   getWorktreeBootstrapStatus?: typeof getWorktreeBootstrapStatusDefault;
+  disposeWorktreeInstance?: ((directory: string) => Promise<void>) | undefined;
   waitForActiveWorktreeBootstrap?: typeof waitForActiveWorktreeBootstrapDefault;
-  removeWorktree?: typeof removeWorktreeDefault;
   getBranches?: typeof getBranchesDefault;
   isExistingBranchAvailableLocally?: typeof isExistingBranchAvailableLocallyDefault;
   stashPush?: typeof stashPushDefault;
@@ -144,7 +147,7 @@ export interface SessionServiceDependencies {
   validateWorktreeDirectory?: typeof validateWorktreeDirectoryDefault;
   resolveAutoSelection?: ReturnType<typeof createRoutingRuntime>['resolveAutoSelection'] | null;
   isAutoReady?: (() => Promise<boolean>) | null;
-  readProjectSetup?: ((projectID: string) => Promise<WorktreeSetupInput>) | null;
+  readProjectSetup?: ((projectID: string) => Promise<WorktreeSetupInput>) | null; isOpenCodeDirectoryTrusted?: DirectoryTrustCheck | null;
 }
 
 export interface SessionCreatedEvent {
@@ -191,13 +194,10 @@ interface DispatchInput extends SessionSelectionInput {
   clearResponseStyle?: boolean;
   promptedBySessionId?: string | null;
 }
-interface DispatchResult extends Selection {
+interface DispatchResult extends Selection, InitialPromptResult {
   model: ModelSelection;
-  promptDispatched: boolean;
-  dispatchedAsCommand: boolean;
-  promptError?: string;
 }
-export interface CreateResult {
+export interface CreateResult extends InitialPromptResult {
   sessionId: string;
   directory: string;
   projectId?: string;
@@ -206,9 +206,6 @@ export interface CreateResult {
   model?: ModelSelection;
   agent?: string;
   variant?: string;
-  promptDispatched: boolean;
-  promptError?: string;
-  dispatchedAsCommand: boolean;
   goalEnabled?: boolean;
   goalTokenBudget?: number;
   startDirectoryFallback?: NonNullable<StartDirectoryResult['fallback']>;
@@ -223,7 +220,7 @@ export interface ExistingResult extends CreateResult {
   resumedOwnWork?: true;
   model: ModelSelection;
 }
-type CreateOptions = Pick<CreateSessionOptions, 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'lead'>;
+type CreateOptions = Pick<CreateSessionOptions, 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'remoteOwner' | 'remoteHubLabel' | 'chosenByAuto' | 'lead'> & { beforePrompt?: (sessionId: string) => Promise<void> };
 interface ProjectFields { id?: unknown; path?: unknown; defaultAgent?: unknown; defaultModel?: unknown; defaultVariant?: unknown }
 interface ServiceErrorBody extends Pick<ControlErrorDetails, 'partial' | 'partialAction' | 'sessionId' | 'directory'> { error: string }
 interface SetupInput { startCommand?: string; createCommand?: string }
@@ -600,8 +597,8 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     createOpenCodeClient = defaultCreateOpenCodeClient,
     createWorktree = createWorktreeDefault,
     getWorktreeBootstrapStatus = getWorktreeBootstrapStatusDefault,
+    disposeWorktreeInstance,
     waitForActiveWorktreeBootstrap = waitForActiveWorktreeBootstrapDefault,
-    removeWorktree = removeWorktreeDefault,
     getBranches = getBranchesDefault,
     isExistingBranchAvailableLocally = isExistingBranchAvailableLocallyDefault,
     stashPush = stashPushDefault,
@@ -614,7 +611,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     validateWorktreeDirectory = validateWorktreeDirectoryDefault,
     resolveAutoSelection = null,
     isAutoReady = null,
-    readProjectSetup = null,
+    readProjectSetup = null, isOpenCodeDirectoryTrusted = null,
   } = dependencies;
 
   if ((!injectedArchiveStore || !injectedSessionMetadataStore) && !dataDir) {
@@ -678,36 +675,10 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     return project ? worktreeSetupOf(await readProjectSetup(project.id), project.path) : NO_WORKTREE_SETUP;
   };
 
-  const waitForWorktreeBootstrapReady = async ({ directory, bootstrapStore }: { directory: string; bootstrapStore: BootstrapStore }) => {
-    const settled = waitForActiveWorktreeBootstrap(directory).then(() => true);
-    const settledWithin = async (milliseconds: number) => {
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([settled, new Promise<boolean>((resolve) => {
-          timeout = setTimeout(() => resolve(false), milliseconds);
-        })]);
-      } finally {
-        clearTimeout(timeout);
-      }
-    };
-    if (!(await settledWithin(WORKTREE_BOOTSTRAP_TIMEOUT_MS))) {
-      const running = await getWorktreeBootstrapStatus(directory, { bootstrapStore });
-      if (running?.status === 'pending' && running.phase !== 'git-ready') {
-        throw new OpenChamberControlError('Timed out waiting for the worktree bootstrap', 500);
-      }
-      if (running?.status === 'pending' && !(await settledWithin(WORKTREE_SETUP_TIMEOUT_MS))) {
-        return { setupStillRunning: true };
-      }
-    }
-    const status = await getWorktreeBootstrapStatus(directory, { bootstrapStore });
-    if (status?.status === 'failed') {
-      throw new OpenChamberControlError(`Worktree bootstrap failed: ${status.error || 'unknown error'}`, 500);
-    }
-    if (status?.status !== 'ready') {
-      throw new OpenChamberControlError('Worktree bootstrap has not completed', 503);
-    }
-    return { setupStillRunning: false };
-  };
+  const waitForWorktreeBootstrapReady = createWorktreeBootstrapWaiter({
+    buildOpenCodeUrl, getOpenCodeAuthHeaders, disposeWorktreeInstance, getWorktreeBootstrapStatus,
+    waitForActiveWorktreeBootstrap, bootstrapTimeoutMs: WORKTREE_BOOTSTRAP_TIMEOUT_MS, setupTimeoutMs: WORKTREE_SETUP_TIMEOUT_MS,
+  });
 
   const fetchSessionSelection = async ({ client, sessionID }: { client: SessionClient; sessionID: string }) => {
     try {
@@ -891,18 +862,6 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       agent = routed.agent || agent;
     }
     const parsedCommand = parseScheduledCommandPrompt(prompt);
-    let resolvedCommand = null;
-    if (parsedCommand) {
-      try {
-        const response = await client.command.list();
-        const commands = asList(response?.data);
-        if (commands.some((candidate) => candidate?.name === parsedCommand.command)) {
-          resolvedCommand = parsedCommand;
-        }
-      } catch {
-        void 0;
-      }
-    }
     if (goalInput.enabled) {
       await (createSessionGoalOverride || createSessionGoal)({
         baseUrl,
@@ -944,18 +903,18 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       }
     }
 
-    if (resolvedCommand) {
+    let dispatchedAsCommand = false;
+    let landedMessageID = null;
+    const commandPosition = parsedCommand ? await readCommandPosition(client, sessionID) : undefined;
+    if (parsedCommand) {
       try {
-        await client.session.command({
-          sessionID,
-          name: resolvedCommand.command,
-          text: resolvedCommand.arguments || '',
-        });
+        await client.session.command({ sessionID, name: parsedCommand.command, text: parsedCommand.arguments || '' });
+        dispatchedAsCommand = true;
       } catch (error) {
-        throw markGoalPartial(error);
+        if (!isCommandNotFoundError(error)) throw markGoalPartial(error);
       }
-    } else {
-      let landedMessageID = null;
+    }
+    if (!dispatchedAsCommand) {
       try {
         const promptInput: PromptInput = { sessionID, text: expandedPrompt };
         if (promptedBySessionId) {
@@ -963,13 +922,6 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         }
         const sent = await client.session.prompt(promptInput);
         landedMessageID = asNonEmptyString(sent?.id);
-        if (goalInput.enabled) {
-          await client.session.synthetic({
-            sessionID,
-            text: buildGoalIntroText(goalInput.tokenBudget),
-            resume: false,
-          });
-        }
       } catch (error) {
         throw markGoalPartial(error);
       }
@@ -983,24 +935,32 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
           promptError: 'OpenCode accepted the prompt but returned no queued message',
         };
       }
+      if (goalInput.enabled) {
+        try {
+          await client.session.synthetic({
+            sessionID,
+            text: buildGoalIntroText(goalInput.tokenBudget),
+            resume: false,
+          });
+        } catch (error) {
+          console.warn('[OpenChamberSessions] Failed to write goal intro:', (hasMessage(error) ? error.message : undefined) || error);
+        }
+      }
     }
 
-    return { model, agent, variant, promptDispatched: true, dispatchedAsCommand: Boolean(resolvedCommand) };
+    return { model, agent, variant, promptDispatched: true, dispatchedAsCommand,
+      ...(landedMessageID ? { assignmentId: landedMessageID } : commandPosition && { commandPosition }) };
   };
 
-  const broadcastMetadata = (sessionID: string, metadata: SessionMetadata | undefined) => {
-    broadcastGlobalUiEvent?.({
-      type: 'openchamber:session-metadata',
-      properties: { sessionID, metadata },
-    });
-  };
+  const broadcastMetadata = (sessionID: string, metadata: SessionMetadata | undefined, directory = '') =>
+    directory ? broadcastGlobalUiEvent?.({ type: 'openchamber:session-metadata', properties: { sessionID, metadata } }, { directory }) : broadcastGlobalUiEvent?.({ type: 'openchamber:session-metadata', properties: { sessionID, metadata } });
 
   const writeMetadata = async (sessionID: string, patch: SessionMetadata, directory = '') => {
     if (persistSessionMetadata) {
       return persistSessionMetadata(sessionID, patch, { directory });
     }
     const metadata = await sessionMetadataStore.setSessionMetadata(sessionID, patch, { directory });
-    broadcastMetadata(sessionID, metadata);
+    broadcastMetadata(sessionID, metadata, directory);
     return metadata;
   };
 
@@ -1020,7 +980,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       return updateSessionMetadata(sessionID, decide, { directory });
     }
     const result = await sessionMetadataStore.updateSessionMetadata(sessionID, decide, { directory });
-    if (result.changed) broadcastMetadata(sessionID, result.metadata);
+    if (result.changed) broadcastMetadata(sessionID, result.metadata, directory);
     return result;
   };
 
@@ -1062,7 +1022,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     return sessionArchive.unarchive(parsed.ids);
   };
 
-  const createInDirectory = async (payload: SessionPayload, { titleByUser = false, startedByExtension = null, operatorParentId = null, lead = false }: CreateOptions = {}, onCreated = () => {}) => {
+  const createInDirectory = async (payload: SessionPayload, { titleByUser = false, startedByExtension = null, operatorParentId = null, remoteOwner = null, remoteHubLabel = null, chosenByAuto, lead = false, beforePrompt }: CreateOptions = {}, onCreated = () => {}) => {
     const title = asNonEmptyString(payload.title);
     const prompt = asNonEmptyString(payload.prompt);
     const goalInput = resolveGoalInput(payload, prompt);
@@ -1088,15 +1048,15 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     }
 
     const pullRequestInput = resolvePullRequestInput(payload);
-    const worktreeInput = pullRequestInput ? null : resolveWorktreeInput(payload);
+    const worktreeInput = pullRequestInput ? null : await resolveWorktreeInputIn(payload, resolvedDirectory.directory);
     let worktree: SessionMoveWorktree | null = null;
     let sessionDirectory = resolvedDirectory.directory;
-    if (payload?.worktree && !worktreeInput && !pullRequestInput) {
+    if (payload?.worktree && !worktreeInput && !pullRequestInput && !asNonEmptyString(worktreeFields(payload)?.name)) {
       throw new OpenChamberControlError('worktree.name is required when worktree is provided', 400);
     }
 
+    await assertOpenCodeDirectoryTrusted(resolvedDirectory.directory, isOpenCodeDirectoryTrusted);
     if (waitForOpenCodeReady) await waitForOpenCodeReady(10_000, 250);
-
     const projectPath = resolvedDirectory.projectPath ?? resolvedDirectory.directory;
     const verifyPromptedModel = prompt !== null && model !== null && !isAutoModel(model);
     const validatedModel = (prompt || model) && (!verifyPromptedModel || pullRequestInput || worktreeInput)
@@ -1163,6 +1123,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       if (setupStillRunning) {
         throw new OpenChamberControlError(`The project's setup commands are still running in ${checkoutRoot}, so no session started there. Retry in that folder once they finish`, 503);
       }
+      if (sessionDirectory !== resolvedDirectory.directory) await assertOpenCodeDirectoryTrusted(sessionDirectory, isOpenCodeDirectoryTrusted);
       client = clientFor(sessionDirectory);
       const promptedModel = verifyPromptedModel
         ? await validateRequestedSelection({
@@ -1205,11 +1166,9 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     const createInput: Parameters<typeof createSession>[0] = {
       client,
       directory: sessionDirectory,
-      titleByUser,
-      startedByExtension,
-      operatorParentId,
-      lead,
+      titleByUser, startedByExtension, operatorParentId, remoteOwner, remoteHubLabel, lead,
     };
+    if (chosenByAuto) createInput.chosenByAuto = true;
     if (!prompt) {
       createInput.model = selection.model;
       createInput.variant = selection.variant ?? null;
@@ -1218,9 +1177,8 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     const sessionID = await createSession(createInput);
     onCreated();
 
-    let dispatch: Selection & Omit<DispatchResult, 'model'> = { ...selection, promptDispatched: false, dispatchedAsCommand: false };
-    if (prompt) {
-      dispatch = await dispatchPrompt({
+    const dispatch = await dispatchInitialPrompt(selection, beforePrompt && (() => beforePrompt(sessionID)),
+      prompt ? () => dispatchPrompt({
         client,
         baseUrl,
         authHeaders,
@@ -1233,14 +1191,12 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         requestedAgent: selection.agent,
         requestedVariant: selection.variant,
         promptedBySessionId: asNonEmptyString(payload.promptedBySessionId),
-      });
-    }
+      }) : undefined);
 
     const result: CreateResult = {
       sessionId: sessionID,
       directory: sessionDirectory,
-      promptDispatched: dispatch.promptDispatched,
-      dispatchedAsCommand: dispatch.dispatchedAsCommand,
+      ...promptReceipt(dispatch),
     };
     if (resolvedDirectory.projectId) result.projectId = resolvedDirectory.projectId;
     if (title) result.title = title;
@@ -1325,14 +1281,9 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         throw new OpenChamberControlError(resolvedDirectory.error, resolvedDirectory.status || 400);
       }
       directory = resolvedDirectory.directory;
+      await assertOpenCodeDirectoryTrusted(directory, isOpenCodeDirectoryTrusted);
       if (waitForOpenCodeReady) await waitForOpenCodeReady(10_000, 250);
-
-      await validateRequestedSelection({
-        directory,
-        requestedModel,
-        requestedAgent: asNonEmptyString(payload.agent),
-        requestedVariant: asNonEmptyString(payload.variant),
-      });
+      await validateRequestedSelection({ directory, requestedModel, requestedAgent: asNonEmptyString(payload.agent), requestedVariant: asNonEmptyString(payload.variant) });
 
       const baseUrl = openCodeBaseUrl();
       const authHeaders = getOpenCodeAuthHeaders();
@@ -1382,13 +1333,13 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         action,
         sessionId: targetSessionID,
         directory,
+        ...promptReceipt(dispatch),
         model: dispatch.model,
-        promptDispatched: dispatch.promptDispatched,
-        dispatchedAsCommand: dispatch.dispatchedAsCommand,
       };
       if (action === 'send' && dispatch.promptDispatched && await restoreAfterSend(client, sessionArchive, targetSessionID, senderSessionId)) {
         result.resumedOwnWork = true;
       }
+      if (action === 'send' && dispatch.commandPosition) result.commandPosition = dispatch.commandPosition;
       if (action === 'fork') result.sourceSessionId = sourceSessionID;
       const title = action === 'fork' ? asNonEmptyString(targetSession?.title) : await readSessionTitle(client, targetSessionID);
       if (title) result.title = title;
@@ -1445,7 +1396,6 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
 
   const worktreeMover = createSessionWorktreeMover({
     createWorktree,
-    removeWorktree,
     getBranches,
     stashPush,
     getPathsWithoutChanges,

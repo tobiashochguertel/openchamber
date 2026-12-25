@@ -1,3 +1,4 @@
+import React from 'react';
 import type { useI18n } from '@/lib/i18n';
 import type { useComposerSessionScope } from './useComposerSessionScope';
 import type { useComposerReferenceDrafts } from './useComposerReferenceDrafts';
@@ -11,7 +12,8 @@ import { resolveGuestMention, type GuestMention } from '@/lib/guests/mentions';
 import type { CommandInfo } from '../../CommandAutocomplete';
 import { withoutSnippetToken } from '@/lib/snippetNames';
 import { toast } from '@/components/ui';
-import { sessionLinkText, sessionReference } from '../../composer/sessionReferences';
+import { sessionReference } from '../../composer/sessionReferences';
+import { buildSessionLink } from '@/lib/sessionLinks';
 import { type Session } from '@/lib/opencode/model';
 import { confirmMention } from '../../composer/language/mentions';
 import { lastPrefixSigilIndex } from '../../composer/language/prefixTokens';
@@ -92,7 +94,7 @@ export function useComposerCompletions({
         replaceTypedToken((text) => {
             const lastAtSymbol = text.lastIndexOf('@');
             return lastAtSymbol === -1 ? text.length : lastAtSymbol;
-        }, `${sessionLinkText(session.id)} `);
+        }, `${buildSessionLink(session.id)} `);
     });
 
     const handleExtensionMentionSelect = useStableHandler((mention: GuestMention) => {
@@ -131,9 +133,11 @@ export function useComposerCompletions({
         (text) => (openAutocomplete === 'snippet' ? withoutSnippetToken(text, autocompleteQuery) : undefined),
     );
 
-    const handleSnippetDraftSaved = useStableHandler((typedName: string) => {
+    const draftIdentityKey = JSON.stringify(currentChatDraftIdentityRef.current);
+    const handleSnippetDraftSaved = React.useCallback((typedName: string) => {
+        if (JSON.stringify(currentChatDraftIdentityRef.current) !== draftIdentityKey) return;
         setMessage(withoutSnippetToken(composerText.get(), typedName));
-    });
+    }, [composerText, currentChatDraftIdentityRef, draftIdentityKey, setMessage]);
 
     const handleEmojiSelect = useStableHandler((emoji: string) => {
         replaceTypedToken((text) => Math.max(0, text.length - autocompleteQuery.length - 1), `${emoji} `);

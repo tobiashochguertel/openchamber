@@ -5,11 +5,24 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CredentialEntry } from '@opencode/client';
 
+import { configureClaudeLoginMachine } from './claudeLogin';
 import { configureOpenCodeCredentials } from './opencodeAuth';
 
 const previousQuotaDataDirectory = process.env.OPENCHAMBER_DATA_DIR;
 const temporaryQuotaDataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'openchamber-vscode-quota-'));
 process.env.OPENCHAMBER_DATA_DIR = temporaryQuotaDataDirectory;
+// The Claude reader looks at Claude Code's own login (the Keychain, ~/.claude) before OpenCode's; a home of
+// the test's own keeps the developer's login out of these results.
+const previousClaudeEnvironment = { HOME: process.env.HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN };
+const realHomedir = os.homedir;
+process.env.HOME = temporaryQuotaDataDirectory;
+// Bun reads the home once at start, so the reader's own lookup is pointed here as well.
+os.homedir = () => temporaryQuotaDataDirectory;
+delete process.env.CLAUDE_CONFIG_DIR;
+delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+// The macOS Keychain ignores the home, so the reader must not see a Mac at all.
+const realPlatform = process.platform;
+Object.defineProperty(process, 'platform', { value: 'linux' });
 // Credentials come from the running OpenCode; serve a fixed list so the
 // providers treat themselves as configured and go straight to fetch.
 const key = (integrationID: string, label = 'default'): CredentialEntry => ({ id: `cred_${integrationID}`, integrationID, label, active: true, value: { type: 'key', key: 'test-token' } });
@@ -56,12 +69,19 @@ const baseCredentialList = (): CredentialEntry[] => [
 configureOpenCodeCredentials({ list: async () => baseCredentialList() });
 
 import { activateQuotaGiftReset, fetchClinePassQuota, fetchHyperQuota, fetchKiloQuota, fetchKimiQuota, fetchOllamaCloudQuota, fetchQuotaForProvider, fetchXaiQuota, fetchZenmuxQuota, listConfiguredQuotaProviders } from './quotaProviders';
+import { fetchQuotaLimitResets } from './usageLimitResets';
 
 type MockResponseInit = { ok?: boolean; status?: number };
 
 after(() => {
   if (previousQuotaDataDirectory === undefined) delete process.env.OPENCHAMBER_DATA_DIR;
   else process.env.OPENCHAMBER_DATA_DIR = previousQuotaDataDirectory;
+  os.homedir = realHomedir;
+  Object.defineProperty(process, 'platform', { value: realPlatform });
+  for (const [name, value] of Object.entries(previousClaudeEnvironment)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
   fs.rmSync(temporaryQuotaDataDirectory, { recursive: true, force: true });
 });
 
@@ -1390,6 +1410,37 @@ describe('Codex quota provider (VS Code parity)', () => {
     });
   }
 
+  test('reports banked limit resets dated by the first to end, and keeps the count when the list fails', async () => {
+    const usage = { rate_limit: { primary_window: { used_percent: 10, limit_window_seconds: 18000 } }, rate_limit_reset_credits: { available_count: 2 } };
+    const asked: string[] = [];
+    stubFetchReturning(async (url) => {
+      asked.push(url);
+      if (url.endsWith('/wham/usage')) return Response.json(usage);
+      return Response.json({ credits: [
+        { status: 'available', expires_at: '2999-07-17T00:00:00Z' },
+        { status: 'available', expires_at: '2999-06-01T00:00:00Z' },
+        { status: 'redeemed', expires_at: '2999-01-01T00:00:00Z' },
+      ] });
+    });
+
+    const plain = await fetchQuotaForProvider('codex');
+
+    assert.equal(plain.usage?.windows['5h']?.usedPercent, 10);
+    assert.deepEqual(asked, ['https://chatgpt.com/backend-api/wham/usage']);
+    asked.length = 0;
+
+    const dated = await fetchQuotaLimitResets('codex');
+
+    assert.deepEqual(dated.limitResets, [{ kind: 'general', count: 2, expiresAt: Date.parse('2999-06-01T00:00:00Z'), spendable: true }]);
+    assert.deepEqual(asked, ['https://chatgpt.com/backend-api/wham/usage', 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits']);
+
+    stubFetchReturning(async (url) => url.endsWith('/wham/usage') ? Response.json(usage) : Response.json({}, { status: 500 }));
+
+    const undated = await fetchQuotaLimitResets('codex');
+
+    assert.deepEqual(undated.limitResets, [{ kind: 'general', count: 2, expiresAt: null, spendable: true }]);
+  });
+
   test('tells an access-enforcement 401 apart from an expired session', async () => {
     globalThis.fetch = async () => Response.json(
       { error: { type: 'rejected_by_access_enforcement', code: 'no_matching_rule' } },
@@ -1402,6 +1453,28 @@ describe('Codex quota provider (VS Code parity)', () => {
     globalThis.fetch = async () => new Response('unauthorized', { status: 401 });
     const expired = await fetchQuotaForProvider('codex');
     assert.equal(expired.error, 'Session expired \u2014 please re-authenticate with OpenAI');
+  });
+
+  test('names the stored login it read, unless the response belongs to another workspace', async () => {
+    const login: CredentialEntry = {
+      ...oauth('openai'),
+      label: 'Work',
+      value: { type: 'oauth', methodID: 'chatgpt-browser', access: 'test-token', refresh: 'test-refresh', expires: 0, metadata: { accountID: 'acct_work' } },
+    };
+    configureOpenCodeCredentials({ list: async () => [login] });
+    try {
+      globalThis.fetch = async () => Response.json({ account_id: 'acct_work', rate_limit: { primary_window: { used_percent: 12, limit_window_seconds: 18000 } } });
+      const own = await fetchQuotaForProvider('codex');
+      assert.equal(own.accountLabel, 'Work');
+      assert.equal(own.accountSource, undefined);
+
+      globalThis.fetch = async () => Response.json({ account_id: 'acct_other', rate_limit: { primary_window: { used_percent: 34, limit_window_seconds: 18000 } } });
+      const other = await fetchQuotaForProvider('codex');
+      assert.equal(other.usage?.windows['5h'].usedPercent, 34);
+      assert.equal(other.accountLabel, undefined);
+    } finally {
+      configureOpenCodeCredentials({ list: async () => baseCredentialList() });
+    }
   });
 
   // Usage is read-only: renewing here would race OpenCode's own refresh for the rotating refresh token.
@@ -1462,6 +1535,7 @@ describe('Codex quota provider (VS Code parity)', () => {
       assert.equal(result.ok, true);
       assert.equal(result.usage?.windows['5h'].usedPercent, 42);
       assert.equal(result.accountLabel, 'cli@example.com');
+      assert.equal(result.accountSource, 'codex-cli');
       assert.deepEqual(authorizations, ['Bearer test-token', 'Bearer cli-token']);
     });
 
@@ -1472,6 +1546,26 @@ describe('Codex quota provider (VS Code parity)', () => {
 
       assert.equal(result.ok, false);
       assert.equal(result.error, 'OpenAI shows usage for Sign in with ChatGPT only at chatgpt.com/settings/usage. The legacy Codex sign-ins show it here.');
+      assert.deepEqual(authorizations, ['Bearer test-token']);
+    });
+
+    test('reads limit resets with the CLI sign-in only after an access-enforcement refusal', async () => {
+      signInCli();
+      const viaCli = stubUsageEndpoint();
+
+      await fetchQuotaLimitResets('codex');
+      assert.deepEqual(viaCli, ['Bearer test-token', 'Bearer cli-token']);
+
+      const authorizations: string[] = [];
+      stubFetchReturning(async (_url, init) => {
+        const authorization = new Headers(init?.headers).get('authorization') ?? '';
+        authorizations.push(authorization);
+        return authorization === 'Bearer cli-token'
+          ? Response.json(CLI_USAGE)
+          : Response.json({ error: { type: 'invalid_token' } }, { status: 401 });
+      });
+
+      await assert.rejects(fetchQuotaLimitResets('codex'), /API error: 401/);
       assert.deepEqual(authorizations, ['Bearer test-token']);
     });
   });
@@ -1892,9 +1986,42 @@ describe('Claude quota provider (VS Code parity)', () => {
     assert.equal(result.usage?.windows['7d']?.usedPercent, 34);
     assert.equal(result.usage?.models?.Sonnet?.windows['7d']?.usedPercent, 56);
     assert.equal(result.usage?.windows.extra_usage?.valueLabel, '$25.00 / $100.00');
+    assert.equal(result.accountLabel, 'default');
   });
 
-  test('reports an expired token without asking Anthropic', async () => {
+  test('reads usage without the Claude Code identity, and asks for limit resets as Claude Code only on the reset list read', async () => {
+    const asked: Array<{ url: string; userAgent: string | null }> = [];
+    stubFetchReturning(async (url, init) => {
+      asked.push({ url, userAgent: new Headers(init?.headers).get('user-agent') });
+      return mockResponse({
+        limits: [{ kind: 'weekly_scoped', percent: 3, resets_at: '2999-01-01T00:00:00Z', scope: { model: { display_name: 'Fable' } } }],
+        cedar_ember: {
+          grants: [
+            { resets_left: 1, ends_at: '2999-02-01T00:00:00Z', clears: ['seven_day', 'seven_day_overage_included'], paused: false },
+            { resets_left: 2, ends_at: '2999-03-01T00:00:00Z', clears: ['seven_day_overage_included'], paused: false },
+            { resets_left: 0, ends_at: '2999-03-01T00:00:00Z', clears: ['seven_day_overage_included'], paused: false },
+          ],
+        },
+      });
+    });
+
+    const usage = await fetchQuotaForProvider('claude');
+
+    assert.equal(usage.ok, true);
+    assert.deepEqual(asked, [{ url: 'https://api.anthropic.com/api/oauth/usage', userAgent: null }]);
+    asked.length = 0;
+
+    const result = await fetchQuotaLimitResets('claude');
+
+    assert.equal(asked[0]?.url, 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1');
+    assert.match(asked[0]?.userAgent ?? '', /^claude-cli\/\d+\.\d+\.\d+ \(external, cli\)$/);
+    assert.deepEqual(result.limitResets, [
+      { kind: 'weekly', count: 1, expiresAt: Date.parse('2999-02-01T00:00:00Z') },
+      { kind: 'model', model: 'Fable', count: 2, expiresAt: Date.parse('2999-03-01T00:00:00Z') },
+    ]);
+  });
+
+  test('reports an expired token that the login can renew without asking Anthropic', async () => {
     configureOpenCodeCredentials({
       list: async () => [{ ...oauth('anthropic'), value: { type: 'oauth', methodID: 'test', access: 'expired-token', refresh: 'expired-refresh', expires: Date.now() - 60_000 } }],
     });
@@ -1906,9 +2033,143 @@ describe('Claude quota provider (VS Code parity)', () => {
     try {
       const result = await fetchQuotaForProvider('claude');
       assert.equal(result.ok, false);
-      assert.equal(result.error, 'Claude session expired. Open Claude Code to sign in again.');
+      assert.equal(result.error, 'Claude access token expired. Send a Claude message to renew it.');
+      assert.equal(result.loginExpired, undefined);
       assert.equal(requested, false);
     } finally {
+      configureOpenCodeCredentials({ list: async () => baseCredentialList() });
+    }
+  });
+
+  test('reads the Claude Code login for a Claude Agent connection, and keeps its numbers once the token expires', async () => {
+    const claudeHome = path.join(temporaryQuotaDataDirectory, '.claude');
+    const credentialsFile = path.join(claudeHome, '.credentials.json');
+    const writeLogin = (expiresAt: number, accessToken = 'claude-code-token') => {
+      fs.mkdirSync(claudeHome, { recursive: true });
+      fs.writeFileSync(credentialsFile, JSON.stringify({ claudeAiOauth: { accessToken, refreshToken: 'claude-code-refresh', expiresAt } }));
+    };
+    configureOpenCodeCredentials({
+      list: async () => [{ id: 'cred_claude_agent', integrationID: 'claude-agent', label: 'Claude Agent', active: true, value: { type: 'external', methodID: 'claude-login' } }],
+    });
+    stubFetchReturning(async () => mockResponse({ limits: [{ kind: 'weekly_all', percent: 7, resets_at: '2999-01-01T00:00:00Z', scope: null }] }));
+    try {
+      writeLogin(Date.now() + 3_600_000);
+      assert.deepEqual((await listConfiguredQuotaProviders()).filter((id) => id === 'claude'), ['claude']);
+      const read = await fetchQuotaForProvider('claude');
+      assert.equal(read.ok, true);
+      assert.equal(read.accountSource, 'claude-code');
+
+      writeLogin(Date.now() - 60_000);
+      const expired = await fetchQuotaForProvider('claude');
+      assert.equal(expired.ok, false);
+      assert.equal(expired.usage?.windows['7d']?.usedPercent, 7);
+      assert.equal(expired.fetchedAt, read.fetchedAt);
+      assert.equal(expired.loginExpired, undefined);
+
+      writeLogin(Date.now() + 3_600_000, 'refused-token');
+      stubFetchReturning(async () => mockResponse({}, { ok: false, status: 401 }));
+      const refused = await fetchQuotaForProvider('claude');
+      assert.equal(refused.loginExpired, 'claude-code');
+      assert.equal(refused.accountSource, 'claude-code');
+    } finally {
+      fs.rmSync(claudeHome, { recursive: true, force: true });
+      configureOpenCodeCredentials({ list: async () => baseCredentialList() });
+    }
+  });
+
+  test('reads a remote OpenCode with its own Claude login, never the one on this machine', async () => {
+    const claudeHome = path.join(temporaryQuotaDataDirectory, '.claude');
+    fs.mkdirSync(claudeHome, { recursive: true });
+    fs.writeFileSync(path.join(claudeHome, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'this-machine', refreshToken: 'r', expiresAt: Date.now() + 3_600_000 } }));
+    const asked: Array<string | null> = [];
+    stubFetchReturning(async (_url, init) => {
+      asked.push(new Headers(init?.headers).get('authorization'));
+      return new Response(null, { status: 401 });
+    });
+    configureClaudeLoginMachine(() => 'https://opencode.example.com');
+    try {
+      const refused = await fetchQuotaForProvider('claude');
+      assert.equal(refused.loginExpired, 'opencode');
+      await assert.rejects(fetchQuotaLimitResets('claude'));
+      assert.deepEqual([...new Set(asked)], ['Bearer test-token']);
+
+      asked.length = 0;
+      configureOpenCodeCredentials({
+        list: async () => [{ id: 'cred_claude_agent', integrationID: 'claude-agent', label: 'Claude Agent', active: true, value: { type: 'external', methodID: 'claude-login' } }],
+      });
+      for (const home of [undefined, claudeHome]) {
+        if (home) process.env.CLAUDE_CONFIG_DIR = home;
+        assert.equal((await listConfiguredQuotaProviders()).includes('claude'), false);
+        assert.equal((await fetchQuotaForProvider('claude')).configured, false);
+        await assert.rejects(fetchQuotaLimitResets('claude'), /Not configured/);
+      }
+      assert.deepEqual(asked, []);
+
+      delete process.env.CLAUDE_CONFIG_DIR;
+      configureClaudeLoginMachine(() => 'http://127.0.0.1:4096');
+      await fetchQuotaForProvider('claude');
+      assert.deepEqual(asked, ['Bearer this-machine']);
+    } finally {
+      delete process.env.CLAUDE_CONFIG_DIR;
+      configureClaudeLoginMachine(() => null);
+      fs.rmSync(claudeHome, { recursive: true, force: true });
+      configureOpenCodeCredentials({ list: async () => baseCredentialList() });
+    }
+  });
+
+  test('keeps Claude visible with a failed read when the selected Claude home has no login', async () => {
+    let requested = false;
+    stubFetchReturning(async () => {
+      requested = true;
+      return mockResponse({});
+    });
+    process.env.CLAUDE_CONFIG_DIR = path.join(temporaryQuotaDataDirectory, 'other-claude-home');
+    try {
+      assert.equal((await listConfiguredQuotaProviders()).includes('claude'), true);
+      const result = await fetchQuotaForProvider('claude');
+      assert.equal(result.ok, false);
+      assert.equal(result.configured, true);
+      assert.equal(result.usage, null);
+      assert.equal(result.error?.includes('CLAUDE_CONFIG_DIR'), true);
+      assert.equal(requested, false);
+
+      configureOpenCodeCredentials({ list: async () => [] });
+      assert.equal((await listConfiguredQuotaProviders()).includes('claude'), false);
+      assert.equal((await fetchQuotaForProvider('claude')).configured, false);
+    } finally {
+      delete process.env.CLAUDE_CONFIG_DIR;
+      configureOpenCodeCredentials({ list: async () => baseCredentialList() });
+    }
+  });
+
+  test('dates numbers kept through a rate limit by the read they came from, also once the token expires', async () => {
+    const realNow = Date.now;
+    const readAt = realNow();
+    let now = readAt;
+    let expires = readAt + 3_600_000;
+    configureOpenCodeCredentials({
+      list: async () => [{ ...oauth('anthropic'), value: { type: 'oauth', methodID: 'test', access: 'dated-token', refresh: 'dated-refresh', expires } }],
+    });
+    const responses = [
+      mockResponse({ five_hour: { utilization: 12 } }),
+      new Response(null, { status: 429 }),
+    ];
+    stubFetchReturning(async () => responses.shift());
+    Date.now = () => now;
+    try {
+      await fetchQuotaForProvider('claude');
+      now = readAt + 60_000;
+      const limited = await fetchQuotaForProvider('claude');
+      assert.equal(limited.ok, true);
+      assert.equal(limited.fetchedAt, readAt);
+      now = readAt + 120_000;
+      expires = readAt + 90_000;
+      const expired = await fetchQuotaForProvider('claude');
+      assert.equal(expired.ok, false);
+      assert.equal(expired.fetchedAt, readAt);
+      assert.equal(expired.usage?.windows['5h']?.usedPercent, 12);
+    } finally {
+      Date.now = realNow;
       configureOpenCodeCredentials({ list: async () => baseCredentialList() });
     }
   });
@@ -2533,6 +2794,84 @@ describe('Zhipu AI Coding Plan quota provider (VS Code parity)', () => {
 
     assert.equal(result.ok, false);
     assert.equal(result.error, 'API error: 1001');
+  });
+
+  // The web provider's tests cover every branch of the shared reader; these prove the extension uses it.
+  describe('team plan', () => {
+    const noPersonalPlan = { code: 500, msg: '当前用户不存在coding plan', success: false };
+    const customerInfo = (...projectIds: string[]) => ({
+      code: 200,
+      success: true,
+      data: { organizations: [{ organizationId: 'org-1', projects: projectIds.map((projectId) => ({ projectId, projectType: 2 })) }] },
+    });
+    const teamQuota = (percentage: number) => ({
+      code: 200,
+      success: true,
+      data: { limits: [{ type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage }], level: 'max' },
+    });
+    const useKey = (value: string) => configureOpenCodeCredentials({
+      list: async () => [{ ...key('zhipuai-coding-plan'), value: { type: 'key', key: value } }],
+    });
+    const stubBodies = (...bodies: object[]) => {
+      const requests: Array<{ url: string; project: string | null }> = [];
+      stubFetchReturning(async (url, init) => {
+        requests.push({ url, project: new Headers(init?.headers).get('bigmodel-project') });
+        return mockResponse(bodies[requests.length - 1]);
+      });
+      return requests;
+    };
+
+    afterEach(() => configureOpenCodeCredentials({ list: async () => baseCredentialList() }));
+
+    test('shows the only team project and looks it up again for a rotated key', async () => {
+      const requests = stubBodies(
+        noPersonalPlan, customerInfo('proj-old'), teamQuota(42),
+        noPersonalPlan, teamQuota(43),
+        noPersonalPlan, customerInfo('proj-new'), teamQuota(7),
+      );
+
+      useKey('vscode-team-key');
+      const first = await fetchQuotaForProvider('zhipuai-coding-plan');
+      const cached = await fetchQuotaForProvider('zhipuai-coding-plan');
+      useKey('vscode-team-key-rotated');
+      const rotated = await fetchQuotaForProvider('zhipuai-coding-plan');
+
+      assert.equal(first.ok, true);
+      assert.equal(first.planLabel, 'max');
+      assert.equal(first.usage?.windows['5h']?.usedPercent, 42);
+      assert.equal(cached.usage?.windows['5h']?.usedPercent, 43);
+      assert.equal(rotated.usage?.windows['5h']?.usedPercent, 7);
+      assert.deepEqual(requests.map((request) => request.project), [null, null, 'proj-old', null, 'proj-old', null, null, 'proj-new']);
+    });
+
+    test('keeps the error when the key has several team projects', async () => {
+      const requests = stubBodies(noPersonalPlan, customerInfo('proj-a', 'proj-b'));
+
+      useKey('vscode-several-projects');
+      const result = await fetchQuotaForProvider('zhipuai-coding-plan');
+
+      assert.equal(result.ok, false);
+      assert.equal(result.error, '当前用户不存在coding plan (this key has several team projects)');
+      assert.equal(requests.length, 2);
+    });
+
+    test('recovers after a business failure in discovery and a malformed team quota', async () => {
+      stubBodies(
+        noPersonalPlan, { code: 500, msg: '系统繁忙', success: false },
+        noPersonalPlan, customerInfo('proj-team'), { code: 200, success: true, data: {} },
+        noPersonalPlan, customerInfo('proj-team'), teamQuota(15),
+      );
+
+      useKey('vscode-recovering-key');
+      const discoveryFailed = await fetchQuotaForProvider('zhipuai-coding-plan');
+      const malformed = await fetchQuotaForProvider('zhipuai-coding-plan');
+      const recovered = await fetchQuotaForProvider('zhipuai-coding-plan');
+
+      assert.equal(discoveryFailed.error, '当前用户不存在coding plan');
+      assert.equal(malformed.ok, false);
+      assert.equal(malformed.usage, null);
+      assert.equal(recovered.ok, true);
+    });
   });
 });
 
@@ -3758,6 +4097,58 @@ describe('Kimi for Coding ratio-based usage payload (VS Code parity)', () => {
     assert.deepEqual(Object.keys(result.usage?.windows ?? {}), ['weekly', 'Rate Limit (300m)']);
     assert.equal(result.usage?.windows.weekly?.usedPercent, 100);
     assert.equal(result.usage?.windows['Rate Limit (300m)']?.usedPercent, 0);
+  });
+
+  describe('a counted 5h window next to the ratio', () => {
+    // `limits[]` and the zero ratio are the response reported in #8808.
+    const resetTime = '2026-12-15T21:36:22.494915Z';
+    const mixed = (usages: Record<string, { used_ratio: number; reset_time?: string }>, detail: Record<string, string | undefined> = {}) => ({
+      limits: [{
+        window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' },
+        detail: { limit: '100', used: '34', remaining: '66', resetTime, ...detail },
+      }],
+      usages,
+    });
+    const realNow = Date.now;
+
+    beforeEach(() => {
+      Date.now = () => Date.parse('2026-12-15T20:00:00Z');
+    });
+    afterEach(() => {
+      Date.now = realNow;
+    });
+
+    for (const reset_time of [undefined, '2026-12-15T21:36:22Z']) {
+      test(`replaces a zero ratio whose reset is ${reset_time ?? 'absent'}`, async () => {
+        const result = await run(mixed({ limit_5h: { used_ratio: 0, reset_time } }));
+        assert.equal(result.ok, true);
+        assert.deepEqual(Object.keys(result.usage?.windows ?? {}), ['5h']);
+        assert.equal(result.usage?.windows['5h']?.usedPercent, 34);
+        assert.equal(result.usage?.windows['5h']?.windowSeconds, 18000);
+        assert.equal(result.usage?.windows['5h']?.resetAt, Date.parse(resetTime));
+      });
+    }
+
+    const kept = [
+      { name: 'a positive ratio', ratio: { used_ratio: 0.2 }, detail: {}, expected: 20, resetAt: null },
+      { name: 'a genuine zero', ratio: { used_ratio: 0 }, detail: { used: '0', remaining: '100' }, expected: 0, resetAt: null },
+      { name: 'a zero ratio when the counted window has expired', ratio: { used_ratio: 0 }, detail: { resetTime: '2026-12-15T19:59:59Z' }, expected: 0, resetAt: null },
+      { name: 'a zero ratio when the counted window has no reset', ratio: { used_ratio: 0 }, detail: { resetTime: undefined }, expected: 0, resetAt: null },
+      { name: 'a zero ratio when the resets disagree', ratio: { used_ratio: 0, reset_time: '2026-12-16T00:30:00Z' }, detail: {}, expected: 0, resetAt: Date.parse('2026-12-16T00:30:00Z') },
+    ];
+    for (const { name, ratio, detail, expected, resetAt } of kept) {
+      test(`keeps ${name}`, async () => {
+        const result = await run(mixed({ limit_5h: ratio }, detail));
+        assert.deepEqual(Object.keys(result.usage?.windows ?? {}), ['5h']);
+        assert.equal(result.usage?.windows['5h']?.usedPercent, expected);
+        assert.equal(result.usage?.windows['5h']?.resetAt, resetAt);
+      });
+    }
+
+    test('does not add a 5h row when the ratio is missing', async () => {
+      const result = await run(mixed({ limit_month_total: { used_ratio: 0.25 } }));
+      assert.deepEqual(Object.keys(result.usage?.windows ?? {}), ['monthly']);
+    });
   });
 });
 

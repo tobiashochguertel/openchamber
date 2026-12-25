@@ -1,3 +1,4 @@
+import type { StoreApi } from "zustand"
 import { syncEventMessageID, syncEventSessionID, type SyncEvent } from "@/lib/opencode/events"
 import type { PermissionRequest } from "@/lib/opencode/model"
 import { isVSCodeRuntime } from "@/lib/desktop"
@@ -8,7 +9,7 @@ import { touchStreamingSession } from "./streaming"
 import { countSyncPerformance } from "./performance-diagnostics"
 import { runBackgroundNetworkTask } from "@/lib/background-network"
 import { recordDirectoryRecoveryEvent } from "./directory-recovery-snapshots"
-import { applyRecoverableQuestionEvents } from "./recoverable-questions"
+import { applyRecoverableQuestionEvents, isRepostedQuestion } from "./recoverable-questions"
 import { adoptSessionMove } from "./session-actions"
 import { applySessionEventToGlobalSessions } from "./session-event-router"
 import { shouldConsumeBulkArchiveEcho } from "./bulk-archive-echo"
@@ -17,8 +18,10 @@ import { useBtwStore } from "@/stores/useBtwStore"
 import { syncDebug } from "./debug"
 import { normalizePath } from "@/lib/pathNormalization"
 import { opencodeClient } from "@/lib/opencode/client"
+import { serverCapabilities } from "@/lib/opencode/server-capabilities"
 import { processVSCodePermissionAutoAccept } from "./vscode-permission-auto-accept"
-import { useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
+import { resolveGlobalSessionDirectory, useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
+import { detachedChildReadDirectory } from "./session-admission"
 import { cleanupPersistedSessionState } from "./session-deletion-cleanup"
 import { toast } from "@/components/ui"
 import { dropFormDraftsForRequest } from "@/components/chat/formDrafts"
@@ -36,7 +39,7 @@ import { sessionEvents } from "@/lib/sessionEvents"
 import { fileTreeChanges } from "@/lib/fileTreeChanges"
 import { notifyWatchedFileChanged } from "@/lib/watchedFiles"
 import { getImperativeSessionMessageLoader } from "./session-message-loader"
-import { notifyServerConnect } from "./server-connect"
+import { notifyServerConnect, notifyServerRestart } from "./server-connect"
 import { claimFirstServerConnect, notifyFirstServerConnect } from "./first-server-connect"
 import { type EventRoutingIndex, normalizeEventDirectory, resolveDirectoryFromRoutingIndex, resolveCachedSessionDirectory, findSessionInChildStores, updateRoutingIndexFromEvent, resolveMaterializationSessionID } from "./event-routing-index"
 import { type DirectoryEventBatch, getDirectoryEventState, type SessionMove } from "./directory-event-batch"
@@ -50,7 +53,7 @@ import { reconcileActivityAfterGap } from "./session-reconnect-recovery"
 import { enqueueSessionMaterialization } from "./session-materialization-recovery"
 import { maybePollStatusAfterMessageCompletion } from "./session-status-recovery"
 import { interruptedTurnToolParts } from "./interrupted-turn-recovery"
-import { noteSessionChildEvent } from "./session-children-window"
+import { getIndexedParentId, noteSessionChildEvent } from "./session-children-window"
 
 const isPartEvent = (type: SyncEvent["type"]): boolean => (
   type === "message.part.updated"
@@ -58,6 +61,35 @@ const isPartEvent = (type: SyncEvent["type"]): boolean => (
   || type === "message.tool.transition"
   || type === "message.parts.replaced"
 )
+
+const ATTACHED = { ownDirectory: null, readDirectory: null }
+
+function detachedChildDirectories(rawDirectory: string, payload: SyncEvent) {
+  const sessionID = syncEventSessionID(payload)
+  if (!sessionID) return ATTACHED
+  const record = payload.type === "session.created"
+    ? payload.properties.info
+    : useGlobalSessionsStore.getState().entityById.get(sessionID)
+  const ownDirectory = record ? resolveGlobalSessionDirectory(record) : normalizeEventDirectory(rawDirectory)
+  if (ownDirectory === "global") return ATTACHED
+  const readDirectory = detachedChildReadDirectory(record ? record.parentID : getIndexedParentId(sessionID), ownDirectory)
+  return readDirectory ? { ownDirectory, readDirectory } : ATTACHED
+}
+
+function settleRequestElsewhere(payload: SyncEvent, store: StoreApi<DirectoryStore> | undefined, childStores: ChildStoreManager, batch?: DirectoryEventBatch) {
+  const sessionID = syncEventSessionID(payload)
+  if (!sessionID) return
+  for (const other of childStores.children.values()) {
+    const state = getDirectoryEventState(other, batch)
+    if (other === store || (!state.permission[sessionID]?.length && !state.form[sessionID]?.length)) continue
+    const draft = { ...state, permission: { ...state.permission }, form: { ...state.form } }
+    if (!applyDirectoryEvent(draft, payload)) continue
+    if (batch) {
+      batch.states.set(other, draft)
+      batch.changedStores.add(other)
+    } else other.setState(draft)
+  }
+}
 
 export function handleEvent(
   rawDirectory: string,
@@ -77,6 +109,17 @@ export function handleEvent(
 
   if (isControlStreamOnlyEvent(payload)) return
 
+  if (payload.type === "server.connected" && expectedRuntimeKey === getRuntimeKey()) {
+    const connectedDirectory = normalizeEventDirectory(rawDirectory)
+    if (connectedDirectory === "global") serverCapabilities.invalidate()
+    else serverCapabilities.invalidateLocation(connectedDirectory)
+  }
+
+  if (payload.type === "session.images.changed") {
+    if (expectedRuntimeKey === getRuntimeKey()) sessionEvents.imagesChanged(payload.properties.sessionID)
+    return
+  }
+
   if (payload.type === "filesystem.changed") {
     if (expectedRuntimeKey !== getRuntimeKey()) return
     notifyWatchedFileChanged(payload.properties.file)
@@ -85,7 +128,8 @@ export function handleEvent(
 
   if (shouldConsumeBulkArchiveEcho(payload, expectedRuntimeKey)) return
 
-  const directory = resolveDirectoryFromRoutingIndex(routingIndex, rawDirectory, payload, childStores, batch)
+  const { ownDirectory, readDirectory } = detachedChildDirectories(rawDirectory, payload)
+  const directory = ownDirectory ?? resolveDirectoryFromRoutingIndex(routingIndex, rawDirectory, payload, childStores, batch)
 
   if (payload.type === "location.shutdown") {
     if (!directory || directory === "global" || expectedRuntimeKey !== getRuntimeKey()) return
@@ -145,6 +189,8 @@ export function handleEvent(
     ? resolveCachedSessionDirectory(payload.properties.sessionID)
     : null
 
+  const reposted = payload.type === "form.created" && isRepostedQuestion(payload.properties.form)
+
   if (!globalEffectsAlreadyApplied && expectedRuntimeKey === getRuntimeKey()) noteSessionChildEvent(payload)
 
   if (!globalEffectsAlreadyApplied) {
@@ -182,7 +228,7 @@ export function handleEvent(
     }
     if (payload.type === "server.connected") {
       if (expectedRuntimeKey === getRuntimeKey()) notifyServerConnect()
-      void runBackgroundNetworkTask(() => refreshBackgroundImages(() => opencodeClient.listRunningImageJobs()))
+      void runBackgroundNetworkTask(() => refreshBackgroundImages(() => opencodeClient.listRunningMediaJobs()))
         .catch(() => undefined)
       if (expectedRuntimeKey === getRuntimeKey() && claimFirstServerConnect(childStores, expectedRuntimeKey)) {
         childStores.retryFailedBootstraps()
@@ -197,15 +243,16 @@ export function handleEvent(
             .catch(() => undefined)
         }
         void reconcileActivityAfterGap(childStores)
+        notifyServerRestart(expectedRuntimeKey)
       }
     }
     return
   }
 
-  let store = childStores.getChild(directory)
-  let resolvedDirectory = directory
+  let resolvedDirectory = readDirectory ?? directory
+  let store = childStores.getChild(resolvedDirectory)
 
-  if (!store) {
+  if (!store && !readDirectory) {
     const sessionID = syncEventSessionID(payload)
     if (sessionID) {
       const fallbackDir = findSessionInChildStores(sessionID, childStores, routingIndex, batch)
@@ -215,6 +262,8 @@ export function handleEvent(
       }
     }
   }
+
+  if (payload.type === "permission.replied" || payload.type === "form.settled") settleRequestElsewhere(payload, store, childStores, batch)
 
   if (!store) {
     if (payload.type === "session.revert.committed") {
@@ -280,7 +329,7 @@ export function handleEvent(
   if (payload.type === "form.created") {
     const { form } = payload.properties
     const pending = getDirectoryEventState(store, batch).form[form.sessionID]?.some((item) => item.id === form.id)
-    if (!pending) dropFormDraftsForRequest(expectedRuntimeKey, form.sessionID, form.id)
+    if (!pending && !reposted) dropFormDraftsForRequest(expectedRuntimeKey, form.sessionID, form.id)
     notifyFormCreated(form, resolvedDirectory)
   }
 
@@ -298,6 +347,7 @@ export function handleEvent(
     if (idleSessionId && resolvedDirectory && resolvedDirectory !== "global") {
       const sessionState = getDirectoryEventState(store, batch)
       const parentID = sessionState.session.find((s) => s.id === idleSessionId)?.parentID
+        ?? useGlobalSessionsStore.getState().entityById.get(idleSessionId)?.parentID
       if (parentID) {
         enqueueSessionMaterialization(resolvedDirectory, parentID, childStores, { reason: "child-session-idle" })
       }
@@ -314,7 +364,8 @@ export function handleEvent(
     ? current.part[toolPartRef.messageID]?.find((part) => part.id === toolPartRef.partID)
     : undefined
   const directoryBeforePatch = payload.type === "session.patched" && payload.properties.patch.directory !== undefined
-    ? current.session.find((session) => session.id === payload.properties.sessionID)?.directory
+    ? (current.session.find((session) => session.id === payload.properties.sessionID)?.directory
+      ?? useGlobalSessionsStore.getState().entityById.get(payload.properties.sessionID)?.directory)
     : undefined
   let sessionMove: SessionMove | null = null
   const draft: State = { ...current }
@@ -391,7 +442,7 @@ export function handleEvent(
   }
   if (payload.type === "message.removed") {
     const { sessionID, messageID } = payload.properties
-    getImperativeSessionMessageLoader()?.optimisticConfirm({ directory: resolvedDirectory, sessionID, messageID })
+    getImperativeSessionMessageLoader()?.optimisticConfirm({ directory: resolvedDirectory, sessionID, messageID, removed: true })
   }
   if (reducerChanged && (payload.type === "session.patched" || payload.type === "session.deleted")) {
     recordDirectoryRecoveryEvent(store, payload)

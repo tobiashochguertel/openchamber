@@ -1,13 +1,14 @@
 import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
-import { useWorkflowRunAction, workflowAgentLook, workflowRunLook } from '@/components/chat/workflows/workflowRunPresentation';
+import { useWorkflowAgentWait, useWorkflowRunAction, workflowAgentLook, workflowRunLook } from '@/components/chat/workflows/workflowRunPresentation';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { useI18n } from '@/lib/i18n';
 import { canResumeWorkflowRun, groupWorkflowAgentsByPhase, isWorkflowRunOpen, type WorkflowAgent, type WorkflowRun } from '@/lib/workflows/model';
 import { openWorkflowRunInPanel } from '@/lib/workflows/panel';
 import { useSessionWorkflowRuns } from '@/lib/workflows/store';
-import { WorkStatusCollapsibleSection, WorkStatusRow, WorkStatusRowAction, WorkStatusValue } from './WorkStatusPrimitives';
+import { shouldFoldRows, useListFold } from './listFold';
+import { WorkStatusCollapsibleSection, WorkStatusFoldRow, WorkStatusRow, WorkStatusRowAction, WorkStatusValue } from './WorkStatusPrimitives';
 import { useReportWorkStatusPresence } from './presenceContext';
 import { useOpenChildSession } from './useOpenChildSession';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
@@ -18,12 +19,35 @@ type Props = {
 };
 
 const SECTION_ID = 'workflows';
+const FINISHED_SHOWN = 1;
 
 const StateGlyph: React.FC<{ icon: React.ComponentProps<typeof Icon>['name']; color?: string }> = ({ icon, color }) => (
-  <span className="flex size-[13px] shrink-0 items-center justify-center">
+  <span className="flex size-[0.8125rem] shrink-0 items-center justify-center">
     <Icon name={icon} className="size-3" style={color ? { color } : undefined} />
   </span>
 );
+
+const AgentStatusRow: React.FC<{ agent: WorkflowAgent; onOpen: (() => void) | undefined }> = ({ agent, onOpen }) => {
+  const { t } = useI18n();
+  const wait = useWorkflowAgentWait(agent.sessionId);
+  const look = workflowAgentLook(agent.state, wait);
+  return (
+    <WorkStatusRow
+      className="ps-8"
+      leading={<StateGlyph icon={look.icon} color={look.color} />}
+      label={agent.label}
+      labelDir="auto"
+      tooltip={agent.error ?? agent.preview}
+      onClick={onOpen}
+      ariaLabel={[t('chat.workStatus.workflow.openAgent', { name: agent.label }), t(look.labelKey)].join('. ')}
+      value={wait || agent.state === 'failed' || agent.replayed ? (
+        <WorkStatusValue tone={wait ? 'warning' : agent.state === 'failed' ? 'error' : 'muted'}>
+          {wait || agent.state === 'failed' ? t(look.labelKey) : t('chat.workflow.agent.reused')}
+        </WorkStatusValue>
+      ) : null}
+    />
+  );
+};
 
 const runProgress = (run: WorkflowRun): string | null => {
   const phase = groupWorkflowAgentsByPhase(run).find((group) => group.title === run.currentPhase && group.agents.length > 0);
@@ -39,11 +63,25 @@ export const WorkStatusWorkflowsSection: React.FC<Props> = ({ sessionId, directo
   const panelAvailable = !isVSCodeRuntime();
   const [toggled, setToggled] = React.useState<ReadonlySet<string>>(() => new Set());
 
+  const [foldOpen, toggleFold] = useListFold(sessionId);
+
   useReportWorkStatusPresence('workflows', runs.length > 0);
   if (runs.length === 0) return null;
 
   const newestFirst = runs.slice().reverse();
-  const openRuns = runs.filter(isWorkflowRunOpen).length;
+  const open = newestFirst.filter(isWorkflowRunOpen);
+  const ordered = [...open, ...newestFirst.filter((run) => !isWorkflowRunOpen(run))];
+  const openRuns = open.length;
+  const limit = openRuns + FINISHED_SHOWN;
+  const folds = shouldFoldRows(ordered.length, limit);
+  const shown = folds && !foldOpen ? ordered.slice(0, limit) : ordered;
+  const foldRow = folds ? (
+    <WorkStatusFoldRow
+      open={foldOpen}
+      onToggle={toggleFold}
+      label={t('chat.workStatus.list.earlier', { count: ordered.length - limit })}
+    />
+  ) : null;
 
   if (panelAvailable && sessionId && directory) {
     return (
@@ -55,7 +93,7 @@ export const WorkStatusWorkflowsSection: React.FC<Props> = ({ sessionId, directo
         summary={openRuns > 0 ? `${openRuns}/${runs.length}` : runs.length}
       >
         <ScrollableOverlay outerClassName="max-h-72" disableHorizontal>
-          {newestFirst.map((run) => {
+          {shown.map((run) => {
             const look = workflowRunLook(run.state);
             const busy = pending === run.id;
             const progress = run.state === 'running' ? runProgress(run) : null;
@@ -66,15 +104,15 @@ export const WorkStatusWorkflowsSection: React.FC<Props> = ({ sessionId, directo
                 label={run.name}
                 labelDir="auto"
                 tooltip={run.error ?? run.description}
-                onClick={() => openWorkflowRunInPanel(directory, sessionId, run.id)}
+                 onClick={() => void openWorkflowRunInPanel(directory, sessionId, run.id)}
                 ariaLabel={[t('chat.workStatus.workflow.openRun', { name: run.name }), t(look.labelKey)].join('. ')}
                 value={run.state === 'awaiting-approval' ? (
                   <>
-                    <WorkStatusRowAction tone="info" disabled={busy} onClick={() => act(run.id, 'approve')}>{t('chat.workflow.action.run')}</WorkStatusRowAction>
-                    <WorkStatusRowAction disabled={busy} onClick={() => act(run.id, 'decline')}>{t('chat.workflow.action.decline')}</WorkStatusRowAction>
+                    <WorkStatusRowAction tone="info" disabled={busy} onClick={() => act(run, 'approve')}>{t('chat.workflow.action.run')}</WorkStatusRowAction>
+                    <WorkStatusRowAction disabled={busy} onClick={() => act(run, 'decline')}>{t('chat.workflow.action.decline')}</WorkStatusRowAction>
                   </>
                 ) : canResumeWorkflowRun(run) ? (
-                  <WorkStatusRowAction disabled={busy} onClick={() => act(run.id, 'resume')}>{t('chat.workflow.action.resume')}</WorkStatusRowAction>
+                  <WorkStatusRowAction disabled={busy} onClick={() => act(run, 'resume')}>{t('chat.workflow.action.resume')}</WorkStatusRowAction>
                 ) : run.state === 'waiting' ? (
                   <WorkStatusValue tone="warning">{t(look.labelKey)}</WorkStatusValue>
                 ) : progress ? (
@@ -84,6 +122,7 @@ export const WorkStatusWorkflowsSection: React.FC<Props> = ({ sessionId, directo
             );
           })}
         </ScrollableOverlay>
+        {foldRow}
       </WorkStatusCollapsibleSection>
     );
   }
@@ -100,40 +139,18 @@ export const WorkStatusWorkflowsSection: React.FC<Props> = ({ sessionId, directo
     if (run.state === 'awaiting-approval') {
       return (
         <>
-          <WorkStatusRowAction tone="info" disabled={busy} onClick={() => act(run.id, 'approve')}>{t('chat.workflow.action.run')}</WorkStatusRowAction>
-          <WorkStatusRowAction disabled={busy} onClick={() => act(run.id, 'decline')}>{t('chat.workflow.action.decline')}</WorkStatusRowAction>
+          <WorkStatusRowAction tone="info" disabled={busy} onClick={() => act(run, 'approve')}>{t('chat.workflow.action.run')}</WorkStatusRowAction>
+          <WorkStatusRowAction disabled={busy} onClick={() => act(run, 'decline')}>{t('chat.workflow.action.decline')}</WorkStatusRowAction>
         </>
       );
     }
     if (run.state === 'running' || run.state === 'waiting') {
-      return <WorkStatusRowAction disabled={busy} onClick={() => act(run.id, 'stop')}>{t('chat.workflow.action.stop')}</WorkStatusRowAction>;
+      return <WorkStatusRowAction disabled={busy} onClick={() => act(run, 'stop')}>{t('chat.workflow.action.stop')}</WorkStatusRowAction>;
     }
     if (canResumeWorkflowRun(run)) {
-      return <WorkStatusRowAction disabled={busy} onClick={() => act(run.id, 'resume')}>{t('chat.workflow.action.resume')}</WorkStatusRowAction>;
+      return <WorkStatusRowAction disabled={busy} onClick={() => act(run, 'resume')}>{t('chat.workflow.action.resume')}</WorkStatusRowAction>;
     }
     return null;
-  };
-
-  const agentRow = (agent: WorkflowAgent) => {
-    const look = workflowAgentLook(agent.state);
-    const sessionOf = agent.sessionId;
-    return (
-      <WorkStatusRow
-        key={agent.key}
-        className="ps-8"
-        leading={<StateGlyph icon={look.icon} color={look.color} />}
-        label={agent.label}
-        labelDir="auto"
-        tooltip={agent.error ?? agent.preview}
-        onClick={sessionOf ? () => openChildSession(sessionOf, agent.label) : undefined}
-        ariaLabel={[t('chat.workStatus.workflow.openAgent', { name: agent.label }), t(look.labelKey)].join('. ')}
-        value={agent.state === 'failed' || agent.replayed ? (
-          <WorkStatusValue tone={agent.state === 'failed' ? 'error' : 'muted'}>
-            {agent.state === 'failed' ? t(look.labelKey) : t('chat.workflow.agent.reused')}
-          </WorkStatusValue>
-        ) : null}
-      />
-    );
   };
 
   return (
@@ -145,7 +162,7 @@ export const WorkStatusWorkflowsSection: React.FC<Props> = ({ sessionId, directo
       summary={openRuns > 0 ? `${openRuns}/${runs.length}` : runs.length}
     >
       <ScrollableOverlay outerClassName="max-h-72" disableHorizontal>
-        {newestFirst.map((run) => {
+        {shown.map((run) => {
           const look = workflowRunLook(run.state);
           const expanded = isWorkflowRunOpen(run) !== toggled.has(run.id);
           return (
@@ -169,13 +186,17 @@ export const WorkStatusWorkflowsSection: React.FC<Props> = ({ sessionId, directo
                       <WorkStatusValue tone="muted">{`${phase.done}/${phase.agents.length}`}</WorkStatusValue>
                     ) : null}
                   />
-                  {phase.agents.map(agentRow)}
+                  {phase.agents.map((agent) => {
+                    const sessionOf = agent.sessionId;
+                    return <AgentStatusRow key={agent.key} agent={agent} onOpen={sessionOf ? () => openChildSession(sessionOf, agent.label, agent.directory) : undefined} />;
+                  })}
                 </React.Fragment>
               )) : null}
             </React.Fragment>
           );
         })}
       </ScrollableOverlay>
+      {foldRow}
     </WorkStatusCollapsibleSection>
   );
 };

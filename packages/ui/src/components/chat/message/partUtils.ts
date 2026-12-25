@@ -24,6 +24,23 @@ export const contextPartsPastCollapse = (parts: Part[], textLines: number): Read
     return hidden;
 };
 
+export const contextPartClipsWhenCollapsed = (part: Part): boolean => {
+    const context = readContextPart(part);
+    switch (context?.kind) {
+        case 'code-comment':
+        case 'terminal':
+        case 'browser-annotation':
+        case 'pr-comment':
+        case 'pr-check':
+        case 'file-quote':
+            return true;
+        case 'chat-quote':
+            return context.quote.trim().includes('\n') || context.text.trim() !== '';
+        default:
+            return false;
+    }
+};
+
 const isValidPart = (part: unknown): part is Part => {
     return Boolean(part && typeof part === 'object' && typeof (part as { type?: unknown }).type === 'string');
 };
@@ -37,7 +54,7 @@ export const extractTextContent = (part: Part): string => {
 };
 
 export const isEmptyTextPart = (part: Part): boolean => {
-    if (part.type !== 'text') {
+    if (part.type !== 'text' && part.type !== 'reasoning') {
         return false;
     }
     return isInvisibleText(part.text);

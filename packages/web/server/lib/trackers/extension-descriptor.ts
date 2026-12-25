@@ -1,7 +1,7 @@
 import { isString } from '../shared/guards.js';
 import { extensionProviderId } from '../source-control/provider-id.js';
 
-import type { TrackerContribution } from '@openchamber/sdk';
+import { TRACKER_IDENTIFIER_KINDS, type TrackerContribution } from '@openchamber/sdk';
 import type { TrackerAuthMethod, TrackerDescriptor } from './tracker-contract.js';
 export type { TrackerContribution } from '@openchamber/sdk';
 
@@ -14,6 +14,8 @@ const IDENTIFIER_GROUPS = Object.freeze({
 const SEGMENT = '[^/]{1,256}';
 const TEMPLATES_MAX = 8;
 const TEMPLATE_MAX = 256;
+const HOSTS_MAX = 64;
+export const TRACKER_URL_PATTERNS_MAX = TEMPLATES_MAX * HOSTS_MAX;
 const LITERAL = /^[A-Za-z0-9._~-]+$/;
 const QUERY_TEMPLATE = /^([A-Za-z0-9_.-]{1,64})=\{id\}$/;
 
@@ -59,27 +61,43 @@ export const compileTrackerUrlTemplate = (template: string, kind: TrackerContrib
   return { path: segments.length === 0 ? '^/$' : `^${source}(?:/|$)`, query: { name: query[1] } };
 };
 
+export const identifierOfPattern = (pattern: string) => TRACKER_IDENTIFIER_KINDS.find((kind) => identifierPatternOf(kind) === pattern) ?? null;
+
+export const templateOfTrackerUrl = (pattern: { path: string; query?: { name: string } | undefined }, kind: TrackerContribution['identifier']) => {
+  const path = pattern.path === '^/$' ? '/' : pattern.path
+    .replace(/^\^|\(\?:\/\|\$\)$/g, '')
+    .replaceAll(`/${SEGMENT}(?:/${SEGMENT}){0,19}`, '/{segments+}')
+    .replaceAll(`/${SEGMENT}`, '/{segment}')
+    .replaceAll(`/(${IDENTIFIER_GROUPS[kind]})`, '/{id}')
+    .replaceAll('\\.', '.');
+  return pattern.query ? `${path}?${pattern.query.name}={id}` : path;
+};
+
 const hostOf = (instance: string) => new URL(instance).hostname.replace(/^www\./, '').toLowerCase();
 
 const freezeList = <T>(list: readonly T[]) => Object.freeze([...list]);
 
-export function buildExtensionTrackerDescriptor({ guestId, contribution, instance }: { guestId: string; contribution: TrackerContribution; instance: string | null }): Readonly<TrackerDescriptor> {
+export function buildExtensionTrackerDescriptor({ guestId, contribution, instance, instances }: { guestId: string; contribution: TrackerContribution; instance?: string | null; instances?: readonly (string | null)[] }): Readonly<TrackerDescriptor> {
   const fail: (reason: string) => never = (reason) => { throw invalidContribution(guestId, reason); };
   const id = extensionProviderId(guestId);
   if (!id) fail('the guest id cannot name a provider');
   if (contribution?.wire !== 1) fail('unsupported wire version');
   const { label, capabilities, stateFilters, identifier, urls, auth } = contribution;
   if (!IDENTIFIER_GROUPS[identifier]) fail(`unknown identifier shape: ${String(identifier)}`);
-  if (!auth?.token && !auth?.oauth) fail('the tracker declares no way to sign in');
+  if (!auth?.token && !auth?.oauth && !auth?.login) fail('the tracker declares no way to sign in');
   const templates = urls?.item;
   if (!Array.isArray(templates) || templates.length === 0 || templates.length > TEMPLATES_MAX) fail('link templates are invalid');
 
-  const origin = contribution.instances.kind === 'fixed' ? contribution.instances.origin : instance;
-  const host = origin ? hostOf(origin) : null;
+  const origins = contribution.instances.kind === 'fixed'
+    ? [contribution.instances.origin]
+    : [...new Set((instances ?? [instance ?? null]).filter((value): value is string => typeof value === 'string' && value.length > 0))];
+  const sites = origins.slice(0, HOSTS_MAX).map((origin) => ({ origin, host: hostOf(origin) }));
   const compiled = templates.map((template) => compileTrackerUrlTemplate(template, identifier, fail));
-  const urlPatterns = host
-    ? compiled.map((pattern) => Object.freeze(pattern.query ? { host, path: pattern.path, query: Object.freeze({ ...pattern.query }) } : { host, path: pattern.path }))
-    : [];
+  const urlPatterns = sites.flatMap(({ origin, host }) => compiled.map((pattern) => Object.freeze(
+    pattern.query
+      ? { host, path: pattern.path, query: Object.freeze({ ...pattern.query }), origin }
+      : { host, path: pattern.path, origin },
+  ))).slice(0, TRACKER_URL_PATTERNS_MAX);
   const oauthMethods: TrackerAuthMethod[] = auth.oauth ? ['oauth'] : [];
   const tokenMethods: TrackerAuthMethod[] = auth.token ? ['token'] : [];
 
@@ -94,9 +112,10 @@ export function buildExtensionTrackerDescriptor({ guestId, contribution, instanc
       labels: capabilities.labels === true,
       priority: capabilities.priority === true,
       fields: capabilities.fields === true,
-      filters: Object.freeze({ people: capabilities.filters?.people === true, priority: capabilities.filters?.priority === true }),
+      filters: Object.freeze({ people: capabilities.filters?.people === true, priority: capabilities.filters?.priority === true, saved: capabilities.filters?.saved === true }),
       projectMapping: capabilities.projectMapping === true,
       sessionComments: capabilities.sessionComments === true,
+      comments: capabilities.comments === true,
       hostAccess: false,
     }),
     stateFilters: freezeList(stateFilters),

@@ -3,12 +3,18 @@ import path from 'path';
 import { z } from 'zod';
 import { assertOpenCodeApiResponse } from '../opencode/prompt-response.js';
 import { unwrapOpenCodeResponse } from '../opencode/response-envelope.js';
-import { createMessageId, escapeAttribute } from '../dispatch-results/runtime.js';
+import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
+import { createMessageId } from '../dispatch-results/runtime.js';
+import { createHubSubscription } from '../event-stream/hub-subscription.js';
 import { isTrackedItemInput, parseTrackedItem, threadInstance, trackedItemKey } from '../tracked-items/items.js';
 import type { createTrackedItemReaders } from '../tracked-items/readers.js';
 import type { SettingsDocument } from '../settings/settings-helpers.js';
 import { armQueueRemoval, cleanQueueRemovalReason, latestQueueRemovalSchema, observeQueueRemoval, queueRemovalStateSchema } from './queue-removal.js';
 import { CLEANUP_GRACE_MS, cleanupMayArchive, type ReadProviderRemote } from './worktree.js';
+import { createReadClock, UNREADABLE_LIMIT_MINUTES } from './unreadable.js';
+import { buildWakeMessage as formatWakeMessage, EVENTS, PR_WATCH_SOURCE, type PrWatchEvent } from './wake-message.js';
+
+export { PR_WATCH_SOURCE, type PrWatchEvent };
 
 const FILE_NAME = 'pr-watch.json';
 const FILE_VERSION = 1;
@@ -19,20 +25,6 @@ const RETRY_BASE_DELAY_MS = 2_000;
 const RETRY_MAX_DELAY_MS = 60_000;
 const MAX_DELIVERY_FAILURES = 8;
 const FETCH_TIMEOUT_MS = 15_000;
-export const PR_WATCH_SOURCE = 'openchamber-pr-watch';
-
-const EVENT_TEXT = {
-  merged: 'it was merged',
-  closed: 'it was closed without merging',
-  'checks-failed': 'a check failed',
-  'checks-passed': 'every check passed',
-  conflict: 'it conflicts with its base branch',
-  behind: 'its branch is behind the base branch',
-  'queue-removed': 'it was removed from the merge queue',
-  activity: 'someone commented or reviewed',
-};
-export type PrWatchEvent = keyof typeof EVENT_TEXT;
-const EVENTS: PrWatchEvent[] = ['merged', 'closed', 'checks-failed', 'checks-passed', 'conflict', 'behind', 'queue-removed', 'activity'];
 
 const sessionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{4,128}$/);
 const snapshotSchema = z.object({
@@ -109,6 +101,7 @@ type OpenCodeRequestHeaders = { Accept: string; 'Content-Type'?: string };
 export interface PrWatchEventHub {
   subscribeEvent: (listener: (event: { translated?: () => unknown[] } | null) => void) => () => void;
   subscribeStatus: (listener: (status: { type: string } | null) => void) => () => void;
+  isConnected?: () => boolean;
 }
 
 const isPullItem = (item: ReturnType<typeof parseTrackedItem>): item is ThreadItem => item?.kind === 'pull';
@@ -249,43 +242,7 @@ export const changesBetween = (previous: PrWatchSnapshot | null, next: PrWatchSn
 
 const numberOf = (watch: Watch) => z.object({ number: z.number().int().positive() }).safeParse(watch.item).data?.number ?? 0;
 
-const MAX_NAMES = 8;
-
-const cleanNames = (names: string[]) => Array.from(new Set(names.map((name) => name.replace(/[<>\s]+/g, ' ').trim().slice(0, 80)).filter(Boolean)));
-
-const nameList = (names: string[]) => {
-  const clean = cleanNames(names);
-  if (clean.length === 0) return '';
-  const shown = clean.slice(0, MAX_NAMES).join(', ');
-  return clean.length > MAX_NAMES ? `${shown} and ${clean.length - MAX_NAMES} more` : shown;
-};
-
-const describeEvent = (event: PrWatchEvent, wake: Wake) => {
-  if (event === 'queue-removed' && wake.queueRemovalReason) return `${EVENT_TEXT[event]} (${wake.queueRemovalReason})`;
-  const names = event === 'checks-failed' ? nameList(wake.failedChecks) : event === 'activity' ? nameList(wake.authors) : '';
-  return names ? `${EVENT_TEXT[event]} (${names})` : EVENT_TEXT[event];
-};
-
-const buildWakeMessage = (watch: WakingWatch) => {
-  const number = numberOf(watch);
-  const changes = watch.wake.events.map((event) => describeEvent(event, watch.wake));
-  const finished = watch.wake.events.some((event) => event === 'merged' || event === 'closed');
-  const next = finished
-    ? 'There is nothing more to wait for.'
-    : 'You are no longer watching it. Read what changed and act on it; call wait.start with source "pr" again when you need to wait for it once more.';
-  return {
-    text: `<openchamber-pull-request url="${escapeAttribute(watch.url)}" number="${number}">\nPull request #${number}: ${changes.join('; ')}.\n${next}\n</openchamber-pull-request>`,
-    description: `Pull request #${number}: ${changes.join(', ')}`,
-    metadata: {
-      source: PR_WATCH_SOURCE,
-      url: watch.url,
-      events: watch.wake.events,
-      failedChecks: cleanNames(watch.wake.failedChecks),
-      authors: cleanNames(watch.wake.authors),
-      queueRemovalReason: watch.wake.queueRemovalReason,
-    },
-  };
-};
+const buildWakeMessage = (watch: WakingWatch) => formatWakeMessage(watch, numberOf(watch));
 
 const statusOf = (watch: Watch): PublicPrWatch['status'] => {
   if (watch.wake) return 'waking';
@@ -311,7 +268,7 @@ const PR_WAIT = {
   source: PR_WAIT_SOURCE,
   extension: 'OpenChamber',
   title: 'Pull request',
-  description: 'Wakes the session when a check fails or every check passes, someone comments or reviews, the branch conflicts or falls behind, GitHub removes it from the merge queue, or it is merged or closed. Each pull request is its own wait; starting one again starts it over',
+  description: 'Wakes the session when a check fails or every check passes, someone comments or reviews, the branch conflicts or falls behind, GitHub removes it from the merge queue, or it is merged or closed, and ends with a message when the pull request could not be read for 30 minutes. Each pull request is its own wait; starting one again starts it over',
   params: { url: { type: 'string', description: 'Address of a GitHub pull request or GitLab merge request', required: true } },
 };
 
@@ -351,6 +308,7 @@ export function createPrWatchRuntime({
   let loadPromise: Promise<void> | null = null;
   let writePromise = Promise.resolve();
   let stopped = false;
+  const hub = createHubSubscription();
   let trackedItems: PrWatchTrackedItems | null = null;
   let readers: Readers;
   let readProviderRemote: ReadProviderRemote | undefined;
@@ -359,8 +317,10 @@ export function createPrWatchRuntime({
   const delivering = new Set<string>();
   const deferred = new Set<string>();
   const failures = new Map<string, number>();
+  const rotatedConflicts = new WeakSet<Watch>();
   const enriching = new Set<Watch>();
   const appliedReadAt = new WeakMap<Watch, number>();
+  const readClock = createReadClock<Watch>(now);
 
   const watchesOf = (sessionID: string) => Array.from(watches.values()).filter((watch) => watch.sessionID === sessionID);
   const hasWake = (sessionID: string) => watchesOf(sessionID).some((watch) => watch.wake);
@@ -398,8 +358,12 @@ export function createPrWatchRuntime({
     if (!loadPromise) {
       loadPromise = readFile()
         .then((stored) => {
-          for (const watch of stored.watches) if (!watches.has(keyOf(watch))) watches.set(keyOf(watch), watch);
-          revision = Math.max(revision, stored.revision);
+          for (const watch of stored.watches) {
+            if (watches.has(keyOf(watch))) continue;
+            watches.set(keyOf(watch), watch);
+            readClock.markRead(watch);
+          }
+          revision = Math.max(revision, stored.revision, now());
         })
         .catch((error) => {
           loadPromise = null;
@@ -470,7 +434,7 @@ export function createPrWatchRuntime({
   const readyAt = (watch: Watch) => watch.wake?.notBefore ?? 0;
 
   const arm = (sessionID: string, minimumDelayMs = quietMs) => {
-    if (stopped || !hasWake(sessionID)) return;
+    if (stopped || !hasWake(sessionID) || !hub.isConnected()) return;
     const due = Math.min(...watchesOf(sessionID).filter((watch) => watch.wake).map(readyAt));
     const delayMs = Math.max(minimumDelayMs, due - now());
     clearTimer(sessionID);
@@ -500,7 +464,7 @@ export function createPrWatchRuntime({
   };
 
   const retry = (watch: Watch, cause: unknown) => {
-    if (!isCurrent(watch)) return undefined;
+    if (stopped || !hub.isConnected() || !isCurrent(watch)) return undefined;
     const count = (failures.get(keyOf(watch)) ?? 0) + 1;
     failures.set(keyOf(watch), count);
     if (count >= MAX_DELIVERY_FAILURES) {
@@ -512,13 +476,13 @@ export function createPrWatchRuntime({
   };
 
   async function deliver(sessionID: string) {
+    if (stopped || !hub.isConnected()) return;
     if (delivering.has(sessionID)) {
       deferred.add(sessionID);
       return;
     }
     const waking = watchesOf(sessionID).filter((entry): entry is WakingWatch => Boolean(entry.wake && !enriching.has(entry)));
     const watch = waking.find((entry) => readyAt(entry) <= now());
-    if (stopped) return;
     if (!watch) {
       if (waking.length > 0) arm(sessionID);
       return;
@@ -532,29 +496,42 @@ export function createPrWatchRuntime({
     }
   }
 
+  const saveWakeId = async (watch: WakingWatch, expected: string | null) => {
+    if (!isCurrent(watch) || watch.wake.messageID !== expected) return null;
+    const next = createMessageId(now());
+    watch.wake.messageID = next;
+    try { await persist(); } catch (error) { if (watch.wake.messageID === next) watch.wake.messageID = expected; throw error; }
+    return isCurrent(watch) && watch.wake.messageID === next ? next : null;
+  };
+
   async function attemptWake(watch: WakingWatch) {
     const { sessionID } = watch;
     const archive = await readArchiveState(sessionID).catch(() => 'unknown');
     if (!isCurrent(watch)) return undefined;
     if (archive !== 'active') return archive === 'archived' ? drop(...watchesOf(sessionID)) : retry(watch, 'could not read whether the session is archived');
+    const wakeMessage = buildWakeMessage(watch);
     try {
-      if (await routeWake(sessionID, buildWakeMessage(watch), `${keyOf(watch)}@${watch.startedAt}`)) return drop(watch);
+      if (await routeWake(sessionID, wakeMessage, `${keyOf(watch)}@${watch.startedAt}`)) return drop(watch);
     } catch (error) {
       return retry(watch, failureMessage(error) ?? String(error));
     }
-    if (!watch.wake.messageID) {
-      watch.wake.messageID = createMessageId(now());
-      await persist();
-      if (!isCurrent(watch)) return undefined;
-    }
+    const messageId = watch.wake.messageID ?? await saveWakeId(watch, null);
+    if (!messageId) return undefined;
     try {
-      await openCodeRequest(`/api/session/${encodeURIComponent(sessionID)}/synthetic`, {
-        method: 'POST',
-        body: { id: watch.wake.messageID, ...buildWakeMessage(watch), delivery: 'steer', resume: true },
+      const outcome = await sendSyntheticWithConflictRecovery(messageId, {
+        now,
+        isCurrent: () => isCurrent(watch),
+        send: (id) => openCodeRequest(`/api/session/${encodeURIComponent(sessionID)}/synthetic`, { method: 'POST', body: { id, ...wakeMessage, delivery: 'steer', resume: true } }).then(() => undefined),
+        rotateId: rotatedConflicts.has(watch) ? undefined : async (id) => {
+          const next = await saveWakeId(watch, id);
+          if (next) rotatedConflicts.add(watch);
+          return next;
+        },
+        onConflict: (event) => console.warn(formatSyntheticConflictWarning('pr-watch', { sessionID, entityId: trackedItemKey(watch.item) }, event)),
       });
+      if (outcome === 'aborted') return undefined;
     } catch (error) {
-      const status = hasHttpStatus(error) ? error.status : undefined;
-      if (status !== 409 && status !== 404) return retry(watch, failureMessage(error) ?? String(error));
+      if ((hasHttpStatus(error) ? error.status : undefined) !== 404) return retry(watch, failureMessage(error) ?? String(error));
     }
     return drop(watch);
   }
@@ -622,10 +599,22 @@ export function createPrWatchRuntime({
         if (!read) continue;
         for (const watch of Array.from(watches.values())) {
           if (trackedItemKey(watch.item) !== key) continue;
+          readClock.markRead(watch);
           await applySnapshot(watch, read, requestedAt);
         }
       }
     })().catch((error) => console.warn('[pr-watch] could not apply a change:', failureMessage(error) ?? error));
+  };
+
+  const endUnreadable = async () => {
+    for (const watch of Array.from(watches.values())) {
+      if (!isCurrent(watch) || watch.wake || !readClock.isUnreadable(watch)) continue;
+      console.warn(`[pr-watch] pull request #${watch.item.number} could not be read for ${UNREADABLE_LIMIT_MINUTES} minutes; telling the session and ending its wait`);
+      watch.wake = { events: ['unreadable'], messageID: null, failedChecks: [], authors: [] };
+      syncInterest();
+      await commit(watch.sessionID);
+      arm(watch.sessionID, 0);
+    }
   };
 
   const watch = async ({ sessionID: rawSessionID, directory, url }: PrWatchInput): Promise<PrWatchStartResult> => {
@@ -684,7 +673,7 @@ export function createPrWatchRuntime({
     await commit(sessionID);
     return {
       watching: toPublicWatch(record),
-      next: 'A message arrives in this session when a check fails, every check passes, someone comments or reviews, the branch conflicts or falls behind, GitHub removes it from the merge queue, or the pull request is merged or closed.',
+      next: 'A message arrives in this session when a check fails, every check passes, someone comments or reviews, the branch conflicts or falls behind, GitHub removes it from the merge queue, or the pull request is merged or closed. One also arrives, ending the wait, when OpenChamber could not read the pull request for 30 minutes.',
     };
   };
 
@@ -728,28 +717,25 @@ export function createPrWatchRuntime({
     void load().then(syncInterest).catch(() => undefined);
   };
 
+  const armAllWaking = (minimumDelayMs = quietMs) => {
+    if (stopped || !hub.isConnected()) return;
+    for (const sessionID of new Set(Array.from(watches.values()).filter((entry) => entry.wake).map((entry) => entry.sessionID))) arm(sessionID, minimumDelayMs);
+  };
+
   const start = (globalEventHub?: PrWatchEventHub | null) => {
-    const unsubscribeEvent = globalEventHub?.subscribeEvent((event) => {
-      for (const payload of event?.translated?.() ?? []) processPayload(payload);
+    const unsubscribe = hub.attach(globalEventHub, {
+      onPayload: processPayload,
+      onConnect: () => { failures.clear(); armAllWaking(0); },
     });
-    const unsubscribeStatus = globalEventHub?.subscribeStatus((hubStatus) => {
-      if (hubStatus?.type !== 'connect') return;
-      for (const entry of watches.values()) if (entry.wake) arm(entry.sessionID);
-    });
-    void load()
-      .then(() => {
-        syncInterest();
-        for (const entry of watches.values()) if (entry.wake) arm(entry.sessionID);
-      })
-      .catch((error) => console.warn('[pr-watch] failed to load watches:', failureMessage(error) ?? error));
-    return () => {
-      unsubscribeEvent?.();
-      unsubscribeStatus?.();
-    };
+    void load().then(() => { syncInterest(); armAllWaking(); }).catch((error) => console.warn('[pr-watch] failed to load watches:', failureMessage(error) ?? error));
+    readClock.start(endUnreadable);
+    return unsubscribe;
   };
 
   const stop = () => {
     stopped = true;
+    readClock.stop();
+    hub.stop();
     unsubscribeTracked?.();
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();

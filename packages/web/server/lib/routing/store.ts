@@ -6,9 +6,12 @@ import {
   DEFAULT_MIN_CONFIDENCE,
   DEFAULT_PRESERVE_CACHE,
   DEFAULT_SAFETY_THRESHOLD,
+  GEMINI_DECISION_MODELS,
+  GEMINI_DECISIONS_MODEL,
   THINKING_LEVELS,
   isAutoModel,
 } from './defaults.js';
+import type { GeminiDecisionModel } from './defaults.js';
 import { CLASSIFIER_SOURCES, parseCustomEndpointUrl } from './classifier.js';
 import type { JsonValue } from '../shared/json-values.js';
 
@@ -84,6 +87,9 @@ type UserCategory = z.infer<typeof userCategorySchema>;
 const authSchema = z.object({ token: z.string().min(1).max(4000) }).strict();
 const geminiKeySchema = z.object({ key: z.string().min(1).max(4000) }).strict();
 
+export const geminiModelSchema = z.enum(GEMINI_DECISION_MODELS);
+const geminiModelFileSchema = z.object({ model: geminiModelSchema }).strict();
+
 const classifierSchema = z.object({ version: z.literal(FILE_VERSION), source: z.enum(CLASSIFIER_SOURCES) }).strict();
 
 const isParsedEndpointUrl = (url: string) => {
@@ -98,6 +104,7 @@ const customEndpointSchema = z.object({
   url: z.string().max(2000).refine(isParsedEndpointUrl, { message: 'Invalid endpoint URL' }),
   model: z.string().trim().min(1).max(200),
   key: z.string().min(1).max(4000).optional(),
+  format: z.literal('decisions').optional(),
 }).strict();
 
 const customEndpointFileSchema = z.object({ version: z.literal(FILE_VERSION), endpoint: customEndpointSchema }).strict();
@@ -251,6 +258,7 @@ export const createRoutingStore = ({ dataDir }: { dataDir: string }) => {
   const classifierFile = classifierPath(dataDir);
   const customEndpointFile = customEndpointPath(dataDir);
   const geminiKeyFile = geminiKeyPath(dataDir);
+  const geminiModelFile = path.join(dataDir, 'classifier-gemini-model.json');
   let writeChain: Promise<RoutingConfig | void> = Promise.resolve();
   const serialize = <T extends RoutingConfig | void>(run: () => Promise<T>) => {
     const next = writeChain.catch(() => undefined).then(run);
@@ -298,6 +306,15 @@ export const createRoutingStore = ({ dataDir }: { dataDir: string }) => {
     clearCustomEndpoint: () => serialize(async () => {
       await fs.rm(customEndpointFile, { force: true });
     }),
+    readGeminiModel: async () => {
+      try {
+        return (await readJsonFile(geminiModelFile, geminiModelFileSchema))?.model ?? GEMINI_DECISIONS_MODEL;
+      } catch {
+        console.warn('[routing] classifier-gemini-model.json is unreadable, using the default model');
+        return GEMINI_DECISIONS_MODEL;
+      }
+    },
+    writeGeminiModel: (model: GeminiDecisionModel) => serialize(() => writeJsonFile(geminiModelFile, { model })),
     readGeminiKey: async () => {
       try {
         return (await readJsonFile(geminiKeyFile, geminiKeySchema))?.key ?? null;

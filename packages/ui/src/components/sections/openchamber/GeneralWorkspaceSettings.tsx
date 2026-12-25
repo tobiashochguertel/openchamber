@@ -36,6 +36,7 @@ import { isTerminalShell } from '@/lib/terminalShell';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useEnterpriseMode, useEnterprisePolicyStore } from '@/stores/useEnterprisePolicyStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { railDockOf } from '@/lib/workspace/zones';
 import { MobileWorkspaceTabsSettings } from './MobileWorkspaceTabsSettings';
 
@@ -330,8 +331,13 @@ const PanelsAndLinksSection: React.FC = () => {
   const setSessionTabsEnabled = useUIStore((state) => state.setSessionTabsEnabled);
   const sessionTabsPerWorkspace = useUIStore((state) => state.sessionTabsPerWorkspace);
   const setSessionTabsPerWorkspace = useUIStore((state) => state.setSessionTabsPerWorkspace);
+  const directory = useEffectiveDirectory() ?? '';
+  const panelsPerFolder = useUIStore((state) => state.sharedContextPanels === null);
+  const setPanelsRememberedPerFolder = useUIStore((state) => state.setPanelsRememberedPerFolder);
   const layoutAnimations = useUIStore((state) => state.layoutAnimations);
   const setLayoutAnimations = useUIStore((state) => state.setLayoutAnimations);
+  const sidebarEdgePeekEnabled = useUIStore((state) => state.sidebarEdgePeekEnabled);
+  const setSidebarEdgePeekEnabled = useUIStore((state) => state.setSidebarEdgePeekEnabled);
   const openLinksInBrowserPanel = useUIStore((state) => state.openLinksInBrowserPanel);
   const setOpenLinksInBrowserPanel = useUIStore((state) => state.setOpenLinksInBrowserPanel);
   const liveBrowserTabLimit = useUIStore((state) => state.liveBrowserTabLimit);
@@ -365,12 +371,31 @@ const PanelsAndLinksSection: React.FC = () => {
       ) : null}
       {!isMobile ? (
         <SettingsCheckboxRow
+          checked={panelsPerFolder}
+          onChange={(next) => setPanelsRememberedPerFolder(directory, next)}
+          label={t('settings.layout.general.panels.perFolder')}
+          description={t('settings.layout.general.panels.perFolderDescription')}
+          settingsItem="layout.panels-per-folder"
+        />
+      ) : null}
+      {!isMobile ? (
+        <SettingsCheckboxRow
           checked={layoutAnimations}
           onChange={setLayoutAnimations}
           label={t('settings.openchamber.visual.field.layoutAnimations')}
           ariaLabel={t('settings.openchamber.visual.field.layoutAnimationsAria')}
           info={t('settings.openchamber.visual.field.layoutAnimationsInfo')}
           settingsItem="appearance.layout-animations"
+        />
+      ) : null}
+      {!isMobile ? (
+        <SettingsCheckboxRow
+          checked={sidebarEdgePeekEnabled}
+          onChange={setSidebarEdgePeekEnabled}
+          label={t('settings.openchamber.visual.field.sidebarEdgePeek')}
+          ariaLabel={t('settings.openchamber.visual.field.sidebarEdgePeekAria')}
+          info={t('settings.openchamber.visual.field.sidebarEdgePeekInfo')}
+          settingsItem="appearance.sidebar-edge-peek"
         />
       ) : null}
       {isDesktopShell() && !isMobile ? (

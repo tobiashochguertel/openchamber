@@ -8,6 +8,8 @@ import type { SessionSidebarRow } from '@/components/session/sidebar/sessionSide
 import type { SessionGroup, SessionNode } from '@/components/session/sidebar/types';
 import { ChildStoreManager } from '@/sync/child-store';
 import { applyGlobalBlockingRequestEvents, resetGlobalBlockingRequests } from '@/sync/global-blocking-requests';
+import { applyGlobalSessionStatusEvent, replaceGlobalSessionStatusById } from '@/sync/global-session-status';
+import { resetSessionActivityTiming } from '@/sync/session-activity-timing';
 import { SyncRuntimeContext, type SyncRuntime } from '@/sync/sync-runtime-context';
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -16,8 +18,11 @@ import { setSyncRefs } from '@/sync/sync-refs';
 import { applyWaitingPageEvent } from '@/sync/global-blocking-requests';
 import { findCurrentRowIndex } from './mobileCurrentRow';
 import { MobileSessionRow } from './MobileSessionRow';
+import { MobileStatusRow } from './MobileSectionRows';
 import { MOBILE_TREE_GEOMETRY } from './mobileSidebarGeometry';
 import { MobileSidebarActionsProvider, type MobileSidebarActions } from './mobileSidebarState';
+import { ThemeSystemContext } from '@/contexts/theme-system-context';
+import { useProjectsStore } from '@/stores/useProjectsStore';
 
 const session = (id: string, parentID?: string): Session => {
   const base: Session = {
@@ -130,6 +135,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   resetGlobalBlockingRequests();
+  replaceGlobalSessionStatusById(new Map());
+  resetSessionActivityTiming();
   useSessionDisplayStore.setState({ showSubagentSessions: originalShowSubagentSessions });
   useSessionUIStore.setState(originalSessionUI, true);
   takeWaitingPageReveal(null);
@@ -140,11 +147,84 @@ afterEach(async () => {
   }
 });
 
+test('a phone row runs with its linked /btw session, on its time, and clears when it settles', async () => {
+  const origin = node({ ...session('ses_parent'), metadata: { openchamber: { btwSessionID: 'ses_btw' } } });
+  const indicator = () => host.querySelector('[data-session-activity-indicator="running"]');
+  const duration = () => host.querySelector('[aria-label^="Active for"]');
+  await render(row(undefined, origin));
+  expect(indicator()).toBeNull();
+
+  await act(async () => applyGlobalSessionStatusEvent('/project', {
+    type: 'session.status',
+    properties: { sessionID: 'ses_btw', status: { type: 'busy' }, turnStart: { at: Date.now() - 5000, source: 'host' } },
+  }));
+  expect(indicator()).not.toBeNull();
+  expect(duration()).not.toBeNull();
+
+  await act(async () => applyGlobalSessionStatusEvent('/project', { type: 'session.idle', properties: { sessionID: 'ses_btw' } }));
+  expect(indicator()).toBeNull();
+  expect(duration()).toBeNull();
+});
+
 test('a parent row without listed children still reports a spawned child waiting on the user', async () => {
   await askPermissionOnSubagent();
   await render(row());
   expect(host.querySelector<HTMLElement>('[data-pending-request-badge="permission"]')).not.toBeNull();
   expect(host.querySelector('[aria-expanded]')).toBeNull();
+});
+
+test("a session on another machine carries the server mark named for the machine, never the machine's name as text", async () => {
+  const onMachine = parentNode([node(session('ses_child', 'ses_parent'))]);
+  onMachine.session = { ...onMachine.session, directory: '/nodes/f0f00f5875a1/srv/app', title: 'Fix login' };
+  for (const detailed of [false, true]) {
+    await render({ ...row(false, onMachine), detailed, secondaryMeta: { machineName: 'Studio', place: 'machine' } });
+    // A parent row keeps its chevron, and the mark still shows.
+    expect(host.querySelector('[aria-expanded]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Machine: Studio"]')).not.toBeNull();
+    expect(host.textContent).not.toContain('Studio');
+  }
+});
+
+test('a paused folder row on the phone asks to review trust instead of loading or retrying', async () => {
+  const group: SessionGroup = { id: 'main', label: 'main', branch: null, description: null, isMain: true, worktree: null, directory: '/project', sessions: [] };
+  await act(async () => root.render(
+    <I18nProvider>
+      <SyncRuntimeContext.Provider value={runtime}>
+        <MobileStatusRow
+          row={{ kind: 'status', key: 'status', estimateSize: 24, group, groupKey: 'project-a:main', status: { state: 'trust-paused', directory: '/nodes/f0f00f5875a1/srv/app', canGrantAccess: false } }}
+          indent={0} onRetry={() => undefined} onGrantAccess={() => undefined}
+        />
+      </SyncRuntimeContext.Provider>
+    </I18nProvider>,
+  ));
+  expect(host.textContent).toContain('Agents are paused until you trust this folder.');
+  expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Review and trust']);
+});
+
+test('a two-line row of a session on another machine puts the server mark before the project icon', async () => {
+  const originalProjects = useProjectsStore.getState();
+  useProjectsStore.setState({ projects: [{ id: 'project-a', path: '/project', icon: 'code' }] });
+  // SAFETY: the project icon reads the theme only for a custom image, which this project does not have.
+  const theme = {} as React.ContextType<typeof ThemeSystemContext>;
+  try {
+    const onMachine = node({ ...session('ses_parent'), directory: '/nodes/f0f00f5875a1/srv/app' });
+    await act(async () => root.render(
+      <I18nProvider>
+        <ThemeSystemContext.Provider value={theme}>
+          <SyncRuntimeContext.Provider value={runtime}>
+            <MobileSidebarActionsProvider value={actions}>
+              <MobileSessionRow row={{ ...row(undefined, onMachine), projectId: 'project-a', renderContext: 'timeline-mixed', secondaryMeta: { machineName: 'Studio', place: 'machine' } }} geometry={MOBILE_TREE_GEOMETRY} toggleParent={() => undefined} />
+            </MobileSidebarActionsProvider>
+          </SyncRuntimeContext.Provider>
+        </ThemeSystemContext.Provider>
+      </I18nProvider>,
+    ));
+    const mark = host.querySelector('[aria-label="Machine: Studio"]');
+    const projectIcon = host.querySelector('use[href="#oc-code-box"]');
+    expect(mark && projectIcon ? mark.compareDocumentPosition(projectIcon) & Node.DOCUMENT_POSITION_FOLLOWING : 0).toBeTruthy();
+  } finally {
+    await act(async () => useProjectsStore.setState(originalProjects, true));
+  }
 });
 
 test('a request settled while the stream was down clears once the directory store has re-read it (#6802)', async () => {
@@ -218,15 +298,27 @@ test('a tap on the row away from the badge still opens the parent', async () => 
   expect(opened).toEqual([['ses_parent', '/project']]);
 });
 
-test('a lead row puts the lead mark right before the title, in one-line and detailed rows', async () => {
+test('a lead row puts the lead mark in the slot of a one-line row and right before the title of a detailed one', async () => {
   const lead = parentNode([]);
   lead.session = { ...lead.session, metadata: { openchamber: { lead: { at: 1 } } } };
-  for (const detailed of [false, true]) {
-    await render({ ...row(undefined, lead), detailed });
-    const mark = host.querySelector('[aria-label="Lead"]');
-    expect(mark).not.toBeNull();
-    expect(mark?.nextElementSibling?.textContent).toBe('ses_parent');
-  }
+  await render({ ...row(undefined, lead), detailed: true });
+  expect(host.querySelector('[aria-label="Lead"]')?.nextElementSibling?.textContent).toBe('ses_parent');
+  await render(row(undefined, lead));
+  const mark = host.querySelector('[aria-label="Lead"]');
+  expect(mark).not.toBeNull();
+  expect(mark?.closest('button')).toBeNull();
+});
+
+test('a one-line lead row on another machine leads with the lead, then the machine, then the title, after its chevron', async () => {
+  const lead = parentNode();
+  lead.session = { ...lead.session, metadata: { openchamber: { lead: { at: 1 } } } };
+  await render({ ...row(false, lead), secondaryMeta: { machineName: 'island', place: 'machine' } });
+  const machine = host.querySelector('[aria-label="Machine: island"]');
+  const mark = host.querySelector('[aria-label="Lead"]');
+  const title = Array.from(host.querySelectorAll('span')).find((span) => span.textContent === 'ses_parent');
+  expect(machine).not.toBeNull();
+  expect(mark?.compareDocumentPosition(machine ?? host) ?? 0).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(machine?.compareDocumentPosition(title ?? host) ?? 0).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 });
 
 test('the row stands in for the open hidden subagent', async () => {

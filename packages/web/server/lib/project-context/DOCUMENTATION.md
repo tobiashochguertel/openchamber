@@ -102,7 +102,9 @@ sessions and the legacy migration stay in `context.json`.
   a retried or repeated switch converges and keeps the edits made since. `switchNotesTodosStorage` does this under the project's write
   lock and commits the option itself (`projects/project-config.js` hands it
   the write): on, the repository file is written first, then the option, then
-  `context.json` loses its notes and todos; off, `context.json` first, then
+  `context.json` loses its notes and todos if its local file is exclusive.
+  If another project shares it through a symlink, or the server cannot verify
+  that cleanup is safe, the local entries stay. Off, `context.json` first, then
   the option. A failure before the option is written leaves it as it was and
   a retry finishes the move. Turning on over a conflicted file fails; turning
   off copies nothing from one, so it stays the way out.
@@ -133,6 +135,15 @@ sessions and the legacy migration stay in `context.json`.
 
 Changing the option announces `openchamber:project-context-changed`, so open
 panels read the selected store.
+
+### Why app-data saves follow symlinks
+
+The user controls app data and can place `context.json` elsewhere. Saves
+replace its resolved target and retain its mode. If the target holds agent
+memory, a context save is refused to protect that document.
+Repository-backed `notes-todos.json` saves replace a symlink at the file
+path. A checkout could supply that link and redirect a save outside the
+project if the writer followed it.
 
 ### Why a personal option and not a team setting
 
@@ -277,6 +288,25 @@ and I/O failures are `500`.
 
 ## Change notifications
 
+### Personal account imports
+
+`importPersonalEntry` checks the current item under the context lock and
+preserves its ID and timestamps. It defers while the checkout uses repository
+storage or while a todo needs a plan or predecessor that has not arrived.
+Imports use the personal document writer, with the same todo graph checks
+as local edits.
+
+`importPersonalPlan` checks the raw markdown and manifest entry under the
+context lock. It replaces the markdown atomically, commits the manifest,
+and restores the previous body if the manifest write fails and the file
+still contains the import. Importing past an occupied filename is refused.
+An ordinary text save advances the manifest edit time even when its text
+stays the same, so the conflict picker can choose the local version.
+Pinning and session linking do not advance that time.
+
+The store subscription receives a user hint for panel mutations. Imports and
+agent changes announce their commit with no hint.
+
 After `writeContext` atomically commits `context.json`, the runtime calls its optional `onChanged(projectId)` dependency. The server broadcasts `openchamber:project-context-changed` with `{ projectId }` on the existing OpenChamber control stream. It carries the path-derived owner id, not the bounded storage stem or any note content. Failed writes and missing-entry no-ops announce nothing. Updating or deleting a shared plan through the API announces the same way after the file write, since shared plans have no manifest entry.
 
 Clients re-read authoritative context for the visible owner. This is a commit notification, not a filesystem watcher; direct changes to shared plan files outside the API retain their existing read-on-open behavior.
@@ -292,7 +322,9 @@ Clients re-read authoritative context for the visible owner. This is a commit no
   `O_NOFOLLOW` compare the handle's identity with an `lstat` taken before.
 - **Plan reads are bounded before buffering.** A plan file is read up to
   `PLAN_FILE_MAX_BYTES` (four bytes per character of the body limit). Opening a
-  larger plan fails; the list shows its title from that prefix and no progress.
+  larger plan fails with HTTP 413 and `code: 'plan_file_too_large'`
+  (`PLAN_FILE_TOO_LARGE`), so clients can tell it from other read failures; the
+  list shows its title from that prefix and no progress.
 - **Sharing never lands on an existing name.** A free name is one `lstat` does
   not find, so a dangling link counts as taken, and the cross-device fallback
   copies with `COPYFILE_EXCL`.

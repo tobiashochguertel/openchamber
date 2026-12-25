@@ -5,10 +5,11 @@ import {
   SherpaSegmentTranscriptionSession,
 } from './sherpa-recognizer.js';
 import { SherpaTtsEngine } from './sherpa-tts.js';
+import { pronounceEnglish } from './holos-english.js';
 import type { SherpaTtsConfig } from './sherpa-tts.js';
 import { getLocalSttModelDir, getLocalSttModelSpec } from './model-catalog.js';
 import { resolveModelLanguage } from './model-language.js';
-import { pcm16ToWav } from '../audio.js';
+import { speechWav } from './speech-controls.js';
 import { resolveEngineThreads } from './engine-threads.js';
 import { WORKER_REQUEST_TYPES, requestHeadSchema, workerRequestSchema } from './worker-protocol.js';
 import type { CommittedPayload, TranscriptPayload, WorkerRequest, WorkerResult } from './worker-protocol.js';
@@ -49,17 +50,16 @@ function sendOk(requestId: string, result?: WorkerResult) {
   sendToParent(message);
 }
 
-function getEngine(modelsDir: string, modelId: string, language: string | undefined) {
+function getEngine(modelDir: string, modelId: string, language: string | undefined, contextual: boolean) {
   const spec = getLocalSttModelSpec(modelId);
-  const modelKey = `${modelsDir}:${modelId}`;
-  const key = `${modelKey}:${resolveModelLanguage(modelId, spec.type, language)}`;
+  const key = `${modelId}:${modelDir}:${resolveModelLanguage(modelId, spec.type, language)}:${contextual}`;
   const existing = engines.get(key);
   if (existing) {
     return existing;
   }
   const inUse = new Set(Array.from(sessions.values(), (session) => session.engine));
   for (const [otherKey, engine] of engines) {
-    if (otherKey.startsWith(`${modelKey}:`) && !inUse.has(engine)) {
+    if (otherKey.startsWith(`${modelId}:`) && !inUse.has(engine)) {
       engine.free();
       engines.delete(otherKey);
     }
@@ -67,10 +67,11 @@ function getEngine(modelsDir: string, modelId: string, language: string | undefi
   const created = new SherpaOfflineRecognizerEngine({
     modelId,
     type: spec.type,
-    modelDir: getLocalSttModelDir(modelsDir, modelId),
+    modelDir,
     files: spec.files,
     language,
     numThreads: ENGINE_THREADS,
+    contextual,
   });
   engines.set(key, created);
   return created;
@@ -128,7 +129,8 @@ function ttsConfigOf(modelsDir: string, modelId: string): SherpaTtsConfig<string
     if (voices === undefined) {
       throw new Error(`Local TTS model ${modelId} names no voices file`);
     }
-    return { type: 'kokoro', modelDir, files: { ...spec.files, model, tokens, voices }, lexicon: spec.lexicon, numThreads: ENGINE_THREADS };
+    return { type: 'kokoro', modelDir, files: { ...spec.files, model, tokens, voices }, lexicon: spec.lexicon,
+      multilingual: 'bundle' in spec && spec.bundle === 'kokoro', numThreads: ENGINE_THREADS };
   }
   throw new Error(`Unsupported local TTS model type: ${spec.type}`);
 }
@@ -147,22 +149,24 @@ function getTtsEngine(modelsDir: string, modelId: string) {
 async function handleRequest<Raw>(raw: Raw) {
   const message = parseRequest(raw);
   switch (message.type) {
+    case 'tts.english':
+      sendOk(message.requestId, pronounceEnglish(message.text));
+      return;
     case 'tts.synthesize': {
       const engine = getTtsEngine(message.modelsDir, message.modelId);
       const { pcm16, sampleRate } = engine.synthesize(message.text, {
         speakerId: message.speakerId,
-        speed: message.speed,
       });
       sendOk(message.requestId, {
-        audio: pcm16ToWav(pcm16, sampleRate),
+        audio: await speechWav(pcm16, sampleRate, message.speed, message.pitch),
         format: 'audio/wav',
       });
       return;
     }
     case 'session.create': {
       cleanupSession(message.sessionId);
-      const engine = getEngine(message.modelsDir, message.modelId, message.language);
-      const session = new SherpaSegmentTranscriptionSession({ engine });
+      const engine = getEngine(message.modelDir, message.modelId, message.language, message.vocabulary !== undefined);
+      const session = new SherpaSegmentTranscriptionSession({ engine, vocabulary: message.vocabulary });
       session.on('committed', (payload: CommittedPayload) => {
         sendToParent({ type: 'session.committed', sessionId: message.sessionId, payload });
       });

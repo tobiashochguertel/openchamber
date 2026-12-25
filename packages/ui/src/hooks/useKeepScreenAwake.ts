@@ -1,8 +1,9 @@
 import { registerPlugin } from '@capacitor/core';
 import React from 'react';
 
+import { spaceIdOfLocation } from '@/lib/locations/location';
 import { canKeepScreenAwake, getClientPlatform } from '@/lib/platform';
-import { spaceIdOfDirectory } from '@/lib/spaces/space-route';
+import { holdScreenWakeLock } from '@/lib/screenWakeLock';
 import { useSpaceDirectoryStopped, useSpacesStore } from '@/lib/spaces/spaces-store';
 import { useUIStore } from '@/stores/useUIStore';
 import { hasActiveSubagent, useGlobalSessionStatusStore } from '@/sync/global-session-status';
@@ -25,7 +26,7 @@ export const useKeepScreenAwake = (connected: boolean): void => {
     sessionId !== null && (state.activeSessionIds.has(sessionId) || hasActiveSubagent(sessionId, state.activeSessionIds))
   ));
   const directory = useSessionUIStore((state) => state.currentSessionDirectory);
-  const spaceId = spaceIdOfDirectory(directory);
+  const spaceId = spaceIdOfLocation(directory);
   const spaceDown = useSpacesStore((state) => spaceId !== null && state.spaces.get(spaceId)?.state === 'stale');
   const spaceStopped = useSpaceDirectoryStopped(directory);
   const wanted = mode === 'always' || (mode === 'working' && working && connected && !spaceDown && !spaceStopped);
@@ -36,30 +37,6 @@ export const useKeepScreenAwake = (connected: boolean): void => {
       setIdleTimerDisabled(wanted);
       return wanted ? () => setIdleTimerDisabled(false) : undefined;
     }
-    if (!wanted) return;
-    let disposed = false;
-    let requesting = false;
-    let sentinel: WakeLockSentinel | null = null;
-    const acquire = async () => {
-      if (requesting || document.visibilityState !== 'visible' || (sentinel && !sentinel.released)) return;
-      requesting = true;
-      try {
-        const next = await navigator.wakeLock.request('screen');
-        if (disposed) void next.release();
-        else sentinel = next;
-      } catch {
-        // Refused, for one by battery saver: the next return to the screen asks again.
-      } finally {
-        requesting = false;
-      }
-    };
-    const handleVisibilityChange = () => { void acquire(); };
-    void acquire();
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      disposed = true;
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      void sentinel?.release();
-    };
+    return wanted ? holdScreenWakeLock() : undefined;
   }, [wanted]);
 };

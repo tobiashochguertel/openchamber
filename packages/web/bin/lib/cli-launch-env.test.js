@@ -8,6 +8,8 @@ describe('launch settings an instance keeps across restart and update', () => {
       OPENCHAMBER_NODE_BINARY: '/opt/node22/bin/node',
       OPENCODE_BINARY: '/usr/local/bin/opencode',
       OPENCHAMBER_DATA_DIR: '/srv/openchamber',
+      OPENCHAMBER_UI_PASSWORD_FILE: '/run/secrets/ui_password',
+      OPENCHAMBER_UI_PASSWORD: 'example-password',
       OPENCODE_CONFIG_CONTENT: '{"provider":{"openai":{"options":{"apiKey":"sk-secret"}}}}',
       NODE_OPTIONS: '--import ./preload.mjs',
       OPENCHAMBER_ENTERPRISE_MODE: '1',
@@ -17,6 +19,7 @@ describe('launch settings an instance keeps across restart and update', () => {
       OPENCHAMBER_NODE_BINARY: '/opt/node22/bin/node',
       OPENCODE_BINARY: '/usr/local/bin/opencode',
       OPENCHAMBER_DATA_DIR: '/srv/openchamber',
+      OPENCHAMBER_UI_PASSWORD_FILE: '/run/secrets/ui_password',
     });
   });
 
@@ -31,6 +34,18 @@ describe('launch settings an instance keeps across restart and update', () => {
   it('leaves folder paths exactly as they were', () => {
     expect(captureLaunchEnv({ OPENCHAMBER_DATA_DIR: 'C:\\@acme\\openchamber' }, 'win32')).toEqual({ OPENCHAMBER_DATA_DIR: 'C:\\@acme\\openchamber' });
     expect(captureLaunchEnv({ OPENCODE_HOST: 'https://opencode.internal:4096', OPENCODE_PORT: '4096' }, 'linux')).toEqual({ OPENCODE_HOST: 'https://opencode.internal:4096', OPENCODE_PORT: '4096' });
+  });
+
+  it('keeps the account API and relay together across restarts', () => {
+    expect(captureLaunchEnv({
+      OPENCHAMBER_ACCOUNT_API_URL: 'https://api.example.test',
+      OPENCHAMBER_ACCOUNT_RELAY_URL: 'https://relay.example.test/path',
+    })).toEqual({
+      OPENCHAMBER_ACCOUNT_API_URL: 'https://api.example.test',
+      OPENCHAMBER_ACCOUNT_RELAY_URL: 'https://relay.example.test',
+    });
+    expect(captureLaunchEnv({ OPENCHAMBER_ACCOUNT_RELAY_URL: 'https://user:secret@relay.example.test' }))
+      .toEqual({ OPENCHAMBER_ACCOUNT_RELAY_URL: 'invalid' });
   });
 
   it('reads a Windows variable whatever its case, and only exact names elsewhere', () => {

@@ -3,6 +3,7 @@ import { ChatViewProvider } from './ChatViewProvider';
 import { SessionEditorPanelProvider } from './SessionEditorPanelProvider';
 import { createOpenCodeManager, type OpenCodeManager } from './opencode';
 import { readMachineSetting } from './machine-settings';
+import { configureClaudeLoginMachine } from './claudeLogin';
 import { configureOpenCodeCredentials, openCodeCredentialSource } from './opencodeAuth';
 import { formatOpenCodeStatusProbes, runOpenCodeStatusProbes } from './opencodeStatusProbes';
 import { guardProjectStartCommandSource, openCodeTrust } from './opencodeTrust';
@@ -139,13 +140,14 @@ export async function activate(context: vscode.ExtensionContext) {
   const config = vscode.workspace.getConfiguration('openchamber');
   const sessionTabs = config.get<boolean>('openSessionsInEditorTabs') === true;
   const legacyApiUrl = readMachineSetting('apiUrl');
-  if (/^https?:\/\/localhost:4768\d\/?$/.test(legacyApiUrl.trim())) {
+  if (readMachineSetting('useSharedOpenCodeService') !== true && /^https?:\/\/localhost:4768\d\/?$/.test(legacyApiUrl.trim())) {
     await config.update('apiUrl', '', vscode.ConfigurationTarget.Global);
   }
 
   openCodeManager = createOpenCodeManager(context);
   configureOpenCodeCredentials(openCodeCredentialSource(openCodeManager));
   const manager = openCodeManager;
+  configureClaudeLoginMachine(() => manager.getApiUrl());
   configureProjectStartCommandSource(guardProjectStartCommandSource(openCodeProjectStartCommandSource({
     buildOpenCodeUrl: () => {
       const apiUrl = manager.getApiUrl();
