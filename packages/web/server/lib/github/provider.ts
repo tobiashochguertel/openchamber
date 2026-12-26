@@ -200,8 +200,7 @@ export function createProvider({
           const { data } = await github.createOctokit(token, '', host).rest.users.getAuthenticated();
           return host === GITHUB_COM ? githubCliAccountId(data.id) : `${host}#cli:${data.id}`;
         } catch (error) {
-          const status = failureField(error, 'status');
-          if (status === 401 || !Number.isInteger(status)) return null;
+          if (failureField(error, 'status') === 401) return null;
           throw error;
         }
       }
