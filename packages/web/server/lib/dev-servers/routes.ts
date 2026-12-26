@@ -13,6 +13,7 @@ import {
   parseProcNetTcpListeners,
   selectDevServerCandidates,
 } from './parse.js';
+import { enrichServers } from './enrich.js';
 
 const SCAN_TIMEOUT_MS = 2_500;
 const CACHE_TTL_MS = 3_000;
@@ -117,7 +118,7 @@ const withProcessDirectories = async (spawn: typeof nodeSpawn, listeners: DevSer
 };
 
 export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.readFile }: DevServerScannerOptions): DevServerScanner => {
-  let cache: { at: number; listeners: DevServerListener[] } | null = null;
+  let cache: { at: number; servers: DevServer[] } | null = null;
 
   const scan = async (): Promise<ScanResult> => {
     const isWindows = platform === 'win32';
@@ -144,17 +145,24 @@ export const createDevServerScanner = ({ spawn, platform, readFile = fsPromises.
       if (!cache || now - cache.at >= CACHE_TTL_MS) {
         const result = await scan();
         if (!result.ok) return result;
-        cache = { at: now, listeners: result.listeners };
+
+        const rawServers = selectDevServerCandidates(result.listeners, {
+          ownPids: [process.pid],
+        }).map((entry) => ({
+          ...entry,
+          url: `http://localhost:${entry.port}/`,
+        }));
+        cache = {
+          at: now,
+          servers: await enrichServers(rawServers, {
+            runCommand: (command, args, timeoutMs) => runCommand(spawn, command, args, timeoutMs),
+          }),
+        };
       }
 
-      const servers = selectDevServerCandidates(cache.listeners, {
-        ownPorts,
-        ownPids: [process.pid],
-      }).map((entry) => ({
-        ...entry,
-        url: `http://localhost:${entry.port}/`,
-      }));
-
+      const servers = ownPorts.length === 0
+        ? cache.servers
+        : cache.servers.filter((server) => !ownPorts.includes(server.port));
       return { ok: true, servers };
     },
   };
